@@ -99,21 +99,23 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
         if files == 0:
             raise LogLoadError(f"{mk}: no Parquet files listed")
         dest = os.path.join(raw_root, mk)
-        for attempt in (1, 2):
+        try:
+            for attempt in (1, 2):
+                shutil.rmtree(dest, ignore_errors=True)
+                os.makedirs(dest)
+                syncer(log_prefix, month, dest)
+                if local_count(dest) == (files, size):
+                    break
+                if attempt == 2:
+                    raise LogLoadError(f"{mk}: copied {local_count(dest)} files and bytes, listing says {(files, size)}")
+            copied = time.monotonic()
+            sql = fill(template, {
+                "MONTH": mk, "NFILES": str(files), "UUID": keys.UUID_RE,
+                "GLOB": os.path.join(dest, "**", "*.parquet"), "RAWDIR": raw_root,
+            })
+            duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)
+        finally:
             shutil.rmtree(dest, ignore_errors=True)
-            os.makedirs(dest)
-            syncer(log_prefix, month, dest)
-            if local_count(dest) == (files, size):
-                break
-            if attempt == 2:
-                raise LogLoadError(f"{mk}: copied {local_count(dest)} files and bytes, listing says {(files, size)}")
-        copied = time.monotonic()
-        sql = fill(template, {
-            "MONTH": mk, "NFILES": str(files), "UUID": keys.UUID_RE,
-            "GLOB": os.path.join(dest, "**", "*.parquet"), "RAWDIR": raw_root,
-        })
-        duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)
-        shutil.rmtree(dest)
         log(f"logs:{mk}", f"{files} files, {size / 1e9:.2f} GB, copy {copied - started:.0f}s, "
                           f"load {time.monotonic() - copied:.0f}s, database {os.path.getsize(db_path) / 1e9:.2f} GB")
     duck.run(db_path, "CHECKPOINT;")

@@ -19,6 +19,7 @@ CREATE OR REPLACE TEMP MACRO last12_month() AS
   (SELECT min(source_month) FROM (SELECT source_month FROM load_log ORDER BY source_month DESC LIMIT 12));
 CREATE OR REPLACE TEMP MACRO last12_date() AS strptime(last12_month() || '/01', '%Y/%m/%d')::DATE;
 CREATE OR REPLACE TEMP MACRO latest_month() AS (SELECT max(source_month) FROM load_log);
+CREATE OR REPLACE TEMP MACRO latest_date() AS strptime(latest_month() || '/01', '%Y/%m/%d')::DATE;
 CREATE OR REPLACE TEMP MACRO school_year(t) AS
   CASE WHEN month(t) >= 8 THEN year(t) || '-' || right((year(t) + 1)::VARCHAR, 2)
        ELSE (year(t) - 1) || '-' || right(year(t)::VARCHAR, 2) END;
@@ -204,17 +205,18 @@ LEFT JOIN scratch.end_page ep ON ep.activity_id = n.activity_id;
 -- name: Sessions by application per month, last 12 months
 -- note: From the sessions table, where a session's month is the UTC month of its first event.
 SELECT month, application, count(*) AS sessions, count(*) FILTER (WHERE portal) AS portal_sessions
-FROM sessions WHERE month >= last12_date()
+FROM sessions WHERE month BETWEEN last12_date() AND latest_date()
 GROUP BY 1, 2 ORDER BY 1, sessions DESC;
 
 -- name: CODAP v3 sessions per month and the share where someone did something
 -- note: From the sessions table. Teacher sessions are left out.
 SELECT month, count(*) AS sessions,
   round(100.0 * count(*) FILTER (WHERE interacted) / count(*), 1) AS pct_interacted
-FROM sessions WHERE product = 'CODAP v3' AND NOT teacher GROUP BY month ORDER BY month;
+FROM sessions WHERE product = 'CODAP v3' AND NOT teacher AND month <= latest_date() GROUP BY month ORDER BY month;
 
 -- name: Active students and classes per month and per school year
--- note: Needs the Runs building block. Portal tables are all-time, so these go back before the log window.
+-- note: Needs the Runs building block. Portal tables are all-time, so these go back before the log window, and
+--   they run up to the export, so the month after the log window is partial.
 SELECT month, count(DISTINCT student_id) AS students, count(DISTINCT clazz_id) AS classes
 FROM scratch.runs GROUP BY month ORDER BY month;
 SELECT school_year, count(DISTINCT student_id) AS students FROM scratch.runs GROUP BY 1 ORDER BY 1;
@@ -278,7 +280,7 @@ FROM scratch.runs r
 JOIN scratch.runnables ru USING (runnable_id)
 LEFT JOIN lara_activities a ON a.id = ru.lara_activity_id
 LEFT JOIN lara_sequences sq ON sq.id = ru.lara_sequence_id
-WHERE r.month >= last12_date()
+WHERE r.month BETWEEN last12_date() AND latest_date()
 GROUP BY 1 ORDER BY students DESC LIMIT 20;
 
 -- name: Portal students by product from the logs side, last 12 months
@@ -286,7 +288,7 @@ GROUP BY 1 ORDER BY students DESC LIMIT 20;
 --   sessions only.
 SELECT s.product, count(DISTINCT l.student_id) AS students, count(*) AS sessions
 FROM sessions s JOIN portal_learners l ON l.learner_key_hash = s.learner_key_hash
-WHERE s.learner_host = 'learn.concord.org' AND s.month >= last12_date()
+WHERE s.learner_host = 'learn.concord.org' AND s.month BETWEEN last12_date() AND latest_date()
 GROUP BY 1 ORDER BY 2 DESC;
 
 -- name: Replay one session's events in order
@@ -295,7 +297,7 @@ GROUP BY 1 ORDER BY 2 DESC;
 --   finds a first event that arrived in the previous month's folder.
 WITH pick AS (
   SELECT application, session, strftime(month - INTERVAL 1 MONTH, '%Y/%m') AS from_month
-  FROM sessions WHERE application = 'CODAPV3' AND month = (SELECT max(month) FROM sessions) LIMIT 1
+  FROM sessions WHERE application = 'CODAPV3' AND month = latest_date() LIMIT 1
 )
 SELECT epoch_ms(e."timestamp") AS utc_time, e.event, e.event_value, e.parameters
 FROM events e JOIN pick p ON e.application = p.application AND e.session = p.session

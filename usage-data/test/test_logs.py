@@ -124,6 +124,7 @@ class FailureTest(unittest.TestCase):
             self.assertIn("file count mismatch 2025/02", str(ctx.exception))
             self.assertEqual(duck.run(db, "SELECT count(*) FROM events WHERE source_month = '2025/02';"), [["0"]])
             self.assertEqual(duck.run(db, "SELECT source_month FROM load_log;"), [["2025/01"]])
+            self.assertEqual(logs.local_count(os.path.join(d, "work", "raw")), (0, 0))
 
     def test_copy_that_differs_from_the_listing_fails_after_one_retry(self):
         with TempDir() as d:
@@ -133,12 +134,16 @@ class FailureTest(unittest.TestCase):
 
             def short_syncer(prefix, month, dest):
                 calls.append(month)
+                local_syncer(s3)(prefix, month, dest)
+                first = next(os.path.join(root, name) for root, _, names in os.walk(dest) for name in names)
+                os.remove(first)
 
             with self.assertRaises(logs.LogLoadError):
                 logs.load_window(os.path.join(d, "l.duckdb"), MONTHS[:1], "s3://unused/prefix",
                                  os.path.join(d, "work"), TEST_HMAC_KEY, quiet_log,
                                  lister=local_lister(s3), syncer=short_syncer)
             self.assertEqual(len(calls), 2)
+            self.assertEqual(logs.local_count(os.path.join(d, "work", "raw")), (0, 0))
 
 
 if __name__ == "__main__":

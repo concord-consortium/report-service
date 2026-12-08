@@ -6,8 +6,8 @@ on each, a read of the log bucket, and a write and delete under the output
 prefix. MODE=full builds, checks and publishes the month's snapshot;
 DRY_RUN=1 stops before the upload.
 
-Log lines name steps, seconds and counts, never a value from the data or the
-environment.
+Log lines name steps, seconds and counts, never a secret or a value from the
+data.
 """
 
 import datetime

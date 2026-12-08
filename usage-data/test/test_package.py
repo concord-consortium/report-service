@@ -275,9 +275,19 @@ class GuideBlocksTest(unittest.TestCase):
                  "INSERT INTO events VALUES ('2025/01', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:00:30'), "
                  "'first', NULL, NULL), ('2025/02', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:05:00'), "
                  "'second', NULL, NULL); "
-                 "CREATE TABLE sessions AS SELECT 'CODAPV3' AS application, 's1' AS session, DATE '2025-02-01' AS month;")
-        rows = duck.run(self.logs_db, self.blocks["Replay one session's events in order"], readonly=True)
+                 "CREATE TABLE sessions AS SELECT 'CODAPV3' AS application, 's1' AS session, DATE '2025-02-01' AS month; "
+                 "CREATE TABLE load_log AS SELECT unnest(['2025/01', '2025/02']) AS source_month;")
+        sql = "\n".join([self.blocks["Helper macros"], self.blocks["Replay one session's events in order"]])
+        rows = duck.run(self.logs_db, sql, readonly=True)
         self.assertEqual([r[1] for r in rows], ["first", "second"])
+
+    def test_last_12_months_stop_at_the_window(self):
+        duck.run(self.logs_db,
+                 "CREATE TABLE load_log AS SELECT unnest(['2025/01', '2025/02']) AS source_month; "
+                 "CREATE TABLE sessions AS SELECT unnest([DATE '2025-01-01', DATE '2025-02-01', DATE '2025-03-01']) AS month, "
+                 "'CODAPV3' AS application, false AS portal;")
+        sql = "\n".join([self.blocks["Helper macros"], self.blocks["Sessions by application per month, last 12 months"]])
+        self.assertEqual([r[0] for r in duck.run(self.logs_db, sql, readonly=True)], ["2025-01-01", "2025-02-01"])
 
 
 class RenderTest(unittest.TestCase):
