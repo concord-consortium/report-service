@@ -100,6 +100,9 @@ class PackageTest(StorageAssertions, unittest.TestCase):
             self.assertEqual(info, self.manifest["files"][f])
             self.assertIn(f"| `{f}` | {package.gb(info['bytes'])} | `{info['sha256']}` |", self.text["README.md"])
 
+    def test_readme_gives_the_oldest_duckdb_that_reads_the_storage_format(self):
+        self.assertIn("The files need DuckDB 1.5.0 or later.", self.text["README.md"])
+
     def test_manifest_records_every_file_but_itself(self):
         m = json.loads(self.text["manifest.json"])
         self.assertEqual(m, self.manifest)
@@ -142,7 +145,7 @@ class VerifyTest(unittest.TestCase):
         os.makedirs(self.out)
         self.allowlist = {"t": {"db": "portal", "source": "t", "columns": [{"name": "id", "type": "BIGINT"}]}}
         self.manifest = {"snapshot_date": "2025-03-01", "built_at": "2025-03-01T06:00:05Z", "image_tag": "t",
-                         "duckdb_version": "1.5.5",
+                         "duckdb_version": "2.0.1",
                          "window": {"first_month": "2025/01", "last_month": "2025/02", "months": ["2025/01", "2025/02"]}}
         logs_db, pl_db = os.path.join(self.out, package.LOGS_FILE), os.path.join(self.out, package.PORTAL_LARA_FILE)
         duck.run(logs_db, "CREATE TABLE events (a INT); INSERT INTO events VALUES (1);")

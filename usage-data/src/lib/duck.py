@@ -7,6 +7,7 @@ import subprocess
 
 
 STORAGE_VERSION = "v1.5.0"
+CLI = ["duckdb", "-no-agent"]
 WRITE_SETTINGS = ("SET disabled_compression_methods = 'dict_fsst,fsst,dictionary';\n"
                   "SET zstd_min_string_length = 1;\n")
 
@@ -27,7 +28,7 @@ def run(db_path, sql, env_extra=None, readonly=False, cwd=None):
     """Runs sql against db_path with -bail; returns stdout as CSV rows (no header).
     A writing session stores strings with zstd: with the other string methods
     disabled and no minimum length, zstd is what DuckDB's own choice falls to."""
-    args = ["duckdb", "-bail", "-csv", "-noheader"]
+    args = CLI + ["-bail", "-csv", "-noheader"]
     if readonly:
         args.append("-readonly")
     args.append(db_path)

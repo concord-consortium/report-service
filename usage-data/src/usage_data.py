@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from lib import checks, gen_sql, logs, mysql_export, package, portal_lara
+from lib import checks, duck, gen_sql, logs, mysql_export, package, portal_lara
 
 REQUIRED_ENV = [
     "HMAC_KEY",
@@ -107,7 +107,7 @@ def smoke_logs(month):
     local = os.path.join(WORK_DIR, "smoke.parquet")
     run(["aws", "s3", "cp", "--only-show-errors", f"s3://{bucket}/{first['Key']}", local], step)
     rows = int(run(
-        ["duckdb", "-noheader", "-list", "-c",
+        duck.CLI + ["-noheader", "-list", "-c",
          f"SELECT count(*) FROM read_parquet('{local}')"],
         step,
     ).strip())

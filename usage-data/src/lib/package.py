@@ -44,7 +44,7 @@ def file_info(path):
 
 
 def duckdb_version():
-    out = subprocess.run(["duckdb", "--version"], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(duck.CLI + ["--version"], capture_output=True, text=True, check=True).stdout
     return out.split()[0].lstrip("v")
 
 
@@ -160,7 +160,7 @@ def doc_values(manifest, allowlist, access_contact, portal_lara_bytes, with_chec
         "last_month": month_label(manifest["window"]["last_month"]),
         "months": len(manifest["window"]["months"]),
         "built_at": manifest["built_at"],
-        "duckdb_version": manifest["duckdb_version"],
+        "min_duckdb_version": duck.STORAGE_VERSION.lstrip("v"),
         "logs_size": gb(logs_bytes),
         "portal_lara_size": gb(portal_lara_bytes),
         "total_size": gb(logs_bytes + portal_lara_bytes),
