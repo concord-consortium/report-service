@@ -10,10 +10,44 @@ STORAGE_VERSION = "v1.5.0"
 CLI = ["duckdb", "-no-agent"]
 WRITE_SETTINGS = ("SET disabled_compression_methods = 'dict_fsst,fsst,dictionary';\n"
                   "SET zstd_min_string_length = 1;\n")
+CGROUP_MEMORY_FILES = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+MEMORY_SHARE = 0.6
+
+session_settings = ""
 
 
 class DuckError(Exception):
     pass
+
+
+def container_memory(cgroup_files=CGROUP_MEMORY_FILES):
+    """Bytes this process may use: its cgroup's limit, or the machine's memory
+    when there is no limit."""
+    physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    for path in cgroup_files:
+        try:
+            with open(path) as fh:
+                text = fh.read().strip()
+        except OSError:
+            continue
+        if text.isdigit():
+            return min(int(text), physical)
+    return physical
+
+
+def configure(temp_dir, memory_limit=None):
+    """Sets the spill directory and memory limit every later session starts
+    with. DuckDB's own default limit is 80% of the container, and the memory it
+    does not count (strings decompressed from zstd, regular expression results)
+    can carry the process past the container's limit, so the default here
+    leaves more room."""
+    global session_settings
+    os.makedirs(temp_dir, exist_ok=True)
+    if not memory_limit:
+        memory_limit = f"{int(container_memory() * MEMORY_SHARE / 2**20)}MiB"
+    session_settings = (f"SET temp_directory = '{temp_dir.replace(chr(39), chr(39) * 2)}';\n"
+                        f"SET memory_limit = '{memory_limit}';\n")
+    return memory_limit
 
 
 def create(db_path):
@@ -37,6 +71,7 @@ def run(db_path, sql, env_extra=None, readonly=False, cwd=None):
         env.update(env_extra)
     if not readonly:
         sql = WRITE_SETTINGS + sql
+    sql = session_settings + sql
     proc = subprocess.run(args, input=sql, capture_output=True, text=True, env=env, cwd=cwd)
     if proc.returncode != 0:
         raise DuckError(f"duckdb exited {proc.returncode}: {proc.stderr.strip()[:1000]}")

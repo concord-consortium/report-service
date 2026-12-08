@@ -11,7 +11,7 @@ from test_package import Recorder
 
 import usage_data
 from fixtures import make_parquet
-from lib import checks, logs, package
+from lib import checks, duck, logs, package
 
 class FullRunTest(unittest.TestCase):
     """MODE=full end to end on the fixtures, with S3 replaced by local files and a recorder."""
@@ -35,6 +35,7 @@ class FullRunTest(unittest.TestCase):
             mock.patch.object(logs, "window", lambda last, months=24: MONTHS),
             mock.patch.object(logs, "load_window", load),
             mock.patch.object(package, "S3", lambda: self.s3),
+            mock.patch.object(duck, "session_settings", ""),
         ]
         for p in self.patches:
             p.start()
@@ -56,6 +57,9 @@ class FullRunTest(unittest.TestCase):
         self.assertEqual([c[1] for c in self.s3.calls],
                          [f"s3://cc-alldata/usage-data/{f}" for f in package.UPLOAD_ORDER])
         self.assertIn("[checks] all passed", out)
+        for name in ("log-counts", "table-counts", "columns", "hash-shape", "leaks"):
+            self.assertIn(f"[check:{name}] passed", out)
+        self.assertIn(f"SET temp_directory = '{os.path.join(self.d, 'work', 'duckdb-tmp')}'", duck.session_settings)
         self.assertNotIn("HMAC_KEY", os.environ)
         self.assertFalse(os.path.exists(os.path.join(self.d, "work", "scratch.duckdb")))
         self.assertNotIn(TEST_HMAC_KEY, out)
@@ -74,7 +78,7 @@ class FullRunTest(unittest.TestCase):
         with mock.patch.object(checks, "leaks", fail):
             code, out = self.main()
         self.assertEqual(code, 1)
-        self.assertIn("[failed] checks: CheckFailed: events: 1 values contain a raw learner key", out)
+        self.assertIn("[failed] check:leaks: CheckFailed: events: 1 values contain a raw learner key", out)
         self.assertEqual(self.s3.calls, [])
         self.assertFalse(os.path.exists(os.path.join(self.d, "work", "scratch.duckdb")))
 
@@ -93,7 +97,7 @@ class SmokeDbTest(unittest.TestCase):
 class SetupTest(unittest.TestCase):
     def test_missing_environment_exits_1_before_any_step(self):
         with mock.patch.dict(os.environ, {"MODE": "full"}, clear=True), TempDir() as d, \
-                mock.patch.object(usage_data, "WORK_DIR", d):
+                mock.patch.object(usage_data, "WORK_DIR", d), mock.patch.object(duck, "session_settings", ""):
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(usage_data.main(), 1)

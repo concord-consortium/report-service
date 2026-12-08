@@ -119,8 +119,23 @@ class HashAndLeakTest(unittest.TestCase):
     def test_key_planted_in_a_text_column_fails(self):
         duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', NULL, "
                             f"'{{\"url\": \"https://x.org/d/{FIXTURE_KEY.upper()}\"}}');")
-        with self.assertRaisesRegex(checks.CheckFailed, "events: 1 values contain a raw learner key"):
+        with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 1 values contain a raw learner key"):
             checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_key_in_a_later_month_fails_naming_it(self):
+        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/02', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
+        with self.assertRaisesRegex(checks.CheckFailed, "events 2025/02: 1 values"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_keys_in_two_columns_of_one_row_both_count(self):
+        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', '{FIXTURE_KEY}', 'https://x.org/d/{FIXTURE_KEY}');")
+        with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 2 values"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_each_month_of_events_is_logged(self):
+        lines = []
+        checks.leaks([self.logs, self.pl], self.scratch, lambda step, msg: lines.append((step, msg.split(",")[0])))
+        self.assertEqual(lines, [("check:leaks", "events 2025/01 clean"), ("check:leaks", "events 2025/02 clean")])
 
     def test_key_planted_in_a_list_element_fails(self):
         duck.run(self.pl, f"INSERT INTO lara_managed_interactives VALUES (2, ['https://a.org', 'https://b.org/{FIXTURE_KEY}']);")

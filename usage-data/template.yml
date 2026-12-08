@@ -64,7 +64,7 @@ Parameters:
       - 4vCPU-30GB
       - 8vCPU-32GB
       - 8vCPU-60GB
-    Default: 8vCPU-32GB
+    Default: 8vCPU-60GB
 
   TriggerSchedule:
     Type: String

@@ -91,10 +91,6 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
     with open(os.path.join(SQL_DIR, "load-month.sql")) as fh:
         template = fh.read()
     raw_root = os.path.join(work_dir, "raw")
-    tmp_dir = os.path.join(work_dir, "duckdb-tmp")
-    os.makedirs(tmp_dir, exist_ok=True)
-    memory = os.environ.get("DUCKDB_MEMORY_LIMIT")
-    memory_sql = f"SET memory_limit = '{memory}';" if memory else ""
     env = keys.pad_env(hmac_key)
     listed = {}
     for month in months:
@@ -114,7 +110,7 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
                 raise LogLoadError(f"{mk}: copied {local_count(dest)} files and bytes, listing says {(files, size)}")
         copied = time.monotonic()
         sql = fill(template, {
-            "TMP": tmp_dir, "MEMORY": memory_sql, "MONTH": mk, "NFILES": str(files),
+            "MONTH": mk, "NFILES": str(files),
             "GLOB": os.path.join(dest, "**", "*.parquet"), "RAWDIR": raw_root,
         })
         duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)

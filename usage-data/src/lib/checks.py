@@ -1,6 +1,8 @@
 """The checks that must all pass before anything is uploaded. Each raises
 CheckFailed naming the month or table that failed."""
 
+import time
+
 from lib import duck, gen_sql, logs
 
 UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -69,17 +71,20 @@ def hash_shape(logs_db, portal_lara_db):
             raise CheckFailed(f"{table}: {bad} learner_key_hash values are not 64 lowercase hex characters")
 
 
-def leak_sql(table, columns, scratch_alias="scratch"):
-    """Counts UUID-shaped substrings of the table's text that are raw keys."""
-    parts = []
-    for name, dtype in columns:
-        parts.append(f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))')
-    return (f"SELECT count(*) FROM (SELECT unnest(regexp_extract_all(concat_ws(chr(31), {', '.join(parts)}), "
-            f"'{UUID_RE}')) AS u FROM \"{table}\") x WHERE lower(u) IN (SELECT k FROM {scratch_alias}.raw_keys);")
+def leak_sql(table, columns, where="", scratch_alias="scratch"):
+    """Counts UUID-shaped substrings of the table's text that are raw keys.
+    Each column is searched on its own, so no row's text is joined into one
+    string: a logged document can run to megabytes."""
+    texts = [f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))' for name, dtype in columns]
+    union = "\n  UNION ALL ".join(f"SELECT unnest(regexp_extract_all({t}, '{UUID_RE}')) AS u FROM \"{table}\"{where}"
+                                  for t in texts)
+    return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT k FROM {scratch_alias}.raw_keys);"
 
 
-def leaks(db_paths, scratch_path):
-    """No text value, list elements included, in any table of any file holds a raw secure key."""
+def leaks(db_paths, scratch_path, log=None):
+    """No text value, list elements included, in any table of any file holds a
+    raw secure key. events is searched one source_month at a time, so no
+    query covers more than a month of it."""
     scratch = scratch_path.replace("'", "''")
     for db in db_paths:
         cols = duck.run(db, "SELECT table_name, column_name, data_type FROM duckdb_columns() "
@@ -89,7 +94,15 @@ def leaks(db_paths, scratch_path):
         for table, column, dtype in cols:
             by_table.setdefault(table, []).append((column, dtype))
         for table, columns in by_table.items():
-            n = int(duck.scalar(db, f"ATTACH '{scratch}' AS scratch (READ_ONLY);\n{leak_sql(table, columns)}",
-                                readonly=True))
-            if n:
-                raise CheckFailed(f"{table}: {n} values contain a raw learner key")
+            parts = [("", "")]
+            if table == "events":
+                months = duck.run(db, "SELECT DISTINCT source_month FROM events ORDER BY 1;", readonly=True)
+                parts = [(f" {m[0]}", f" WHERE source_month = '{m[0]}'") for m in months]
+            for label, where in parts:
+                started = time.monotonic()
+                n = int(duck.scalar(db, f"ATTACH '{scratch}' AS scratch (READ_ONLY);\n{leak_sql(table, columns, where)}",
+                                    readonly=True))
+                if n:
+                    raise CheckFailed(f"{table}{label}: {n} values contain a raw learner key")
+                if log and label:
+                    log("check:leaks", f"{table}{label} clean, {time.monotonic() - started:.0f}s")

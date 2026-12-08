@@ -1,7 +1,5 @@
 -- logs.py prepends keys.HMAC_MACRO, the TEMP hmac() used for learner_key_hash below.
 SET preserve_insertion_order = false;
-SET temp_directory = '__TMP__';
-__MEMORY__
 BEGIN;
 DELETE FROM events WHERE source_month = '__MONTH__';
 INSERT INTO events

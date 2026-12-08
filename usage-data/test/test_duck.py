@@ -24,5 +24,40 @@ class WriteSettingsTest(unittest.TestCase):
             self.assertEqual(duck.scalar(db, "SELECT current_setting('zstd_min_string_length');"), "1")
 
 
+class SessionSettingsTest(unittest.TestCase):
+    def tearDown(self):
+        duck.session_settings = ""
+
+    def test_configured_limit_and_spill_directory_apply_to_every_session(self):
+        with TempDir() as d:
+            db = os.path.join(d, "t.duckdb")
+            spill = os.path.join(d, "spill")
+            duck.create(db)
+            self.assertEqual(duck.configure(spill, "1GiB"), "1GiB")
+            self.assertTrue(os.path.isdir(spill))
+            sql = "SELECT current_setting('memory_limit'), current_setting('temp_directory');"
+            for readonly in (False, True):
+                self.assertEqual(duck.run(db, sql, readonly=readonly), [["1.0 GiB", spill]])
+
+    def test_default_limit_is_a_share_of_the_container(self):
+        with TempDir() as d:
+            limit = duck.configure(os.path.join(d, "spill"))
+        self.assertEqual(limit, f"{int(duck.container_memory() * duck.MEMORY_SHARE / 2**20)}MiB")
+
+    def test_container_memory_reads_the_first_numeric_cgroup_limit(self):
+        physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        with TempDir() as d:
+            v2, v1 = os.path.join(d, "memory.max"), os.path.join(d, "limit_in_bytes")
+            with open(v2, "w") as fh:
+                fh.write("max\n")
+            with open(v1, "w") as fh:
+                fh.write("2147483648\n")
+            self.assertEqual(duck.container_memory((v2, v1)), 2147483648)
+            with open(v1, "w") as fh:
+                fh.write("9223372036854771712\n")
+            self.assertEqual(duck.container_memory((v2, v1)), physical)
+            self.assertEqual(duck.container_memory((os.path.join(d, "missing"),)), physical)
+
+
 if __name__ == "__main__":
     unittest.main()

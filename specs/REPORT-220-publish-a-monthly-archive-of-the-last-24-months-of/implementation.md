@@ -161,7 +161,7 @@ Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a containe
 
 `schema.sql`: `events` is the raw log (Doug, 2026-12-06): `id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras` and `timestamp` as stored, `learner_host` and `learner_key_hash` in place of `run_remote_endpoint`, and `source_month` and `source_file`; no `username`, and no `time` (the client's clock; `timestamp` is the ingester's server-receipt time, `cloud-formation/log-ingester.json`). `load_log (source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, parquet_rows BIGINT, loaded_at TIMESTAMP)`.
 
-`load-month.sql` keeps REPORT-209's transaction shape (placeholders `__GLOB__`, `__MONTH__`, `__NFILES__`, `__TMP__`, `__MEMORY__`, `__RAWDIR__`): delete the month, insert it, fail unless every file contributed rows, and write `load_log` with an independent `count(*)` over the Parquet. `logs.py` prepends `keys.HMAC_MACRO`, so nothing key-related is stored in the file. The key is `nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '')`; `learner_key_hash` is its `hmac()`, and when the key is UUID-shaped every copy of it inside `activity`, `event_value`, `parameters` and `extras` is replaced by the hash too (numeric endpoint ids are not, since replacing them would rewrite unrelated numbers). `source_file` is stored relative to the raw root (`YYYY/MM/DD/HH/name.parquet`).
+`load-month.sql` keeps REPORT-209's transaction shape (placeholders `__GLOB__`, `__MONTH__`, `__NFILES__`, `__RAWDIR__`): delete the month, insert it, fail unless every file contributed rows, and write `load_log` with an independent `count(*)` over the Parquet. `logs.py` prepends `keys.HMAC_MACRO`, so nothing key-related is stored in the file. The key is `nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '')`; `learner_key_hash` is its `hmac()`, and when the key is UUID-shaped every copy of it inside `activity`, `event_value`, `parameters` and `extras` is replaced by the hash too (numeric endpoint ids are not, since replacing them would rewrite unrelated numbers). `source_file` is stored relative to the raw root (`YYYY/MM/DD/HH/name.parquet`).
 
 `logs.py`, per month, oldest first:
 
@@ -172,7 +172,7 @@ Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a containe
 
 Every DuckDB call goes through `duck.CLI`, which passes `-no-agent`: DuckDB 2.0's CLI changes its default output when it sees an AI agent's environment variable (`AI_AGENT`, `CLAUDECODE`), and the job's output should not depend on where it runs.
 
-Settings as REPORT-209: `preserve_insertion_order = false` and `temp_directory` under `/tmp/usage-data`. `memory_limit` is DuckDB's default unless `DUCKDB_MEMORY_LIMIT` is set: DuckDB reads the container's cgroup limit (a throwaway run under `docker --memory=2g` reported 1.5 GiB on 1.5.5 and on 2.0.1), so it follows `TaskSize`. Threads default to the vCPU count.
+Every DuckDB session, loads, checks and verification alike, starts with the settings `duck.configure` sets at startup: `temp_directory` at `/tmp/usage-data/duckdb-tmp`, and `memory_limit` from `DUCKDB_MEMORY_LIMIT`, or else 60% of the container's cgroup limit (`/sys/fs/cgroup/memory.max`, then the cgroup v1 file, capped at physical memory), so it follows `TaskSize`. DuckDB's own default, 80%, is too high: the first full dry run on 0.0.3 was killed for memory in the checks, whose read-only sessions had no limit or spill directory, because memory DuckDB does not count (strings decompressed from zstd, regular expression results) carried it past the 32 GB container. Loads also set `preserve_insertion_order = false`, as REPORT-209 did. Threads default to the vCPU count. The job logs the largest child process's peak memory (`getrusage(RUSAGE_CHILDREN)`) after the load, after each check and after packaging.
 
 After the last month, `CHECKPOINT`.
 
@@ -194,13 +194,14 @@ Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB 
 - **Portal and LARA counts.** Each table's `count(*)` in `portal-lara.duckdb` equals the export count.
 - **Exact columns.** `SELECT table_name, column_name, data_type FROM duckdb_columns()` of `portal-lara.duckdb` equals the set from `allowlist.json`; no other tables, views or macros. (The `docs` table is added at packaging, which repeats this check with `docs` included.)
 - **Hash shape.** `learner_key_hash` in `events` and `portal_learners` is NULL or matches `^[0-9a-f]{64}$`.
-- **Leaks.** Generated from `duckdb_columns()` over every `VARCHAR` column, and every `VARCHAR[]` column as `array_to_string(col, chr(31))`, of each table in both files (shown for `events`):
+- **Leaks.** Generated from `duckdb_columns()` over every `VARCHAR` column, and every `VARCHAR[]` column as `array_to_string(col, chr(31))`, of each table in both files. Each column is searched on its own rather than joined into one string per row, since a logged document can run to megabytes, and `events` is searched one `source_month` at a time, with a log line per month (shown for `events`):
 
   ```sql
   SELECT count(*) FROM (
-    SELECT unnest(regexp_extract_all(concat_ws(chr(31), <every VARCHAR column>),
-      '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) AS u
-    FROM events) x
+    SELECT unnest(regexp_extract_all("id", '<UUID pattern>')) AS u FROM "events" WHERE source_month = '2026/11'
+    UNION ALL SELECT unnest(regexp_extract_all("session", '<UUID pattern>')) AS u FROM "events" WHERE source_month = '2026/11'
+    UNION ALL ...
+  ) x
   WHERE lower(u) IN (SELECT k FROM scratch.raw_keys);
   ```
 
@@ -267,7 +268,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 
 `template.yml` resources (names prefixed `report-service-usage-data` / `rsud` so nothing collides with the partitioner's `rsp*` roles):
 
-- Parameters: `ContainerImageUri`, `SubnetIds` (the partitioner's two public subnets), `VpcId`, `PortalDbSecurityGroupId` (`sg-2dfba849`), `LaraDbSecurityGroupId` (`sg-1ffba87b`), `SecretsManagerEndpointSecurityGroupId` (`sg-0287848df20238e7e`), `PortalDbHost` (the cluster writer endpoint, `learn-production-aurora2-cluster.cluster-...`), `LaraDbHost` (`lara-vpc....`; DNS names, since TLS verification checks them), `PortalDbUser` and `LaraDbUser` (defaults `learn_read` and `lara_read`, passed as `PORTAL_DB_USER` and `LARA_DB_USER`), `PortalDbPasswordSecretArn`, `LaraDbPasswordSecretArn`, `FailureEmail`, `AccessContact`, `TaskSize` (`4vCPU-30GB`, `8vCPU-32GB`, `8vCPU-60GB`; default `8vCPU-32GB`), `TriggerSchedule` (default `0 6 1 * ? *`), `JobTimeoutSeconds` (default 28800).
+- Parameters: `ContainerImageUri`, `SubnetIds` (the partitioner's two public subnets), `VpcId`, `PortalDbSecurityGroupId` (`sg-2dfba849`), `LaraDbSecurityGroupId` (`sg-1ffba87b`), `SecretsManagerEndpointSecurityGroupId` (`sg-0287848df20238e7e`), `PortalDbHost` (the cluster writer endpoint, `learn-production-aurora2-cluster.cluster-...`), `LaraDbHost` (`lara-vpc....`; DNS names, since TLS verification checks them), `PortalDbUser` and `LaraDbUser` (defaults `learn_read` and `lara_read`, passed as `PORTAL_DB_USER` and `LARA_DB_USER`), `PortalDbPasswordSecretArn`, `LaraDbPasswordSecretArn`, `FailureEmail`, `AccessContact`, `TaskSize` (`4vCPU-30GB`, `8vCPU-32GB`, `8vCPU-60GB`; default `8vCPU-60GB`), `TriggerSchedule` (default `0 6 1 * ? *`), `JobTimeoutSeconds` (default 28800).
 - `HmacKeySecret`: `AWS::SecretsManager::Secret` with `GenerateSecretString` (`PasswordLength: 64`, `ExcludePunctuation: true`), `DeletionPolicy: Retain`, `UpdateReplacePolicy: Retain`, so the key outlives stack updates and deletion and the hash stays stable.
 - `JobSecurityGroup` in `VpcId`, egress all; `PortalDbIngress` and `LaraDbIngress`: `AWS::EC2::SecurityGroupIngress` on the database groups, TCP 3306, source `JobSecurityGroup`; `SecretsManagerEndpointIngress`: the same on the VPC's Secrets Manager interface endpoint group (parameter `SecretsManagerEndpointSecurityGroupId`, `sg-0287848df20238e7e`), TCP 443. The endpoint has private DNS, so every secret fetch in the VPC goes to it, public IP or not; without the rule ECS can't inject the secrets and the task never starts (found by the first smoke run, 2026-12-06).
 - Execution role: `AmazonECSTaskExecutionRolePolicy`, public ECR read, and `secretsmanager:GetSecretValue` on exactly the three secret ARNs (ECS injects them as environment variables through `ContainerProperties.Secrets`, so no value appears in the template or the job definition).
@@ -290,7 +291,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 
 1. Prerequisites in place (see the requirements' Prerequisites): `learn_read`'s password reset and both read users' passwords in the job's two new secrets; the database group owners' approval for the two ingress rules; the public ECR repository `concord-consortium/report-service-usage-data` created.
 2. Build and push the image; create the `report-service-usage-data` stack; confirm the SNS subscription email.
-3. Run by hand with `LAST_MONTH=2026-11` and `DRY_RUN=1` on a weekend; read the log for per-step times, peak memory (from the CloudWatch Container Insights or the job's `memory_limit` spill messages) and disk.
+3. Run by hand with `LAST_MONTH=2026-11` and `DRY_RUN=1` on a weekend; read the log for per-step times, the largest child process's peak memory and the database size per month.
 4. Compare per-month `load_log.rows` with the REPORT-209 archive's `load_log` for 2024/12 to 2026/11 (the archive splits November 2026 into day units, so sum `2026/11/%`), 863,014,502 in total, on a machine that has the archive, attached read-only. Sample-query answers are only required to run, not to match HBS.
 5. Rerun without `DRY_RUN`; check that `usage-data/` holds the five files, that they download on a Mac, that each database's sha256 matches the README, and that both attach from S3 with `httpfs` and show the same `snapshot_info`; then set the job timeout to twice the measured run time.
 6. Add the `usage-data/` lifecycle rule (noncurrent versions expire after 7 days; `AbortIncompleteMultipartUpload` with `DaysAfterInitiation: 7`) to `cc-alldata` by hand: read the current configuration, add the rule beside `archive after 1000 days`, write both back, and read it again to confirm both rules are there. The README records the rule's JSON.
