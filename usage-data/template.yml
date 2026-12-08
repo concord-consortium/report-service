@@ -379,9 +379,7 @@ Resources:
               jobId: $.detail.jobId
               reason: $.detail.statusReason
               logStream: $.detail.container.logStreamName
-            InputTemplate: !Sub |
-              "The usage data job <jobName> (<jobId>) failed: <reason>"
-              "Log group /aws/batch/job/report-service-usage-data, stream <logStream>, in ${AWS::Region}"
+            InputTemplate: !Sub '"The usage data job <jobName> (<jobId>) failed: <reason>. Log group /aws/batch/job/report-service-usage-data, stream <logStream>, in ${AWS::Region}."'
 
 Outputs:
   JobQueue:
