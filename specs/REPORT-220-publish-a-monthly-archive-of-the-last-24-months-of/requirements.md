@@ -118,8 +118,8 @@ The files are built for people who are not engineers. Each month comes with step
 
 - The DuckDB version is pinned in the image (not `latest`), and the README states the minimum DuckDB version needed to open the files.
 - Its own Dockerfile, CloudFormation template, Batch compute environment, queue and job definition, job role, log group and schedule rule, modeled on `partitioner/template.yml`. Every named resource gets a name of its own: the partitioner hard-codes IAM role names such as `rspBatchJobRole`, which are unique per account, so a copied template would collide.
-- Fargate task sized from REPORT-209's measurements (the story suggests about 8 vCPU and 60 GB) with 200 GiB ephemeral storage; the final size is measured on the first run.
-- A Batch job timeout of 8 hours, tightened after the first run.
+- Fargate task of 8 vCPU and 60 GB with 200 GiB ephemeral storage: a run on 32 GB was killed for memory, and the full dry run on 60 GB peaked at 41.4 GB in its largest process.
+- A Batch job timeout of 5 hours, about twice the full dry run's 2.54 hours.
 - The job role may only: list and get under `log-ingester-production/processed_logs_with_id/*`; put and delete under `cc-alldata/usage-data/*` (delete only for the smoke run's probe file). The execution role reads exactly the job's three secrets (the HMAC key and the two database passwords).
 - Network: the job runs in subnets of `vpc-9c9714f9` with its own security group, which the portal and LARA database security groups admit on 3306.
 - Every database connection uses TLS with the server certificate verified against Amazon's RDS CA bundle and the endpoint's hostname, so an unencrypted connection, or one to the wrong server, fails instead of reading. The databases don't require TLS themselves (default parameter groups), so the client enforces it. The job connects by DNS endpoint (the portal cluster's writer endpoint, the LARA instance endpoint), never by IP.
@@ -284,7 +284,7 @@ The files are built for people who are not engineers. Each month comes with step
 - A) A Batch timeout of 8 hours, database reads first.
 - B) Measure on the first run and set the timeout to twice the measured time.
 
-**Decision**: A, then tighten to twice the measured time after the first run. A timeout reaching 8 hours still ends well before the next month, and a timed-out job is `FAILED`, so the email fires.
+**Decision**: A, then tighten to twice the measured time after the first run. A timeout reaching 8 hours still ends well before the next month, and a timed-out job is `FAILED`, so the email fires. Measured on the 0.0.5 dry run (2026-12-07, 8 vCPU and 60 GB): 2.54 hours in all, of which the portal and LARA build took about a minute, the logs 1 hour 47 minutes, the sessions table 18 minutes, the checks 16 minutes, and packaging and verification 10 minutes; the timeout is 18,000 seconds.
 
 ### RESOLVED: Archive layout after the first dry run
 **Context**: The first dry run (2026-12-06) filled the 200 GiB disk at month 12. DuckDB's default storage format holds the raw logs at 4.2 times their Parquet size (2025/02: 7.02 GB of Parquet became 29.7 GB), leaving `parameters` uncompressed; the window is 133.3 GB of Parquet.

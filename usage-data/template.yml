@@ -73,7 +73,7 @@ Parameters:
 
   JobTimeoutSeconds:
     Type: Number
-    Default: 28800
+    Default: 18000
 
 Mappings:
   TaskSizes:
