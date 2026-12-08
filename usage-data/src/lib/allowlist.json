@@ -1,0 +1,372 @@
+{
+  "admin_cohort_items": {"db": "portal", "source": "admin_cohort_items", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "admin_cohort_id", "type": "BIGINT"},
+    {"name": "item_id", "type": "BIGINT"},
+    {"name": "item_type", "type": "VARCHAR"}
+  ]},
+  "admin_project_materials": {"db": "portal", "source": "admin_project_materials", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "material_id", "type": "BIGINT"},
+    {"name": "material_type", "type": "VARCHAR"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "admin_tags": {"db": "portal", "source": "admin_tags", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "scope", "type": "VARCHAR"},
+    {"name": "tag", "type": "VARCHAR"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "materials_collection_items": {"db": "portal", "source": "materials_collection_items", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "materials_collection_id", "type": "BIGINT"},
+    {"name": "material_type", "type": "VARCHAR"},
+    {"name": "material_id", "type": "BIGINT"},
+    {"name": "position", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_collaboration_memberships": {"db": "portal", "source": "portal_collaboration_memberships", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "collaboration_id", "type": "BIGINT"},
+    {"name": "student_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_collaborations": {"db": "portal", "source": "portal_collaborations", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "owner_id", "type": "BIGINT"},
+    {"name": "offering_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_countries": {"db": "portal", "source": "portal_countries", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "formal_name", "type": "VARCHAR"},
+    {"name": "capital", "type": "VARCHAR"},
+    {"name": "two_letter", "type": "VARCHAR"},
+    {"name": "three_letter", "type": "VARCHAR"},
+    {"name": "tld", "type": "VARCHAR"},
+    {"name": "iso_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_runs": {"db": "portal", "source": "portal_runs", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "start_time", "type": "TIMESTAMP"},
+    {"name": "learner_id", "type": "BIGINT"}
+  ]},
+  "tags": {"db": "portal", "source": "tags", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "taggings_count", "type": "BIGINT"}
+  ]},
+  "teacher_project_views": {"db": "portal", "source": "teacher_project_views", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "viewed_project_id", "type": "BIGINT"},
+    {"name": "teacher_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "tools": {"db": "portal", "source": "tools", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "source_type", "type": "VARCHAR"},
+    {"name": "tool_id", "type": "VARCHAR"},
+    {"name": "remote_duplicate_url", "type": "VARCHAR"}
+  ]},
+  "user_offering_metadata": {"db": "portal", "source": "user_offering_metadata", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "offering_id", "type": "BIGINT"},
+    {"name": "active", "type": "BOOLEAN"},
+    {"name": "locked", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "admin_cohorts": {"db": "portal", "source": "admin_cohorts", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN project_id IS NOT NULL AND project_id IN (SELECT id FROM admin_projects WHERE public = 1) THEN name ELSE CONCAT('Admin Cohort ', id) END"},
+    {"name": "email_notifications_enabled", "type": "BOOLEAN"}
+  ]},
+  "admin_project_users": {"db": "portal", "source": "admin_project_users", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "expiration_date", "type": "DATE"}
+  ]},
+  "admin_projects": {"db": "portal", "source": "admin_projects", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN public = 1 THEN name ELSE CONCAT('Admin Project ', id) END"},
+    {"name": "public", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "external_activities": {"db": "portal", "source": "external_activities", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN publication_status = 'published' OR is_official = 1 THEN name ELSE CONCAT('External Activity ', id) END"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "url", "type": "VARCHAR"},
+    {"name": "lara_activity_id", "type": "BIGINT", "from": "url", "transform": "lara_id:activities"},
+    {"name": "lara_sequence_id", "type": "BIGINT", "from": "url", "transform": "lara_id:sequences"},
+    {"name": "publication_status", "type": "VARCHAR"},
+    {"name": "offerings_count", "type": "BIGINT"},
+    {"name": "is_official", "type": "BOOLEAN"},
+    {"name": "student_report_enabled", "type": "BOOLEAN"},
+    {"name": "has_teacher_guide", "type": "BOOLEAN", "expr": "(teacher_guide_url IS NOT NULL AND TRIM(teacher_guide_url) <> '')"},
+    {"name": "is_featured", "type": "BOOLEAN"},
+    {"name": "has_pretest", "type": "BOOLEAN"},
+    {"name": "allow_collaboration", "type": "BOOLEAN"},
+    {"name": "is_locked", "type": "BOOLEAN"},
+    {"name": "logging", "type": "BOOLEAN"},
+    {"name": "is_assessment_item", "type": "BOOLEAN"},
+    {"name": "is_archived", "type": "BOOLEAN"},
+    {"name": "archive_date", "type": "TIMESTAMP"},
+    {"name": "license_code", "type": "VARCHAR"},
+    {"name": "append_auth_token", "type": "BOOLEAN"},
+    {"name": "enable_sharing", "type": "BOOLEAN"},
+    {"name": "material_type", "type": "VARCHAR"},
+    {"name": "saves_student_data", "type": "BOOLEAN"},
+    {"name": "tool_id", "type": "BIGINT"},
+    {"name": "has_teacher_edition", "type": "BOOLEAN"},
+    {"name": "teacher_copyable", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "favorites": {"db": "portal", "source": "favorites", "where": "favoritable_type = 'ExternalActivity'", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "favoritable_id", "type": "BIGINT"},
+    {"name": "favoritable_type", "type": "VARCHAR"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "materials_collections": {"db": "portal", "source": "materials_collections", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN project_id IS NOT NULL AND project_id IN (SELECT id FROM admin_projects WHERE public = 1) THEN name ELSE CONCAT('Material Collection ', id) END"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_clazzes": {"db": "portal", "source": "portal_clazzes", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "course_id", "type": "BIGINT"},
+    {"name": "teacher_id", "type": "BIGINT"},
+    {"name": "logging", "type": "BOOLEAN"},
+    {"name": "is_archived", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_courses": {"db": "portal", "source": "portal_courses", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "school_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_districts": {"db": "portal", "source": "portal_districts", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "state", "type": "VARCHAR"},
+    {"name": "leaid", "type": "VARCHAR"},
+    {"name": "zipcode", "type": "VARCHAR"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_grade_levels": {"db": "portal", "source": "portal_grade_levels", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "has_grade_levels_id", "type": "BIGINT"},
+    {"name": "has_grade_levels_type", "type": "VARCHAR"},
+    {"name": "grade_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_grades": {"db": "portal", "source": "portal_grades", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "position", "type": "BIGINT"},
+    {"name": "active", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_learners": {"db": "portal", "source": "portal_learners", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "student_id", "type": "BIGINT"},
+    {"name": "offering_id", "type": "BIGINT"},
+    {"name": "learner_key_hash", "type": "VARCHAR", "from": "secure_key", "transform": "hmac"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_offerings": {"db": "portal", "source": "portal_offerings", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "clazz_id", "type": "BIGINT"},
+    {"name": "runnable_id", "type": "BIGINT"},
+    {"name": "runnable_type", "type": "VARCHAR"},
+    {"name": "active", "type": "BOOLEAN"},
+    {"name": "default_offering", "type": "BOOLEAN"},
+    {"name": "position", "type": "BIGINT"},
+    {"name": "locked", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_school_memberships": {"db": "portal", "source": "portal_school_memberships", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "member_id", "type": "BIGINT"},
+    {"name": "member_type", "type": "VARCHAR"},
+    {"name": "school_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_schools": {"db": "portal", "source": "portal_schools", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN ncessch IS NOT NULL AND TRIM(ncessch) <> '' THEN name ELSE CONCAT('Portal School ', id) END"},
+    {"name": "district_id", "type": "BIGINT"},
+    {"name": "state", "type": "VARCHAR"},
+    {"name": "zipcode", "type": "VARCHAR"},
+    {"name": "ncessch", "type": "VARCHAR"},
+    {"name": "country_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"},
+    {"name": "is_internal", "type": "BOOLEAN", "expr": "(LOWER(name) LIKE '%concord consortium%')"}
+  ]},
+  "portal_student_clazzes": {"db": "portal", "source": "portal_student_clazzes", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "start_time", "type": "TIMESTAMP"},
+    {"name": "clazz_id", "type": "BIGINT"},
+    {"name": "student_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_students": {"db": "portal", "source": "portal_students", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "grade_level_id", "type": "BIGINT"},
+    {"name": "is_teacher_preview_student", "type": "BOOLEAN"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_teacher_clazzes": {"db": "portal", "source": "portal_teacher_clazzes", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "clazz_id", "type": "BIGINT"},
+    {"name": "teacher_id", "type": "BIGINT"},
+    {"name": "position", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "portal_teachers": {"db": "portal", "source": "portal_teachers", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "left_pane_submenu_item", "type": "BIGINT"},
+    {"name": "teacher_preview_student_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "report_learners": {"db": "portal", "source": "report_learners", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "learner_id", "type": "BIGINT"},
+    {"name": "student_id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"},
+    {"name": "offering_id", "type": "BIGINT"},
+    {"name": "class_id", "type": "BIGINT"},
+    {"name": "last_run", "type": "TIMESTAMP"},
+    {"name": "runnable_id", "type": "BIGINT"},
+    {"name": "school_id", "type": "BIGINT"},
+    {"name": "runnable_type", "type": "VARCHAR"},
+    {"name": "teachers_state", "type": "VARCHAR"}
+  ]},
+  "taggings": {"db": "portal", "source": "taggings", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "tag_id", "type": "BIGINT"},
+    {"name": "taggable_id", "type": "BIGINT"},
+    {"name": "taggable_type", "type": "VARCHAR"},
+    {"name": "context", "type": "VARCHAR"},
+    {"name": "created_at", "type": "TIMESTAMP"}
+  ]},
+  "users": {"db": "portal", "source": "users", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "state", "type": "VARCHAR"},
+    {"name": "confirmed_at", "type": "TIMESTAMP"},
+    {"name": "sign_in_count", "type": "BIGINT"},
+    {"name": "email_subscribed", "type": "BOOLEAN"},
+    {"name": "primary_account_id", "type": "BIGINT"},
+    {"name": "created_at", "type": "TIMESTAMP"},
+    {"name": "updated_at", "type": "TIMESTAMP"}
+  ]},
+  "roles": {"db": "portal", "source": "roles", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "title", "type": "VARCHAR"},
+    {"name": "position", "type": "BIGINT"}
+  ]},
+  "roles_users": {"db": "portal", "source": "roles_users", "columns": [
+    {"name": "role_id", "type": "BIGINT"},
+    {"name": "user_id", "type": "BIGINT"}
+  ]},
+  "lara_projects": {"db": "lara", "source": "projects", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "title", "type": "VARCHAR", "expr": "CASE WHEN EXISTS (SELECT 1 FROM lightweight_activities a WHERE a.project_id = projects.id AND (a.publication_status = 'public' OR a.is_official = 1)) OR EXISTS (SELECT 1 FROM sequences s WHERE s.project_id = projects.id AND (s.publication_status = 'public' OR s.is_official = 1)) THEN title ELSE CONCAT('Project ', id) END"}
+  ]},
+  "lara_sequences": {"db": "lara", "source": "sequences", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "title", "type": "VARCHAR", "expr": "CASE WHEN publication_status = 'public' OR is_official = 1 THEN title ELSE CONCAT('Sequence ', id) END"},
+    {"name": "publication_status", "type": "VARCHAR"},
+    {"name": "is_official", "type": "BOOLEAN"},
+    {"name": "defunct", "type": "BOOLEAN"}
+  ]},
+  "lara_activities": {"db": "lara", "source": "lightweight_activities", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "project_id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR", "expr": "CASE WHEN publication_status = 'public' OR is_official = 1 THEN name ELSE CONCAT('Activity ', id) END"},
+    {"name": "publication_status", "type": "VARCHAR"},
+    {"name": "is_official", "type": "BOOLEAN"},
+    {"name": "defunct", "type": "BOOLEAN"}
+  ]},
+  "lara_activity_sequences": {"db": "lara", "source": "lightweight_activities_sequences", "columns": [
+    {"name": "lightweight_activity_id", "type": "BIGINT"},
+    {"name": "sequence_id", "type": "BIGINT"},
+    {"name": "position", "type": "BIGINT"}
+  ]},
+  "lara_pages": {"db": "lara", "source": "interactive_pages", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "lightweight_activity_id", "type": "BIGINT"},
+    {"name": "position", "type": "BIGINT"},
+    {"name": "is_hidden", "type": "BOOLEAN"},
+    {"name": "is_completion", "type": "BOOLEAN"}
+  ]},
+  "lara_sections": {"db": "lara", "source": "sections", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "interactive_page_id", "type": "BIGINT"},
+    {"name": "show", "type": "BOOLEAN"},
+    {"name": "position", "type": "BIGINT"}
+  ]},
+  "lara_page_items": {"db": "lara", "source": "page_items", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "interactive_page_id", "type": "BIGINT"},
+    {"name": "section_id", "type": "BIGINT"},
+    {"name": "embeddable_type", "type": "VARCHAR"},
+    {"name": "embeddable_id", "type": "BIGINT"},
+    {"name": "position", "type": "BIGINT"}
+  ]},
+  "lara_library_interactives": {"db": "lara", "source": "library_interactives", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "base_url", "type": "VARCHAR"}
+  ]},
+  "lara_managed_interactives": {"db": "lara", "source": "managed_interactives", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "library_interactive_id", "type": "BIGINT"},
+    {"name": "is_hidden", "type": "BOOLEAN"},
+    {"name": "url_fragment", "type": "VARCHAR"},
+    {"name": "authored_urls", "type": "VARCHAR[]", "from": "authored_state", "transform": "urls"}
+  ]},
+  "lara_mw_interactives": {"db": "lara", "source": "mw_interactives", "columns": [
+    {"name": "id", "type": "BIGINT"},
+    {"name": "is_hidden", "type": "BOOLEAN"},
+    {"name": "url", "type": "VARCHAR"},
+    {"name": "authored_urls", "type": "VARCHAR[]", "from": "authored_state", "transform": "urls"}
+  ]}
+}

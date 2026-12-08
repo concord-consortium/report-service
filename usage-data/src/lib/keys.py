@@ -1,0 +1,27 @@
+"""HMAC-SHA256 of learner keys inside DuckDB, which has no hmac function.
+
+The key never reaches DuckDB: the job passes only its inner and outer pads,
+as hex, in the environment of the duckdb child, and the macro is TEMP so it
+is not stored in the output file.
+"""
+
+import hashlib
+
+HMAC_MACRO = (
+    "CREATE OR REPLACE TEMP MACRO hmac(m) AS CASE WHEN m IS NULL THEN NULL "
+    "ELSE sha256(unhex(getenv('HMAC_OPAD')) || unhex(sha256(unhex(getenv('HMAC_IPAD')) || encode(m)))) END;"
+)
+
+
+def hmac_pads(key):
+    """(ipad_hex, opad_hex) for HMAC-SHA256 with this key, as RFC 2104 builds them."""
+    k = key.encode() if isinstance(key, str) else key
+    if len(k) > 64:
+        k = hashlib.sha256(k).digest()
+    k = k.ljust(64, b"\0")
+    return bytes(b ^ 0x36 for b in k).hex(), bytes(b ^ 0x5C for b in k).hex()
+
+
+def pad_env(key):
+    ipad, opad = hmac_pads(key)
+    return {"HMAC_IPAD": ipad, "HMAC_OPAD": opad}
