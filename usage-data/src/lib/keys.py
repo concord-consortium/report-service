@@ -7,6 +7,8 @@ is not stored in the output file.
 
 import hashlib
 
+UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+
 HMAC_MACRO = (
     "CREATE OR REPLACE TEMP MACRO hmac(m) AS CASE WHEN m IS NULL THEN NULL "
     "ELSE sha256(unhex(getenv('HMAC_OPAD')) || unhex(sha256(unhex(getenv('HMAC_IPAD')) || encode(m)))) END;"

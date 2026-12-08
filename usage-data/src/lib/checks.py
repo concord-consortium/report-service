@@ -3,9 +3,8 @@ CheckFailed naming the month or table that failed."""
 
 import time
 
-from lib import duck, gen_sql, logs
+from lib import duck, gen_sql, keys, logs
 
-UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 HASH_RE = "^[0-9a-f]{64}$"
 
 
@@ -89,7 +88,7 @@ def leak_sql(table, columns, where="", scratch_alias="scratch"):
     Each column is searched on its own, so no row's text is joined into one
     string: a logged document can run to megabytes."""
     texts = [f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))' for name, dtype in columns]
-    union = "\n  UNION ALL ".join(f"SELECT unnest(regexp_extract_all({t}, '{UUID_RE}')) AS u FROM \"{table}\"{where}"
+    union = "\n  UNION ALL ".join(f"SELECT unnest(regexp_extract_all({t}, '{keys.UUID_RE}')) AS u FROM \"{table}\"{where}"
                                   for t in texts)
     return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT k FROM {scratch_alias}.raw_keys);"
 

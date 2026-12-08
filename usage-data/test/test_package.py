@@ -221,6 +221,51 @@ class VerifyTest(unittest.TestCase):
             self.verify()
 
 
+class GuideBlocksTest(unittest.TestCase):
+    """Runs blocks of the real sample-queries.sql on small hand-made tables."""
+
+    def setUp(self):
+        self.tmp = TempDir()
+        self.d = self.tmp.__enter__()
+        self.blocks = {b["name"]: b["sql"] for b in package.parse_sample_queries(package.read_doc("sample-queries.sql"))}
+        self.logs_db = os.path.join(self.d, package.LOGS_FILE)
+        self.pl_db = os.path.join(self.d, package.PORTAL_LARA_FILE)
+        self.manifest = {"snapshot_date": "2025-03-01", "built_at": "2025-03-01T06:00:05Z",
+                         "window": {"first_month": "2025/01", "last_month": "2025/02", "months": ["2025/01", "2025/02"]},
+                         "image_tag": "t", "duckdb_version": "2.0.1"}
+        for db in (self.logs_db, self.pl_db):
+            duck.create(db)
+            package.add_snapshot_info(db, self.manifest)
+
+    def tearDown(self):
+        self.tmp.__exit__(None, None, None)
+
+    def open_both(self):
+        duck.run(self.logs_db, self.blocks["Open both files"], readonly=True, cwd=self.d)
+
+    def test_opening_block_accepts_matching_snapshots(self):
+        self.open_both()
+
+    def test_opening_block_stops_on_snapshots_from_the_same_day(self):
+        duck.run(self.pl_db, "UPDATE snapshot_info SET built_at = built_at + INTERVAL 1 HOUR;")
+        with self.assertRaisesRegex(duck.DuckError, "different snapshots"):
+            self.open_both()
+
+    def test_runs_credit_no_external_activity_to_another_runnable_type(self):
+        duck.run(self.pl_db, "CREATE TABLE portal_runs AS SELECT 1 AS id, 1 AS learner_id, TIMESTAMP '2025-03-04' AS start_time; "
+                             "CREATE TABLE portal_learners AS SELECT 1 AS id, 1 AS student_id, 1 AS offering_id; "
+                             "CREATE TABLE portal_offerings AS SELECT 1 AS id, 1 AS clazz_id, 7 AS runnable_id, "
+                             "'Investigation' AS runnable_type;")
+        duck.run(self.logs_db, "CREATE TABLE load_log (source_month VARCHAR);")
+        scratch = os.path.join(self.d, "scratch.duckdb")
+        duck.create(scratch)
+        duck.run(scratch, "CREATE TABLE runnables AS SELECT 7 AS runnable_id, 'CODAP' AS product; "
+                          "CREATE TABLE excluded_clazzes (clazz_id INTEGER); CREATE TABLE excluded_students (student_id INTEGER);")
+        sql = "\n".join([self.blocks["Open both files"], self.blocks["Helper macros"], self.blocks["Runs"],
+                         "SELECT runnable_id, product FROM scratch.runs;"])
+        self.assertEqual(duck.run(self.logs_db, sql, readonly=True, cwd=self.d)[-1], ["NULL", "unknown"])
+
+
 class RenderTest(unittest.TestCase):
     def test_missing_value_fails(self):
         with self.assertRaisesRegex(package.PackageError, "unfilled"):

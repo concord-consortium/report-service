@@ -10,7 +10,7 @@ ${checksums_block}The data is for Concord staff answering questions about how ou
 
 | File | Size | What it holds | Questions it answers |
 |---|---|---|---|
-| `logs-24mo.duckdb` | ${logs_size} | ${event_rows} logged events from Concord's browser products (CODAP, SageModeler, the Activity Player, CLUE, Geniventure, the Class Dashboard and others), as the log ingester collected them, less usernames and learner keys, and a `sessions` table with one row per session | How many sessions each product had, what people did in them, how long they lasted |
+| `logs-24mo.duckdb` | ${logs_size} | ${event_rows} logged events from Concord's browser products (CODAP, SageModeler, the Activity Player, CLUE, Geniventure, the Class Dashboard and others), as the log ingester collected them, less usernames, the client clock and learner keys, and a `sessions` table with one row per session | How many sessions each product had, what people did in them, how long they lasted |
 | `portal-lara.duckdb` | about ${portal_lara_size} | A copy of the Learn Portal and LARA authoring databases with no student or teacher names, emails, logins or free text | How many students, classes, teachers and schools used an activity, where, and in which school year |
 | `DATA-GUIDE.md` | | How the tables fit together, definitions, and tested sample queries | Read this before writing a query, or give it to Claude |
 | `manifest.json` | | Row counts and checksums the monthly job verified | |

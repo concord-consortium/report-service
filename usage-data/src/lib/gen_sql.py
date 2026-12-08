@@ -101,14 +101,19 @@ def load_expr(col):
     return name
 
 
+def read_tsv(entry, tsv_path):
+    """The read_csv call that reads one table's export TSV, as every reader of it must."""
+    cols = ", ".join(f"'{c['name']}': '{tsv_type(c)}'" for c in entry["columns"])
+    path = tsv_path.replace("'", "''")
+    return (f"read_csv('{path}', delim = '\\t', quote = '', escape = '', nullstr = 'NULL', header = true, "
+            f"auto_detect = false, columns = {{{cols}}})")
+
+
 def load_sql(table, entry, tsv_path):
     """DuckDB statement creating one output table from its export TSV.
     hmac() must already exist as a TEMP macro in the session."""
-    cols = ", ".join(f"'{c['name']}': '{tsv_type(c)}'" for c in entry["columns"])
     select = ", ".join(f'{load_expr(c)} AS "{c["name"]}"' for c in entry["columns"])
-    path = tsv_path.replace("'", "''")
-    return (f"CREATE TABLE \"{table}\" AS SELECT {select} FROM read_csv('{path}', delim = '\\t', quote = '', "
-            f"escape = '', nullstr = 'NULL', header = true, auto_detect = false, columns = {{{cols}}});")
+    return f"CREATE TABLE \"{table}\" AS SELECT {select} FROM {read_tsv(entry, tsv_path)};"
 
 
 def expected_columns(allowlist):

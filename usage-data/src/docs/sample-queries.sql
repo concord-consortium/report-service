@@ -6,7 +6,7 @@
 --   changed.
 ATTACH 'portal-lara.duckdb' AS portal_lara (READ_ONLY);
 SET search_path = 'main,portal_lara.main';
-SELECT CASE WHEN (SELECT snapshot_date FROM main.snapshot_info) = (SELECT snapshot_date FROM portal_lara.snapshot_info)
+SELECT CASE WHEN (SELECT s FROM main.snapshot_info s) = (SELECT s FROM portal_lara.snapshot_info s)
             THEN 'same snapshot' ELSE error('logs-24mo.duckdb and portal-lara.duckdb come from different snapshots') END
        AS snapshot_check;
 ATTACH 'scratch.duckdb' AS scratch (READ_WRITE);
@@ -106,7 +106,8 @@ WHERE is_teacher_preview_student
 --   month if they have a run that month; a class is active if it has an active student, a teacher if they teach one.
 --   Months and school years (August to July) are UTC.
 CREATE OR REPLACE TABLE scratch.runs AS
-SELECT r.id AS run_id, r.learner_id, l.student_id, l.offering_id, o.clazz_id, o.runnable_id,
+SELECT r.id AS run_id, r.learner_id, l.student_id, l.offering_id, o.clazz_id,
+  CASE WHEN o.runnable_type = 'ExternalActivity' THEN o.runnable_id END AS runnable_id,
   coalesce(ru.product, 'unknown') AS product, r.start_time AS t,
   date_trunc('month', r.start_time)::DATE AS month, school_year(r.start_time) AS school_year
 FROM portal_runs r

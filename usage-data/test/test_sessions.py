@@ -82,6 +82,14 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(duck.run(self.db, "SELECT raw_ms, active_ms FROM sessions;", readonly=True),
                          [[str(34 * 60000), str(3 * 60000)]])
 
+    def test_a_session_of_only_forwarded_events_has_zero_lengths(self):
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
+                          "VALUES ('x', 'Activity Player', 'interactive event: a', 0, '2025/01'), "
+                          "('x', 'Activity Player', 'interactive event: b', 60000, '2025/01');")
+        sessions.build(self.db, self.work, quiet_log)
+        self.assertEqual(duck.run(self.db, "SELECT n_events, own_events, raw_ms, active_ms FROM sessions;", readonly=True),
+                         [["2", "0", "0", "0"]])
+
     def test_a_session_with_no_application_keeps_its_active_time(self):
         duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
                           "VALUES ('x', NULL, 'a', 0, '2025/01'), ('x', NULL, 'b', 60000, '2025/01');")

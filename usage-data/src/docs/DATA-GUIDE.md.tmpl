@@ -6,10 +6,10 @@ This guide is for anyone, person or AI assistant, answering questions from the u
 
 Concord Consortium product usage from two sources:
 
-- **Event logs** (`logs-24mo.duckdb`), ${first_month} to ${last_month}: every event Concord's browser products logged, as the log ingester collected it. The rows are the raw logs less two fields: the username, and the learner key, which is replaced by a keyed hash. Most use is anonymous, with no account and no location.
+- **Event logs** (`logs-24mo.duckdb`), ${first_month} to ${last_month}: every event Concord's browser products logged, as the log ingester collected it. The rows are the raw logs less three fields: the username, the client's clock (`time`; `timestamp`, the server's receipt time, is kept), and the learner key, which is replaced by a keyed hash. Most use is anonymous, with no account and no location.
 - **Learn Portal and LARA databases** (`portal-lara.duckdb`), copied read-only on ${built_at}. The portal knows students, classes, teachers, schools and every Run a student pressed. LARA is the authoring tool, so it knows activities, sequences, pages and what is embedded on each page. These tables are **all-time**, not cut to the log window.
 
-No names, emails, logins or free text of students or teachers are in either file. Names of unpublished projects, activities, sequences, schools, cohorts and collections are replaced by a label and the id, such as `Activity 812`.
+Neither file holds usernames, emails or learner keys. `portal-lara.duckdb` holds no student or teacher names, logins or free text. The logs keep whatever text the products logged, such as typed values and document names. In `portal-lara.duckdb`, names of unpublished projects, activities, sequences, cohorts and collections are replaced by a label and the id, such as `Activity 812`, and a school keeps its name only if it has an NCES id (`ncessch`), otherwise it is `Portal School <id>`.
 
 ## Opening the files
 
@@ -38,7 +38,7 @@ Use these, or say plainly when an answer departs from them.
 - **Interacted** (CODAP only): the session has at least one event beyond loading.
 - **Session length:** first to last of the session's own events, with idle gaps over 30 minutes removed (`active_ms`). No product logs a session end, so this is approximate.
 - **Active student, class, teacher.** A student is active in a month if they pressed Run on any assignment that month (`portal_runs`). A class is active if it has an active student, and a teacher is active if they teach an active class.
-- **Internal accounts** are left out of active counts: classes taught by a member of an internal school (`portal_schools.is_internal`) or by a user with the `admin` role, students who are also teachers, and teacher preview students (`portal_students.is_teacher_preview_student`), since each teacher who previews an assignment as a student gets a separate student account. This is still approximate: there are no `manager` or `researcher` role rows, and the `author` role is held by people outside Concord too.
+- **Internal accounts** are left out of active counts: classes taught by a member of an internal school (`portal_schools.is_internal`) or by a user with the `admin` role, students who are also teachers or hold the `admin` role, and teacher preview students (`portal_students.is_teacher_preview_student`), since each teacher who previews an assignment as a student gets a separate student account. This is still approximate: there are no `manager` or `researcher` role rows, and the `author` role is held by people outside Concord too.
 - **School year:** August to July, written `2025-26`.
 
 ## How the files join
@@ -105,7 +105,7 @@ ${log_months_table}
 | `last_ts` | `timestamp` of its last event |
 | `n_events` | Events in the session |
 | `own_events` | Events less those an embedded interactive posted through the Activity Player |
-| `raw_ms` | First to last of the session's own events |
+| `raw_ms` | First to last of the session's own events; 0 when it has none |
 | `active_ms` | The same, with idle gaps over 30 minutes removed |
 | `learner_key_hash` | As in `events`; NULL for anonymous use |
 | `learner_host` | As in `events` |

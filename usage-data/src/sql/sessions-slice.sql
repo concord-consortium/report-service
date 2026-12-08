@@ -32,7 +32,7 @@ SELECT application, session,
     WHEN application IS NULL OR application = '' THEN 'none (no application name)'
     ELSE application
   END AS product,
-  first_ts, last_ts, n_events, own_events, raw_ms, coalesce(len.active_ms, 0) AS active_ms,
+  first_ts, last_ts, n_events, own_events, coalesce(raw_ms, 0) AS raw_ms, coalesce(len.active_ms, 0) AS active_ms,
   learner_key_hash, learner_host, learner_key_hash IS NOT NULL AS portal,
   coalesce(teacher, false) AS teacher, coalesce(sage, false) AS sage,
   coalesce(forwarded_codap, false) AS forwarded_codap, action_events,

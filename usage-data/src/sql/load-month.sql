@@ -8,7 +8,7 @@ WITH r AS (
   FROM read_parquet('__GLOB__', filename = true)
 ), h AS (
   SELECT *, hmac(k) AS kh,
-    CASE WHEN regexp_full_match(k, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}') THEN k END AS uuid_k
+    CASE WHEN regexp_full_match(k, '__UUID__') THEN k END AS uuid_k
   FROM r
 )
 SELECT

@@ -46,9 +46,7 @@ def save_raw_keys(allowlist, tsv_dir, scratch_path):
     table, column = RAW_KEYS_SOURCE
     entry = allowlist[table]
     col = next(c for c in entry["columns"] if c["name"] == column)
-    tsv = os.path.join(tsv_dir, f"{table}.tsv").replace("'", "''")
-    cols = ", ".join(f"'{c['name']}': '{gen_sql.tsv_type(c)}'" for c in entry["columns"])
+    tsv = os.path.join(tsv_dir, f"{table}.tsv")
     duck.run(scratch_path,
              f"CREATE OR REPLACE TABLE raw_keys AS SELECT DISTINCT lower(decode(from_base64(\"{col['name']}\"))) AS k "
-             f"FROM read_csv('{tsv}', delim = '\\t', quote = '', escape = '', nullstr = 'NULL', header = true, "
-             f"auto_detect = false, columns = {{{cols}}}) WHERE \"{col['name']}\" IS NOT NULL;\n")
+             f"FROM {gen_sql.read_tsv(entry, tsv)} WHERE \"{col['name']}\" IS NOT NULL;\n")

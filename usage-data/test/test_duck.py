@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest import mock
 
 from helpers import TempDir, storage_format
 
@@ -40,9 +41,9 @@ class SessionSettingsTest(unittest.TestCase):
                 self.assertEqual(duck.run(db, sql, readonly=readonly), [["1.0 GiB", spill]])
 
     def test_default_limit_is_a_share_of_the_container(self):
-        with TempDir() as d:
+        with TempDir() as d, mock.patch.object(duck, "container_memory", lambda: 10 * 2**30):
             limit = duck.configure(os.path.join(d, "spill"))
-        self.assertEqual(limit, f"{int(duck.container_memory() * duck.MEMORY_SHARE / 2**20)}MiB")
+        self.assertEqual(limit, "6144MiB")
 
     def test_container_memory_reads_the_first_numeric_cgroup_limit(self):
         physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")

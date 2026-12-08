@@ -109,7 +109,7 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
                 raise LogLoadError(f"{mk}: copied {local_count(dest)} files and bytes, listing says {(files, size)}")
         copied = time.monotonic()
         sql = fill(template, {
-            "MONTH": mk, "NFILES": str(files),
+            "MONTH": mk, "NFILES": str(files), "UUID": keys.UUID_RE,
             "GLOB": os.path.join(dest, "**", "*.parquet"), "RAWDIR": raw_root,
         })
         duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)
