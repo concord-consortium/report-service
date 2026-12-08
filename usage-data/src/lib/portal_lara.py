@@ -29,6 +29,7 @@ def build(conns, out_path, scratch_path, work_dir, hmac_key, log, allowlist=None
     for table, entry in allowlist.items():
         statements.append(gen_sql.load_sql(table, entry, os.path.join(tsv_dir, f"{table}.tsv")))
     statements.append("CHECKPOINT;")
+    duck.create(out_path)
     duck.run(out_path, "\n".join(statements) + "\n", env_extra=keys.pad_env(hmac_key))
     log("load:portal-lara", f"{len(allowlist)} tables, {time.monotonic() - started:.1f}s")
 

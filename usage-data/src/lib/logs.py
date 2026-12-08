@@ -84,6 +84,8 @@ def fill(template, values):
 
 def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=list_month, syncer=sync_month):
     """Loads every month into db_path; returns {month_key: (files, bytes)} from the listing."""
+    if not os.path.exists(db_path):
+        duck.create(db_path)
     with open(os.path.join(SQL_DIR, "schema.sql")) as fh:
         duck.run(db_path, fh.read())
     with open(os.path.join(SQL_DIR, "load-month.sql")) as fh:

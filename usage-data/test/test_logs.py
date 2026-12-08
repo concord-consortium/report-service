@@ -5,7 +5,7 @@ import os
 import shutil
 import unittest
 
-from helpers import FIXTURE_KEY, TEST_HMAC_KEY, TempDir, quiet_log
+from helpers import storage_format, FIXTURE_KEY, TEST_HMAC_KEY, TempDir, quiet_log
 
 from fixtures import make_parquet
 from lib import duck, logs
@@ -51,6 +51,9 @@ class LoadTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.__exit__(None, None, None)
+
+    def test_strings_are_stored_with_zstd(self):
+        self.assertEqual(storage_format(self.db), ("v1.5.0+", ["ZSTD"]))
 
     def q(self, sql):
         return duck.run(self.db, sql, readonly=True)

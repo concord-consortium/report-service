@@ -38,5 +38,17 @@ class TempDir:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+def storage_format(db_path):
+    """(storage version tag, sorted compressions of the file's VARCHAR segments)."""
+    from lib import duck
+    tag = duck.scalar(db_path, "SELECT tags['storage_version'] FROM duckdb_databases() WHERE NOT internal;",
+                      readonly=True)
+    tables = [r[0] for r in duck.run(db_path, "SELECT table_name FROM duckdb_tables() WHERE NOT internal;",
+                                     readonly=True)]
+    sql = " UNION ".join(f"SELECT compression FROM pragma_storage_info('{t}') WHERE segment_type = 'VARCHAR'"
+                         for t in tables)
+    return tag, sorted(r[0] for r in duck.run(db_path, sql + ";", readonly=True))
+
+
 def quiet_log(step, message):
     pass

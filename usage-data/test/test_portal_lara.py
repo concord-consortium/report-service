@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import (FIXTURE_KEY, FIXTURE_UUID, MUST_NOT_LEAK, TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log)
+from helpers import (storage_format, FIXTURE_KEY, FIXTURE_UUID, MUST_NOT_LEAK, TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log)
 
 from lib import duck, gen_sql, mysql_export, portal_lara
 
@@ -82,6 +82,9 @@ class BuildTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.__exit__(None, None, None)
+
+    def test_strings_are_stored_with_zstd(self):
+        self.assertEqual(storage_format(self.out), ("v1.5.0+", ["ZSTD"]))
 
     def q(self, sql):
         return duck.run(self.out, sql, readonly=True)
