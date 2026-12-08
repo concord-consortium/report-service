@@ -1,0 +1,355 @@
+# Implementation Plan: Monthly usage data archive
+
+**Jira**: https://concord-consortium.atlassian.net/browse/REPORT-220
+**Requirements Spec**: [requirements.md](requirements.md)
+**Status**: **In Development**
+
+## Shape of the job
+
+A new top-level directory, `usage-data/`, beside `partitioner/`:
+
+```
+usage-data/
+  Dockerfile               Debian bookworm-slim, DuckDB CLI 1.5.5 (pinned), AWS CLI v2, mariadb client, pigz, python3
+  template.yml             the stack: Batch, IAM, security group and DB ingress, schedule, SNS failure alert, HMAC secret
+  README.md                build, push, deploy, run by hand, first-run verification
+  src/
+    usage_data.py          entrypoint: window, steps, exit codes
+    lib/allowlist.json     portal and LARA tables and columns: the one source for export SQL, load SQL and the exact-columns check
+    lib/gen_sql.py         allowlist.json -> MySQL export SELECTs and DuckDB load statements
+    lib/mysql_export.py    read-only guard, one consistent-snapshot transaction per table, count + rows
+    lib/logs.py            per-month sync, load, load_log
+    lib/checks.py          every pre-upload check
+    lib/package.py         manifest, docs rendering, docs table, archive, verify, upload, delete previous archives
+    sql/schema.sql         events (REPORT-209 allowlist, learner_key_hash in place of learner_key) and load_log
+    sql/load-month.sql     REPORT-209's load-unit.sql.tmpl with the HMAC column
+    docs/README.md.tmpl    for people
+    docs/DATA-GUIDE.md.tmpl  for Claude and SQL writers
+    docs/sample-queries.sql  named sample queries: rendered into the guide and run by the checks
+  test/
+    fixtures/              tiny Parquet builder, MySQL fixture schema with columns outside the allowlist
+    test_*.py              unittest, driving the real code against fixtures
+.github/workflows/usage-data.yml   tests on push to usage-data/**, against MySQL 8.0 and 8.4
+```
+
+Python 3 (standard library only) drives the DuckDB CLI, the `mysql` client, the AWS CLI and `pigz` through `subprocess`, as REPORT-209's shell scripts did. The run's state lives in `/tmp/usage-data` on Fargate ephemeral storage.
+
+Run order (`usage_data.py`):
+
+1. Resolve the window: `LAST_MONTH=YYYY-MM` if set, else the previous UTC month. 24 months end there. The archive name is the run's UTC date: `usage-data-YYYY-MM-DD`.
+2. Compute the HMAC pads from `HMAC_KEY` and drop `HMAC_KEY` from the environment passed to children.
+3. Portal and LARA exports (first, so they finish around 06:05 UTC), then build `portal-lara.duckdb`, keeping the raw `secure_key` set in an ordinary table of a scratch database file (`/tmp/usage-data/scratch.duckdb`, not a `TEMP` table, which would not outlive the build's `duckdb` process), deleted as soon as the leak check finishes.
+4. Logs, month by month, into `logs-24mo.duckdb`.
+5. Checks. Any failure raises, the process exits 1, Batch marks the job `FAILED`, and the failure email fires.
+6. Manifest, docs, one `.tar.gz`, verify the unpacked archive, upload the archive and the README beside it, then delete the previous archives.
+
+## Implementation Plan
+
+### Portal and LARA allowlist, read-only export, and `portal-lara.duckdb` build
+
+**Summary**: The privacy-critical half of the job, testable without AWS. One allowlist file generates both the MySQL export statements and the DuckDB load statements, so there is one place a column is admitted.
+
+**Files affected**:
+- `usage-data/src/lib/allowlist.json`: new
+- `usage-data/src/lib/gen_sql.py`: new
+- `usage-data/src/lib/mysql_export.py`: new
+- `usage-data/test/fixtures/mysql-fixture.sql`, `usage-data/test/test_portal_lara.py`: new
+- `.github/workflows/usage-data.yml`: new, so every later step's tests run in CI from the first commit (see the last code step for its contents)
+
+**Estimated diff size**: ~450 lines
+
+`allowlist.json` entries, one per output table (four shown in full; the full list follows):
+
+```json
+{
+  "portal_learners": {
+    "db": "portal", "source": "portal_learners",
+    "columns": [
+      {"name": "id", "type": "BIGINT"},
+      {"name": "student_id", "type": "BIGINT"},
+      {"name": "offering_id", "type": "BIGINT"},
+      {"name": "learner_key_hash", "type": "VARCHAR", "from": "secure_key", "transform": "hmac"},
+      {"name": "created_at", "type": "TIMESTAMP"},
+      {"name": "updated_at", "type": "TIMESTAMP"}
+    ]
+  },
+  "portal_schools": {
+    "db": "portal", "source": "portal_schools",
+    "columns": [
+      {"name": "id", "type": "BIGINT"},
+      {"name": "name", "type": "VARCHAR",
+       "expr": "CASE WHEN ncessch IS NOT NULL AND TRIM(ncessch) <> '' THEN name ELSE CONCAT('Portal School ', id) END"},
+      {"name": "district_id", "type": "BIGINT"},
+      {"name": "state", "type": "VARCHAR"},
+      {"name": "zipcode", "type": "VARCHAR"},
+      {"name": "ncessch", "type": "VARCHAR"},
+      {"name": "country_id", "type": "BIGINT"},
+      {"name": "created_at", "type": "TIMESTAMP"},
+      {"name": "updated_at", "type": "TIMESTAMP"},
+      {"name": "is_internal", "type": "BOOLEAN", "expr": "(LOWER(name) LIKE '%concord consortium%')"}
+    ]
+  },
+  "portal_runs": {
+    "db": "portal", "source": "portal_runs",
+    "columns": [{"name": "id", "type": "BIGINT"}, {"name": "start_time", "type": "TIMESTAMP"}, {"name": "learner_id", "type": "BIGINT"}]
+  },
+  "lara_managed_interactives": {
+    "db": "lara", "source": "managed_interactives",
+    "columns": [
+      {"name": "id", "type": "BIGINT"},
+      {"name": "library_interactive_id", "type": "BIGINT"},
+      {"name": "is_hidden", "type": "BOOLEAN"},
+      {"name": "url_fragment", "type": "VARCHAR"},
+      {"name": "authored_urls", "type": "VARCHAR[]", "from": "authored_state", "transform": "urls"}
+    ]
+  }
+}
+```
+
+The full list is `portal-dump`'s 34 tables (`scripts/2-remove-pii.sql`) with their column lists, less `users.current_sign_in_at` and `last_sign_in_at`, plus `external_activities`' LARA link, `portal_schools.is_internal`, `portal_clazzes.logging`, `portal_learners.learner_key_hash`, `portal_students.is_teacher_preview_student` (BOOLEAN), `portal_teachers.teacher_preview_student_id` (BIGINT), and `roles` (`id`, `title`, `position`) with `roles_users` (`role_id`, `user_id`), both all rows; and REPORT-209's 10 LARA exports (`report-209-sql/hbs/lara-*.sql`, which include `lightweight_activities_sequences`). Every masked name is an `expr` in MySQL syntax, portal and LARA alike, so an unmasked private name never leaves the database: `CASE WHEN public = 1 THEN name ELSE CONCAT('Admin Project ', id) END` for portal projects, `CASE WHEN publication_status = 'published' OR is_official = 1 THEN name ELSE CONCAT('External Activity ', id) END` for `external_activities.name` (portal says `'published'` where LARA says `'public'`), and `CASE WHEN publication_status = 'public' OR is_official = 1 THEN name ELSE CONCAT('Activity ', id) END` for LARA activities (sequences and projects likewise, a project's rule reading its activities and sequences). `CONCAT` because SQLite's `||` is OR in MySQL. `VARCHAR` with no `transform` defaults to `b64`. `favorites` reads `favorites` in the source with the same `favoritable_type = 'ExternalActivity'` filter (the original read the output database by mistake). Output tables keep the source names (`portal_learners`, `lara_activities`), not REPORT-209's `p_`/`l_` prefixes.
+
+For the job itself, `gen_sql.py` produces, per table:
+
+- The export SELECT: each column's `expr`, else its `from`, else its `name`, wrapped as `REPLACE(TO_BASE64(x), '\n', '')` for every text column (`b64`, `hmac`, `urls` and `lara_id` all travel base64; numbers, booleans and timestamps travel plain), aliased to a column name; `FROM <source>`, plus the entry's `where` when it has one (only `favorites`' type filter). Generated, never `SELECT *`.
+- The DuckDB load: `read_csv` with explicit `columns` (REPORT-209's `tsv` macro), then `CREATE TABLE <name> AS SELECT <transform(col)> AS <name> ...`, where `b64` is `decode(from_base64(x))`, `hmac` is `hmac(decode(from_base64(x)))`, `urls` is `list_distinct(regexp_extract_all(replace(decode(from_base64(x)), '\/', '/'), 'https?://[^"\\\s]+'))` (extraction from REPORT-209 `lara-model.sql:66`), `lara_id:<kind>` (`kind` is `activities` or `sequences`) is `TRY_CAST(regexp_extract(coalesce(TRY(url_decode(u)), u), '/<kind>/(\d+)', 1) AS BIGINT)` on the decoded full URL (REPORT-209 `portal-model.sql:27`), and `BOOLEAN` is `x::INTEGER::BOOLEAN`.
+
+`external_activities` gains `lara_activity_id` and `lara_sequence_id` (`lara_id:activities` and `lara_id:sequences` entries reading `url`), parsed as REPORT-209's `m_runnables` did. URL columns are exported as stored, as REPORT-209 did: they are authored content, not student data. LARA activities and sequences export `publication_status` and `is_official`; projects are public when any of their activities or sequences is.
+
+`mysql_export.py`:
+
+```python
+HEAD = ["SET SESSION TRANSACTION READ ONLY;",
+        "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;"]
+FORBIDDEN = re.compile(r"\b(insert|update|delete|replace\s+into|create|drop|alter|truncate|rename|grant|revoke|"
+                       r"lock|call|load|handler|set|start|begin|commit|rollback)\b|read\s+write|;", re.I)
+
+def guard(select_sql):
+    # Only one statement, a SELECT, with no write or session keyword. REPLACE( as a function is allowed.
+    if not re.match(r"^\s*SELECT\s", select_sql, re.I) or FORBIDDEN.search(select_sql.replace("REPLACE(", "")):
+        raise RuntimeError("refusing a non read-only export statement")
+
+def export_table(conn, select_sql, tsv_path):
+    guard(select_sql)
+    script = "\n".join(HEAD + [f"SELECT count(*) AS n FROM ({select_sql}) c;", select_sql + ";", "COMMIT;"])
+    # mysql --batch -D portal --ssl --ssl-ca=/app/rds-ca.pem --ssl-verify-server-cert,
+    # password from MYSQL_PWD in the child's env only; stdout is
+    # "n\n<count>\n<header>\n<rows>". Returns the count; writes the rest to tsv_path.
+```
+
+The count and the rows come from one snapshot (verified on MySQL 5.7, 8.0 and 8.4, see requirements Background). The TLS flags come from one function, `client_args(host, port, user)`, used for every connection, with the CA path from `DB_CA_FILE` (default `/app/rds-ca.pem`). Before the first export on each database, the job runs `SHOW SESSION STATUS LIKE 'Ssl_cipher'` and fails if it is empty, then logs the cipher. Checked end to end with throwaway code against the local dev portal database: the wrapper's output split into a count of 35 and a 35-row TSV, `secure_key` traveled base64 and loaded through `hmac(decode(from_base64(x)))` into 35 hex hashes, and the `urls` transform turned `{"url":"https:\/\/a.org\/x?y=1","prompt":"Write about your day"}` into `['https://a.org/x?y=1']`. The check that rows written to DuckDB equal that count runs in `checks.py`. TSVs are deleted once loaded; `portal_learners`' TSV holds raw keys for the length of the build only, on the task's own ephemeral disk.
+
+Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a container started by the workflow in CI, `docker run mysql:8.0` or `mysql:8.4` locally):
+
+- The fixture schema gives `portal_learners`, `portal_schools`, `managed_interactives` extra columns (`secure_key`, a `notes` text column, a school `name` containing a person's name) and a learner with a known UUID key. A private LARA activity's name and a public activity's name are in the fixture, and likewise a private and a published portal external activity: each private name must not reach the output, and each public name must. An `authored_state` holding prose and an embedded URL yields that URL in `authored_urls` and none of the prose. After a build, `duckdb_columns()` of the output equals `allowlist.json` exactly, and no output value contains the fixture's `notes` text, school name, `authored_state` prose, or the UUID. Removing a column from the allowlist, or switching the generator to `SELECT *`, fails it.
+- `learner_key_hash` for the fixture learner equals Python's `hmac.new(key, uuid, sha256).hexdigest()`.
+- `client_args` always includes `--ssl`, `--ssl-verify-server-cert` and `--ssl-ca`, and the cipher check raises on an empty `Ssl_cipher`. The MySQL-backed tests connect through `client_args` with `DB_CA_FILE` pointing at the test server's own CA (CI generates a CA and a server certificate for the container's hostname with `openssl` and starts MySQL with `--ssl-ca`, `--ssl-cert` and `--ssl-key`; checked with throwaway code on 8.4: the right name connected over TLS 1.3, the container's IP failed with ERROR 2026), so verified TLS is exercised end to end, and a run against a certificate for another name fails.
+- `guard` refuses `UPDATE x SET a=1`, `SELECT 1; DROP TABLE x`, `SELECT * FROM t FOR UPDATE`, `SELECT * FROM t LOCK IN SHARE MODE` and `SELECT 1 /* read write */`, and accepts every statement the generator produces from `allowlist.json`. (Throwaway run: the regex accepted all 24 of REPORT-209's export statements and refused all five. It also refuses a string literal `'set'`, an acceptable false positive.)
+- The export count equals the fixture row count, and the generated script puts the count and the rows between `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` and `COMMIT`. (Interleaving a second writer between the two statements can't be done deterministically from outside one client invocation, so the snapshot itself is MySQL's guarantee, not a test.)
+
+---
+
+### Log load into `logs-24mo.duckdb`
+
+**Summary**: REPORT-209's month loader with the key hashed in the INSERT, the username never read, and one month of raw Parquet on disk at a time.
+
+**Files affected**:
+- `usage-data/src/sql/schema.sql`, `usage-data/src/sql/load-month.sql`: new, from REPORT-209 `schema.sql` and `load-unit.sql.tmpl`
+- `usage-data/src/lib/logs.py`: new
+- `usage-data/test/fixtures/make_parquet.py`, `usage-data/test/test_logs.py`: new
+
+**Estimated diff size**: ~400 lines
+
+`schema.sql`: REPORT-209's `events`, with `learner_key VARCHAR` renamed `learner_key_hash VARCHAR`; `load_log (source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, parquet_rows BIGINT, loaded_at TIMESTAMP)`.
+
+`load-month.sql` starts with the session macro, so nothing key-related is stored in the file:
+
+```sql
+CREATE OR REPLACE TEMP MACRO hmac(m) AS CASE WHEN m IS NULL THEN NULL
+  ELSE sha256(unhex(getenv('HMAC_OPAD')) || unhex(sha256(unhex(getenv('HMAC_IPAD')) || encode(m)))) END;
+```
+
+and the learner key column becomes `hmac(nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), ''))`. The rest is REPORT-209's template unchanged (placeholders `__GLOB__`, `__MONTH__`, `__NFILES__`, `__TMP__`), plus the Parquet row count recorded in `load_log`:
+
+```sql
+INSERT INTO load_log SELECT '__MONTH__', (SELECT count(*) FROM events WHERE source_month = '__MONTH__'), __NFILES__,
+  (SELECT count(DISTINCT source_file) FROM events WHERE source_month = '__MONTH__'),
+  (SELECT count(*) FROM read_parquet('__GLOB__')), now();
+```
+
+`logs.py`, per month, oldest first:
+
+1. `aws s3 ls s3://log-ingester-production/processed_logs_with_id/YYYY/MM/ --recursive --summarize` gives the expected file count and bytes.
+2. `aws s3 sync` that prefix to `/tmp/usage-data/raw/YYYY/MM/ --only-show-errors`; recount files and bytes; one retry on mismatch, then fail.
+3. Fill the template (refusing any unfilled `__X__`), run `duckdb -bail logs-24mo.duckdb < load.sql` with `HMAC_IPAD`/`HMAC_OPAD` in that child's environment only; record seconds.
+4. Delete the month's raw directory.
+
+Settings as REPORT-209: `preserve_insertion_order = false` and `temp_directory` under `/tmp/usage-data`. `memory_limit` is DuckDB's default unless `DUCKDB_MEMORY_LIMIT` is set: DuckDB 1.5.5 reads the container's cgroup limit (a throwaway run under `docker --memory=2g` reported 1.5 GiB), so it follows `TaskSize`. Threads default to the vCPU count.
+
+After the last month, `CHECKPOINT`.
+
+Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB (`COPY ... TO`), including an AP row with a UUID endpoint, a `username` of a full name, an AP `url` with `token=SECRET`, a CODAP row with a numeric-id endpoint, and a row with no endpoint. With `S3_PREFIX` pointed at a local directory (the sync step is a function the test replaces with a copy), the loader produces: hashes equal to Python's `hmac`; the fixture learner's hash joins to `portal_learners` built by the previous step from a matching fixture; no column holds the full name, `SECRET`, or the UUID; `load_log` rows equal per-month counts; a month whose file count differs from the listing fails without leaving rows. `duckdb_functions()` of the output has no `hmac`.
+
+---
+
+### Pre-upload checks
+
+**Summary**: Every check the story lists, each raising with the month or table that failed.
+
+**Files affected**:
+- `usage-data/src/lib/checks.py`: new
+- `usage-data/test/test_checks.py`: new
+
+**Estimated diff size**: ~300 lines
+
+- **Log counts.** For each month, `load_log.rows = parquet_rows`, and `contributing_files` equals `files`, the listing's count. (`files` alone can't fail: the template's in-transaction check and `load_log.files` both come from `__NFILES__`.) The month list equals the window's 24 months exactly.
+- **Portal and LARA counts.** Each table's `count(*)` in `portal-lara.duckdb` equals the export count.
+- **Exact columns.** `SELECT table_name, column_name, data_type FROM duckdb_columns()` of `portal-lara.duckdb` equals the set from `allowlist.json`; no other tables, views or macros. (The `docs` table is added at packaging, which repeats this check with `docs` included.)
+- **Hash shape.** `learner_key_hash` in `events` and `portal_learners` is NULL or matches `^[0-9a-f]{64}$`.
+- **Leaks.** Generated from `duckdb_columns()` over every `VARCHAR` column, and every `VARCHAR[]` column as `array_to_string(col, chr(31))`, of each table in both files (shown for `events`):
+
+  ```sql
+  SELECT count(*) FROM (
+    SELECT unnest(regexp_extract_all(concat_ws(chr(31), <every VARCHAR column>),
+      '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) AS u
+    FROM events) x
+  WHERE lower(u) IN (SELECT k FROM scratch.raw_keys);
+  ```
+
+  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, an ordinary table in `scratch.duckdb`, attached `(READ_WRITE)` and deleted after the check. Must be 0 for every table.
+
+Tests (`test_checks.py`): each check against a fixture built to fail it (a month missing a file, a month whose `contributing_files` falls short of `files`, an extra column, a planted UUID in `doc_url` and another in an `authored_urls` element, a non-hex hash) raises, and a clean fixture passes. Every test asserts the specific exception, so a check that silently returns can't pass.
+
+---
+
+### Manifest, documentation, archive and upload
+
+**Summary**: What users get: one dated `.tar.gz` holding the two DuckDB files, the manifest, and the README and DATA-GUIDE rendered from it; a copy of the README beside it; and the previous archive removed only once the new one is safely up.
+
+**Files affected**:
+- `usage-data/src/lib/package.py`: new
+- `usage-data/src/docs/README.md.tmpl`, `DATA-GUIDE.md.tmpl`, `sample-queries.sql`: new
+- `usage-data/test/test_package.py`: new
+
+**Estimated diff size**: ~500 lines (about half is the two templates)
+
+- `manifest.json`: `{"archive": "usage-data-YYYY-MM-DD", "window": {"first_month", "last_month", "months": [...]}, "built_at", "image_tag", "files": {name: {"bytes", "sha256"}}, "tables": {file: {table: rows}}, "log_months": {month: {"rows", "files", "parquet_rows"}}, "source_counts": {table: n}}`. `IMAGE_TAG` comes from the image's build argument.
+- Templates use `string.Template` (`${first_month}`, `${files_table}`, `${sample_queries}` and so on); rendering fails on any unfilled placeholder. Sizes are written in GB with one decimal. The inside README gives `portal-lara.duckdb`'s size as measured before the `docs` table is added, marked approximate, since the file can't hold its own final size; the archive's size appears only in the outside README. The README template has an `${archive_block}` (name, size, sha256 of the `.tar.gz`) that is filled for the copy beside the archive and empty for the copy inside it, which can't contain its own archive's hash.
+- `sample-queries.sql` holds named blocks (`-- name: CODAP v3 sessions per month`), rendered into the guide with their expected-shape note and run by the verification below. Each logs query that derives sessions does so inline with a CTE, from REPORT-209 `logs-model.sql` (`m_sessions` without the Eastern window), and portal queries derive active students from `portal_runs` with `portal-model.sql`'s exclusions plus `NOT is_teacher_preview_student` and no `admin` row in `roles_users`, as CTEs. The full session and run derivations, as `CREATE TABLE scratch.<name> AS ...` after `ATTACH 'scratch.duckdb' AS scratch (READ_WRITE)`, are named blocks in `sample-queries.sql` too, so the verification runs them; `(READ_WRITE)` is required because under `duckdb -readonly` a plain `ATTACH` opens read-only and fails on a new file (checked with throwaway code). The first sample is a last-12-months CTE on `source_month`, since there is no 12-month file. REPORT-209's other derivations are named blocks too, so analysts copy tested SQL rather than rebuild it: `portal-model.sql`'s `m_runnables` (product and LARA activity per external activity), `m_class_school`, `m_class_teachers`, the internal-account exclusions, and `lara-model.sql`'s state cleanup, `m_ap_resolved` and `m_end_page` (Activity Player completion), and `m_embeds` / `m_embed_keys` (embedded products), the last rewritten to read `authored_urls` in place of `authored_state`.
+- Guide content beyond REPORT-209's: portal tables, `portal_runs` included, are all-time while the logs cover 24 months; `learner_key_hash` and the `ATTACH` of `portal-lara.duckdb`; months are UTC (REPORT-209 used Eastern months, so its published figures differ slightly); restricting to the last 12 months; numeric endpoint keys that don't join; join logs to the portal only on `learner_host = 'learn.concord.org'`; a table map of the tables REPORT-209 never exported, and which columns are polymorphic (their meaning set by a `*_type` column); `ncessch` joins to public NCES data (Title I, locale and so on); grant project names are mostly masked, so filter by project id; the internal-account exclusion is approximate; sign-in dates are not exported, and `users.created_at`, `sign_in_count` and `portal_runs.start_time` stand in for them; counts under 10 suppressed before sharing.
+- README content: the story's outline as amended in the requirements (one archive; Cyberduck to `cc-alldata/usage-data/`; sha256 against the README beside it; unpacking on Mac and Windows). Access contact: a template variable filled from the stack parameter `AccessContact` (passed to the job as `ACCESS_CONTACT`), set to Doug.
+- `docs` table: `CREATE TABLE docs (name VARCHAR, content VARCHAR)` in `portal-lara.duckdb` with the inner `README.md`, `DATA-GUIDE.md`, and `manifest.json` (its `portal-lara.duckdb` entry carries rows but no size or sha256, since the file can't hold its own hash). Then `CHECKPOINT`, then both DuckDB files' sizes and sha256 go into the final `manifest.json`.
+- Archive: move the five files into `/tmp/usage-data/out/usage-data-YYYY-MM-DD/` (moves, not copies, to save disk) and `tar -I pigz -cf usage-data-YYYY-MM-DD.tar.gz -C out usage-data-YYYY-MM-DD`.
+- Verify (any failure raises before the upload): unpack into a scratch directory with `tar -I pigz -xf`; the folder holds exactly the five files; each file's size and sha256 match the manifest; `duckdb -readonly logs-24mo.duckdb` with `portal-lara.duckdb` attached read-only runs every query in `docs/sample-queries.sql`; `portal-lara.duckdb`'s tables are exactly the allowlist plus `docs`. Delete the scratch copy.
+- Upload: `aws s3 cp --only-show-errors` the archive to `s3://cc-alldata/usage-data/usage-data-YYYY-MM-DD.tar.gz`, then the outside `README.md` (with `${archive_block}` filled) to `s3://cc-alldata/usage-data/README.md`. A same-day rerun overwrites that day's archive.
+- Delete previous archives, only after both uploads succeed: list `usage-data/`, and `aws s3 rm` each key matching exactly `^usage-data/usage-data-\d{4}-\d{2}-\d{2}\.tar\.gz$` other than the one just uploaded. Anything else under the prefix is left alone. The noncurrent-version lifecycle rule removes the deleted copies after 7 days.
+
+Disk at the peak: `logs-24mo.duckdb` (about 25 to 29 GB) and `portal-lara.duckdb` in the output folder, the archive (about 12 GB), and the scratch unpack (about 30 GB), well inside 200 GiB.
+
+Tests (`test_package.py`): rendering with a fixture manifest leaves no `$` placeholder and shows the fixture's row counts and sizes; a missing manifest key fails rendering; the outside README has the archive's name and sha256 and the inside one doesn't; the `docs` table content equals the inside README; a fixture archive verifies, and one with a tampered file fails the sha256 check; a sample query naming a missing table fails verification and nothing is recorded as uploaded; with the S3 calls replaced by a recorder, the order is archive, README, then deletes, and the deletes name exactly the older `usage-data-*.tar.gz` keys from a fixture listing that also holds the new archive, `README.md` and an unrelated key; a failed upload records no delete.
+
+---
+
+### Container image and entrypoint
+
+**Summary**: Ties the steps together and gives the job something to run.
+
+**Files affected**:
+- `usage-data/Dockerfile`, `usage-data/.dockerignore`: new
+- `usage-data/src/usage_data.py`: new
+
+**Estimated diff size**: ~200 lines
+
+Dockerfile: `debian:bookworm-slim` (the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server); `apt-get install` `ca-certificates curl unzip python3 mariadb-client pigz`; DuckDB CLI pinned to `v1.5.5` by release URL with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
+
+`usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload and the delete, for the first run by hand.
+
+---
+
+### CloudFormation template, deploy README and CI workflow
+
+**Summary**: The stack and how to deploy and test it.
+
+**Files affected**:
+- `usage-data/template.yml`, `usage-data/access.yml`, `usage-data/README.md`: new
+- `.github/workflows/usage-data.yml`: add the `cfn-lint` step
+- `README.md` (repo root): one line listing `usage-data/` beside `partitioner/`, if the root README lists components
+
+**Estimated diff size**: ~400 lines
+
+`template.yml` resources (names prefixed `report-service-usage-data` / `rsud` so nothing collides with the partitioner's `rsp*` roles):
+
+- Parameters: `ContainerImageUri`, `SubnetIds` (the partitioner's two public subnets), `VpcId`, `PortalDbSecurityGroupId` (`sg-2dfba849`), `LaraDbSecurityGroupId` (`sg-1ffba87b`), `PortalDbHost` (the cluster writer endpoint, `learn-production-aurora2-cluster.cluster-...`), `LaraDbHost` (`lara-vpc....`; DNS names, since TLS verification checks them), `PortalDbUser` and `LaraDbUser` (defaults `learn_read` and `lara_read`, passed as `PORTAL_DB_USER` and `LARA_DB_USER`), `PortalDbPasswordSecretArn`, `LaraDbPasswordSecretArn`, `FailureEmail`, `AccessContact`, `TaskSize` (`4vCPU-30GB`, `8vCPU-32GB`, `8vCPU-60GB`; default `8vCPU-32GB`), `TriggerSchedule` (default `0 6 1 * ? *`), `JobTimeoutSeconds` (default 28800).
+- `HmacKeySecret`: `AWS::SecretsManager::Secret` with `GenerateSecretString` (`PasswordLength: 64`, `ExcludePunctuation: true`), `DeletionPolicy: Retain`, `UpdateReplacePolicy: Retain`, so the key outlives stack updates and deletion and the hash stays stable.
+- `JobSecurityGroup` in `VpcId`, egress all; `PortalDbIngress` and `LaraDbIngress`: `AWS::EC2::SecurityGroupIngress` on the database groups, TCP 3306, source `JobSecurityGroup`.
+- Execution role: `AmazonECSTaskExecutionRolePolicy`, public ECR read, and `secretsmanager:GetSecretValue` on exactly the three secret ARNs (ECS injects them as environment variables through `ContainerProperties.Secrets`, so no value appears in the template or the job definition).
+- Job role: `s3:ListBucket` on `log-ingester-production` with `s3:prefix` like `processed_logs_with_id/*`; `s3:GetObject` on `log-ingester-production/processed_logs_with_id/*`; `s3:PutObject`, `s3:AbortMultipartUpload` and `s3:DeleteObject` (for the previous archives) on `cc-alldata/usage-data/*`, and `s3:ListBucket` on `cc-alldata` with `s3:prefix` like `usage-data/*`. Nothing else; no `s3:DeleteObjectVersion`, so the job can never remove a version permanently.
+- Compute environment (`MaxvCpus: 8`, Fargate, `SubnetIds`, `JobSecurityGroup`), queue, job definition (`EphemeralStorage: 200`, `Timeout.AttemptDurationSeconds: !Ref JobTimeoutSeconds`, `RetryStrategy.Attempts: 1`, `AssignPublicIp: ENABLED` as the partitioner, since the subnets have no NAT), log group `/aws/batch/job/report-service-usage-data` with 90-day retention.
+- Schedule rule `report-service-usage-data-schedule` targeting the queue, with its invoke role.
+- `FailureTopic` (SNS) with an email subscription to `FailureEmail`, a topic policy letting `events.amazonaws.com` publish, and `FailureRule` matching `source: aws.batch`, `detail-type: Batch Job State Change`, `detail.status: [FAILED]`, `detail.jobQueue: [<queue ARN>]`, with an input transformer giving the job name, id, status reason and a CloudWatch Logs link.
+
+`access.yml`: parameter-free; `AWS::IAM::Group` `usage-data` and `AWS::IAM::ManagedPolicy` `AllowReadCcAlldataUsageData` attached to it, with the two statements above. Deployed once as stack `report-service-usage-data-access`; members are added in IAM, not in the template. `cfn-lint` covers it too.
+
+`usage-data/README.md`: the retention rule's JSON and how to merge it; build and push (`public.ecr.aws/w4h7v9o3/concord-consortium/report-service-usage-data:TAG`, the partitioner's flow), create or update the stack, run by hand (`aws batch submit-job` with `LAST_MONTH` and `DRY_RUN` overrides), where logs are, what a failure email means, and the first-run verification below.
+
+`.github/workflows/usage-data.yml` (created in the first step, `cfn-lint` added here): on push to `usage-data/**` and the workflow file; a matrix over `mysql:8.0` and `mysql:8.4` (production's versions), started with `docker run` on a job network in a step after the certificates are generated (a `services:` container starts before any step can make them); install the pinned DuckDB CLI; `python3 -m unittest discover usage-data/test`; `cfn-lint usage-data/template.yml usage-data/access.yml`. The test runner fails, rather than skips, when `MYSQL_TEST_HOST` is unset and `CI` is set, so the MySQL-backed tests can't silently drop out in CI.
+
+---
+
+### Rollout and first-run verification (operations, no code)
+
+**Summary**: Getting from merged code to the first real month. Listed so the order of prerequisites is explicit.
+
+1. Prerequisites in place (see the requirements' Prerequisites): `learn_read`'s password reset and both read users' passwords in the job's two new secrets; the database group owners' approval for the two ingress rules; the public ECR repository `concord-consortium/report-service-usage-data` created.
+2. Build and push the image; create the `report-service-usage-data` stack; confirm the SNS subscription email.
+3. Run by hand with `LAST_MONTH=2026-11` and `DRY_RUN=1` on a weekend; read the log for per-step times, peak memory (from the CloudWatch Container Insights or the job's `memory_limit` spill messages) and disk.
+4. Compare per-month `load_log.rows` with the REPORT-209 archive's `load_log` for 2024/12 to 2026/11 (the archive splits November 2026 into day units, so sum `2026/11/%`), 863,014,502 in total, on a machine that has the archive, attached read-only. Sample-query answers are only required to run, not to match HBS.
+5. Rerun without `DRY_RUN`; check that `usage-data/` holds the archive and `README.md`, that the archive downloads and unpacks on a Mac, and that the README's sha256 matches; then set the job timeout to twice the measured run time.
+6. Add the `usage-data/` lifecycle rule (noncurrent versions expire after 7 days; `AbortIncompleteMultipartUpload` with `DaysAfterInitiation: 7`) to `cc-alldata` by hand: read the current configuration, add the rule beside `archive after 1000 days`, write both back, and read it again to confirm both rules are there. The README records the rule's JSON.
+7. Create the `report-service-usage-data-access` stack and add `cdorsey` and Doug to the `usage-data` group.
+
+## Open Questions
+
+### RESOLVED: Judgment call: Python standard library as the driver, not Node or shell
+**Options considered**: Node like the partitioner; bash like REPORT-209.
+**Decision**: Python 3 standard library. The job is subprocess orchestration plus JSON, templating, hashing and tests; bash handled REPORT-209 but would be fragile at this size and has no test harness here, and Node adds a package install for nothing the job needs. Python is in the Debian base image and on GitHub runners.
+
+### RESOLVED: Judgment call: one allowlist file generating both export and load SQL
+**Options considered**: hand-written `portal-*.sql` and `portal-load.sql` as in REPORT-209, with a separate expected-columns list for the check.
+**Decision**: One `allowlist.json`. Hand-written files would put each column in three places (export, load, check list), and a check against a list derived from the same SQL can't fail. The exact-columns check compares the built file to the allowlist, which still catches a generator bug or a stray table.
+
+### RESOLVED: Judgment call: secrets injected by ECS, not fetched by the job
+**Options considered**: the job role calling `secretsmanager:GetSecretValue` at run time.
+**Decision**: `ContainerProperties.Secrets`, read by the execution role. Values never pass through the job's code or logs, and the job role keeps only S3 access. The story's "read only its own secrets" holds: the execution role's grant names exactly three ARNs.
+
+### RESOLVED: `portal_runs` window
+**Decision**: Doug, 2026-12-04: all-time, like every other portal table in the 34-table base and like `portal-dump`. A 24-month window would leave older learners with no runs and make the first school year partial. All-time is about 8.9M rows (production `information_schema`, 2026-12-05) against 1.41M windowed, about 60 MB in DuckDB (a synthetic table of that size). The guide says runs go back further than the logs.
+
+## Self-Review
+
+Roles: Commit Reviewer, Test Writer, Security Engineer, Operator.
+
+### Commit Reviewer
+
+#### RESOLVED: The checks step depended on the packaging step
+The post-archive check (sha256, read-only open, sample queries) needs the archive and `docs/sample-queries.sql`, both added in the later packaging step. Moved into the packaging step; the checks step keeps the pre-package checks.
+
+#### RESOLVED: Tests written from the first step ran in CI only from the last
+The workflow was in the template step. It now lands with the first step, and the template step adds `cfn-lint`.
+
+### Test Writer
+
+#### RESOLVED: The snapshot-interleave test can't be written
+A second writer can't be slotted between two statements of one `mysql` client invocation deterministically. Replaced with an assertion on the generated script's transaction structure.
+
+#### RESOLVED: The guard's test list was ambiguous
+Rewritten as five concrete statements, and the regex was run against REPORT-209's 24 real export statements (all accepted) and those five (all refused).
+
+### Security Engineer
+
+#### RESOLVED: The exact-columns check ran before the `docs` table existed
+As written it would either fail every run once `docs` was added or be loosened to ignore extra tables. Now the pre-package check compares with the allowlist alone, and packaging repeats it with `docs` included.
+
+### Operator
+
+#### RESOLVED: "75% of the task's memory" had no source
+The job has no reliable way to read its Fargate size. DuckDB's own default reads the cgroup limit (verified under `docker --memory=2g`), so the plan uses it, with an override.
