@@ -1,6 +1,6 @@
-# Usage data archive
+# Usage data snapshot
 
-A monthly AWS Batch job that publishes one dated archive of the last 24 months of logs and an anonymized portal and LARA copy to `s3://cc-alldata/usage-data/`. The spec is in `specs/REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of/`.
+A monthly AWS Batch job that publishes the last 24 months of logs and an anonymized portal and LARA copy to `s3://cc-alldata/usage-data/` as five files under constant names (`logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`), replacing the previous month's. Both database files hold a `snapshot_info` table naming the snapshot date and window, so a script reading them in place can tell which month it has. The spec is in `specs/REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of/`.
 
 ## Build and push
 
@@ -50,9 +50,9 @@ aws batch submit-job --job-name usage-data-dry-run \
     ]}'
 ```
 
-`DRY_RUN=1` runs every step through the archive's verification and stops before the upload and the delete. Leave it out to publish. A run on the same UTC day as an earlier one overwrites that day's archive.
+`DRY_RUN=1` runs every step through verification and stops before the upload. Leave it out to publish, which replaces the five files in `usage-data/`.
 
-`MODE=smoke` proves the job's access without building an archive: the injected secrets, verified TLS and a read-only snapshot count on each database, one log file read, and a put and delete under `usage-data/` plus a small JSON result.
+`MODE=smoke` proves the job's access without building the files: the injected secrets, verified TLS and a read-only snapshot count on each database, one log file read, and a put and delete under `usage-data/` plus a small JSON result.
 
 ```bash
 aws batch submit-job --job-name usage-data-smoke \
@@ -71,15 +71,17 @@ Add `{"name": "FORCE_FAIL", "value": "1"}` to the environment to fail the run on
 
 ## When a run fails
 
-A failed run uploads nothing and deletes nothing, so the previous archive stays in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `portal-lara` (a database export), `logs` (a month's copy or load), `checks` (a count, column, hash or leak check), `package` (building or verifying the archive) or `publish` (the upload).
+A run that fails before `publish` uploads nothing, so last month's files stay in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `portal-lara` (a database export), `logs` (a month's copy or load), `checks` (a count, column, hash or leak check), `package` (building or verifying the files) or `publish` (the upload).
+
+The files upload in the order `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each tried twice. A failure partway leaves the earlier files from the new snapshot and the later ones from the old: the two databases' `snapshot_info` rows then differ, and the guide's opening block stops on that. Rerun the job; versions replaced in the last 7 days can also be restored from the bucket's version history.
 
 ## Access
 
-People read the archive through the `usage-data` IAM group, whose policy `AllowReadCcAlldataUsageData` allows listing `cc-alldata/usage-data/` and reading the objects under it, as `AllowReadCcAlldataHbsUsageData` does for the HBS data. Create the `report-service-usage-data-access` stack from `access.yml` once (it has no parameters, and needs `CAPABILITY_NAMED_IAM`), then add people to the group in IAM. A user already in IAM's limit of 10 groups gets the policy attached directly.
+People read the files through the `usage-data` IAM group, whose policy `AllowReadCcAlldataUsageData` allows listing `cc-alldata/usage-data/` and reading the objects under it, as `AllowReadCcAlldataHbsUsageData` does for the HBS data. Create the `report-service-usage-data-access` stack from `access.yml` once (it has no parameters, and needs `CAPABILITY_NAMED_IAM`), then add people to the group in IAM. A user already in IAM's limit of 10 groups gets the policy attached directly.
 
 ## Retention
 
-The job deletes the previous archive after each upload. `cc-alldata` is versioned, so this lifecycle rule removes the deleted copies, and any incomplete multipart upload, after 7 days:
+Each run replaces last month's files. `cc-alldata` is versioned, so this lifecycle rule removes the replaced versions, and any incomplete multipart upload, after 7 days:
 
 ```json
 {

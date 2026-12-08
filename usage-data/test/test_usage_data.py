@@ -13,9 +13,6 @@ import usage_data
 from fixtures import make_parquet
 from lib import checks, logs, package
 
-LISTING = ["usage-data/usage-data-2024-12-01.tar.gz", "usage-data/README.md"]
-
-
 class FullRunTest(unittest.TestCase):
     """MODE=full end to end on the fixtures, with S3 replaced by local files and a recorder."""
 
@@ -24,7 +21,7 @@ class FullRunTest(unittest.TestCase):
         self.tmp = TempDir()
         self.d = self.tmp.__enter__()
         make_parquet.write(os.path.join(self.d, "s3"))
-        self.s3 = Recorder(LISTING)
+        self.s3 = Recorder()
         env = {"MODE": "full", "LAST_MONTH": "2025-02", "HMAC_KEY": TEST_HMAC_KEY, "ACCESS_CONTACT": "Test Contact",
                "PORTAL_DB_HOST": os.environ["MYSQL_TEST_HOST"], "LARA_DB_HOST": os.environ["MYSQL_TEST_HOST"],
                "PORTAL_DB_USER": "reader", "LARA_DB_USER": "reader",
@@ -53,15 +50,11 @@ class FullRunTest(unittest.TestCase):
             code = usage_data.main()
         return code, out.getvalue()
 
-    def test_publishes_and_deletes_the_previous_archive(self):
+    def test_publishes_the_five_files(self):
         code, out = self.main()
         self.assertEqual(code, 0, out)
-        name = package.archive_name(usage_data.datetime.datetime.now(usage_data.datetime.timezone.utc).date())
-        self.assertEqual([c for c in self.s3.calls if c[0] != "list"], [
-            ("cp", f"s3://cc-alldata/usage-data/{name}.tar.gz"),
-            ("cp", "s3://cc-alldata/usage-data/README.md"),
-            ("rm", "s3://cc-alldata/usage-data/usage-data-2024-12-01.tar.gz"),
-        ])
+        self.assertEqual([c[1] for c in self.s3.calls],
+                         [f"s3://cc-alldata/usage-data/{f}" for f in package.UPLOAD_ORDER])
         self.assertIn("[checks] all passed", out)
         self.assertNotIn("HMAC_KEY", os.environ)
         self.assertFalse(os.path.exists(os.path.join(self.d, "work", "scratch.duckdb")))

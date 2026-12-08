@@ -1,10 +1,14 @@
 -- section: Start here
 -- name: Open both files
--- note: Run once per session, after opening logs-24mo.duckdb read-only from the unpacked folder. It attaches
---   portal-lara.duckdb read-only so both files' tables can be named without a prefix, and attaches a scratch file
---   you can write to, since the two archive files can't be changed.
+-- note: Run once per session, after opening logs-24mo.duckdb read-only from the folder holding both files. It
+--   attaches portal-lara.duckdb read-only so both files' tables can be named without a prefix, stops if the two files
+--   come from different snapshots, and attaches a scratch file you can write to, since the snapshot's files can't be
+--   changed.
 ATTACH 'portal-lara.duckdb' AS portal_lara (READ_ONLY);
 SET search_path = 'main,portal_lara.main';
+SELECT CASE WHEN (SELECT snapshot_date FROM main.snapshot_info) = (SELECT snapshot_date FROM portal_lara.snapshot_info)
+            THEN 'same snapshot' ELSE error('logs-24mo.duckdb and portal-lara.duckdb come from different snapshots') END
+       AS snapshot_check;
 ATTACH 'scratch.duckdb' AS scratch (READ_WRITE);
 
 -- name: Helper macros

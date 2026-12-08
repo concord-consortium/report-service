@@ -192,12 +192,6 @@ Resources:
                 Action: s3:GetObject
                 Resource: arn:aws:s3:::log-ingester-production/processed_logs_with_id/*
               - Effect: Allow
-                Action: s3:ListBucket
-                Resource: arn:aws:s3:::cc-alldata
-                Condition:
-                  StringLike:
-                    s3:prefix: usage-data/*
-              - Effect: Allow
                 Action:
                   - s3:PutObject
                   - s3:AbortMultipartUpload

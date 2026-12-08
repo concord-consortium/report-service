@@ -1,10 +1,10 @@
-"""Monthly usage data archive job (REPORT-220).
+"""Monthly usage data snapshot job (REPORT-220).
 
 MODE=smoke proves the job's access end to end without the heavy work: the
 injected secrets, verified TLS to both databases, a read-only snapshot count
 on each, a read of the log bucket, and a write and delete under the output
-prefix. MODE=full builds, checks and publishes the archive; DRY_RUN=1 stops
-before the upload.
+prefix. MODE=full builds, checks and publishes the month's snapshot;
+DRY_RUN=1 stops before the upload.
 
 Log lines name steps, seconds and counts, never a value from the data or the
 environment.
@@ -155,13 +155,12 @@ def full(current):
     """current is a one-item list naming the running step, for the failure line."""
     hmac_key = os.environ.pop("HMAC_KEY")
     months = logs.window(window_last_month())
-    run_date = datetime.datetime.now(datetime.timezone.utc)
-    name = package.archive_name(run_date.date())
+    started_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     allowlist = gen_sql.load_allowlist()
     logs_db = os.path.join(WORK_DIR, package.LOGS_FILE)
     pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
     scratch = os.path.join(WORK_DIR, "scratch.duckdb")
-    log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, archive {name}")
+    log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, snapshot {started_at:%Y-%m-%d}")
 
     try:
         current[0] = "portal-lara"
@@ -181,16 +180,14 @@ def full(current):
             os.remove(scratch)
 
     current[0] = "package"
-    manifest = package.build_manifest(name, months, run_date.isoformat(timespec="seconds"),
-                                      os.environ.get("IMAGE_TAG", "unknown"), package.duckdb_version(),
-                                      logs_db, pl_db, counts)
-    archive, outside_readme = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist,
-                                            os.environ["ACCESS_CONTACT"], log)
+    manifest = package.build_manifest(started_at, months, os.environ.get("IMAGE_TAG", "unknown"),
+                                      package.duckdb_version(), logs_db, pl_db, counts)
+    out = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist, os.environ["ACCESS_CONTACT"], log)
     if os.environ.get("DRY_RUN") == "1":
-        log("dry-run", f"skipping the upload and delete; archive left at {archive}")
+        log("dry-run", f"skipping the upload; files left in {out}")
         return
     current[0] = "publish"
-    package.publish(archive, outside_readme, OUTPUT_PREFIX, WORK_DIR, log)
+    package.publish(out, OUTPUT_PREFIX, log)
 
 
 def main():

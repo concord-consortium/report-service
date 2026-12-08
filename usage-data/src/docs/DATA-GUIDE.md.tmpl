@@ -1,6 +1,6 @@
 # Concord usage data: guide for querying
 
-This guide is for anyone, person or AI assistant, answering questions from the usage data archive `${archive}`. It covers what the data is, how the tables fit together, the definitions to use, and sample queries that were run on this archive before it was published. `README.md` says how to download and open it.
+This guide is for anyone, person or AI assistant, answering questions from the usage data snapshot of ${snapshot_date}. It covers what the data is, how the tables fit together, the definitions to use, and sample queries that were run on these files before they were published. `README.md` says how to download and open them.
 
 ## What the data is
 
@@ -13,13 +13,13 @@ No names, emails, logins or free text of students or teachers are in either file
 
 ## Opening the files
 
-Open the logs file read-only from the unpacked folder:
+Open the logs file read-only from the folder holding both files:
 
 ```
 duckdb -readonly logs-24mo.duckdb
 ```
 
-Then run the "Open both files" and "Helper macros" blocks under [Sample queries](#sample-queries). They attach `portal-lara.duckdb` read-only so every table can be named without a prefix, and attach `scratch.duckdb`, a file of your own, for derived tables, since the archive's files can't be changed. On a laptop, also run:
+Then run the "Open both files" and "Helper macros" blocks under [Sample queries](#sample-queries). They attach `portal-lara.duckdb` read-only so every table can be named without a prefix, stop if the two files come from different snapshots, and attach `scratch.duckdb`, a file of your own, for derived tables, since the snapshot's files can't be changed. On a laptop, also run:
 
 ```sql
 SET memory_limit = '8GB';            -- or about half the machine's memory
@@ -55,7 +55,7 @@ portal_runs ──> portal_learners ──> portal_offerings ──> portal_claz
                                      lara_pages ──> lara_sections / lara_page_items ──> lara_managed_interactives, lara_mw_interactives
 ```
 
-When a student launches an activity from the portal, the Activity Player and the products inside it log the learner's run endpoint. Its last path segment, the learner key, is replaced in the logs by `learner_key_hash`, a keyed hash (HMAC-SHA256, lowercase hex). The portal side holds the same hash of the same key in `portal_learners.learner_key_hash`, so the two join without either file holding the key. The hash key is secret and stays the same from month to month, so hashes also match across archives.
+When a student launches an activity from the portal, the Activity Player and the products inside it log the learner's run endpoint. Its last path segment, the learner key, is replaced in the logs by `learner_key_hash`, a keyed hash (HMAC-SHA256, lowercase hex). The portal side holds the same hash of the same key in `portal_learners.learner_key_hash`, so the two join without either file holding the key. The hash key is secret and stays the same from month to month, so hashes also match across snapshots.
 
 - Join only on `learner_host = 'learn.concord.org'`: other hosts are staging and development portals, whose learners are not in this copy.
 - Old learners with no secure key log an endpoint ending in their numeric id. Those rows carry a hash too, but it matches nothing in `portal_learners`.
@@ -84,6 +84,8 @@ When a student launches an activity from the portal, the Activity Player and the
 | `source_file` | The Parquet file the row was loaded from |
 
 The logs carry whatever text the products logged: document names, URLs, typed values. Treat a result that shows raw `event_value`, `parameters` or `extras` as sensitive.
+
+**`snapshot_info`**, in both files: one row giving the `snapshot_date`, when it was `built_at` (UTC), the `first_month` and `last_month` of the logs and the number of `months`, the job's `image_tag`, and the `duckdb_version` that wrote it. Both files of one snapshot hold the same row.
 
 **`load_log`**: one row per month: `source_month`, `rows` loaded, `files` listed in S3, `contributing_files`, `parquet_rows` counted in the source files, and `loaded_at`.
 
@@ -120,6 +122,6 @@ Things to know about these tables:
 
 ## Sample queries
 
-Every block below ran without error on this archive before it was published. Run "Open both files" and "Helper macros" first in each session. The building blocks write tables into `scratch`, so run each one once; the sample questions say which they need.
+Every block below ran without error on these files before they were published. Run "Open both files" and "Helper macros" first in each session. The building blocks write tables into `scratch`, so run each one once; the sample questions say which they need.
 
 ${sample_queries}
