@@ -147,7 +147,7 @@ The files are built for people who are not engineers. Each month comes with step
 ## Prerequisites (actions by people, before the first production run)
 
 - `learn_read`'s password reset by Doug and stored in a new secret; `lara_read`'s existing password stored in a second new secret, so rotating the Athena federation secret can't break the job.
-- Approval from the owner of `nextgen.db` (`sg-2dfba849`) and `lara.db` (`sg-1ffba87b`) for the stack's 3306 ingress rules.
+- Approval from the owner of `nextgen.db` (`sg-2dfba849`) and `lara.db` (`sg-1ffba87b`) for the stack's 3306 ingress rules, and of `AccessSecretsManager` (`sg-0287848df20238e7e`, the VPC's Secrets Manager endpoint) for its 443 rule (Doug, 2026-12-06).
 - The public ECR repository `concord-consortium/report-service-usage-data`.
 - IAM rights, for whoever creates the stack, to create roles, a secret, a security group, and ingress on the database groups.
 - Doug's address as the stack's `FailureEmail`, and Doug confirming the SNS subscription.

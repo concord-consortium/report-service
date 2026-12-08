@@ -22,6 +22,10 @@ Parameters:
     Type: AWS::EC2::SecurityGroup::Id
     Description: The LARA database's security group; the stack adds one 3306 rule from the job's group
 
+  SecretsManagerEndpointSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The VPC's Secrets Manager interface endpoint's security group (private DNS sends every secret fetch in the VPC to it); the stack adds one 443 rule from the job's group
+
   PortalDbHost:
     Type: String
     Description: The portal cluster's writer endpoint (a DNS name, since TLS verification checks it)
@@ -123,6 +127,16 @@ Resources:
       IpProtocol: tcp
       FromPort: 3306
       ToPort: 3306
+      SourceSecurityGroupId: !Ref JobSecurityGroup
+      Description: report-service-usage-data job
+
+  SecretsManagerEndpointIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref SecretsManagerEndpointSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
       SourceSecurityGroupId: !Ref JobSecurityGroup
       Description: report-service-usage-data job
 

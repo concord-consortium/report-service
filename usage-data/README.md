@@ -25,12 +25,13 @@ Create or update the `report-service-usage-data` stack from `template.yml` with 
 | `PortalDbSecurityGroupId` | `sg-2dfba849` (`nextgen.db`) |
 | `LaraDbSecurityGroupId` | `sg-1ffba87b` (`lara.db`) |
 | `PortalDbHost` | `learn-production-aurora2-cluster.cluster-cheea3ib6y8u.us-east-1.rds.amazonaws.com` |
+| `SecretsManagerEndpointSecurityGroupId` | `sg-0287848df20238e7e` (`AccessSecretsManager`, the VPC's Secrets Manager endpoint) |
 | `LaraDbHost` | `lara-vpc.cheea3ib6y8u.us-east-1.rds.amazonaws.com` |
 | `PortalDbPasswordSecretArn` | the `report-service-usage-data/portal-db-password` secret's ARN |
 | `LaraDbPasswordSecretArn` | the `report-service-usage-data/lara-db-password` secret's ARN |
 | `FailureEmail`, `AccessContact` | the address for failure emails, and who the README names for access |
 
-The stack adds one inbound rule to each database security group (TCP 3306 from the job's own group) as a separate `AWS::EC2::SecurityGroupIngress` resource; it never changes the groups' other rules, and deleting the stack removes only those two rules. The HMAC key secret is generated on create and retained if the stack is deleted, so learner hashes stay stable.
+The stack adds one inbound rule to each database security group (TCP 3306 from the job's own group) and one to the Secrets Manager endpoint's group (TCP 443), each a separate `AWS::EC2::SecurityGroupIngress` resource; it never changes the groups' other rules, and deleting the stack removes only those three rules. The endpoint rule is needed because the endpoint has private DNS, so the task's secret fetches go to it even though the task has a public IP. The HMAC key secret is generated on create and retained if the stack is deleted, so learner hashes stay stable.
 
 After creating the stack, confirm the SNS subscription email sent to `FailureEmail`.
 
