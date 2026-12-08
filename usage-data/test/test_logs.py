@@ -1,0 +1,124 @@
+import datetime
+import hashlib
+import hmac
+import os
+import shutil
+import unittest
+
+from helpers import FIXTURE_KEY, TEST_HMAC_KEY, TempDir, quiet_log
+
+from fixtures import make_parquet
+from lib import duck, logs
+
+MONTHS = [datetime.date(2025, 1, 1), datetime.date(2025, 2, 1)]
+
+
+def local_lister(root):
+    def lister(prefix, month):
+        return logs.local_count(os.path.join(root, logs.month_key(month)))
+    return lister
+
+
+def local_syncer(root):
+    def syncer(prefix, month, dest):
+        shutil.copytree(os.path.join(root, logs.month_key(month)), dest, dirs_exist_ok=True)
+    return syncer
+
+
+class WindowTest(unittest.TestCase):
+    def test_24_months_ending_at_last_month(self):
+        w = logs.window(datetime.date(2026, 11, 1))
+        self.assertEqual(len(w), 24)
+        self.assertEqual((w[0], w[-1]), (datetime.date(2024, 12, 1), datetime.date(2026, 11, 1)))
+
+    def test_fill_refuses_unfilled_placeholders(self):
+        with self.assertRaises(logs.LogLoadError):
+            logs.fill("SELECT '__MONTH__', __NFILES__", {"MONTH": "2025/01"})
+
+
+class LoadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TempDir()
+        d = cls.tmp.__enter__()
+        cls.s3 = os.path.join(d, "s3")
+        make_parquet.write(cls.s3)
+        cls.db = os.path.join(d, "logs.duckdb")
+        cls.listed = logs.load_window(cls.db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY,
+                                      quiet_log, lister=local_lister(cls.s3), syncer=local_syncer(cls.s3))
+        cls.work = os.path.join(d, "work")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.__exit__(None, None, None)
+
+    def q(self, sql):
+        return duck.run(self.db, sql, readonly=True)
+
+    def test_hash_is_python_hmac_and_matches_the_portal_side(self):
+        expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(self.q("SELECT learner_key_hash FROM events WHERE session = 's-ap';"), [[expected]])
+
+    def test_numeric_endpoint_is_hashed_and_missing_endpoint_is_null(self):
+        expected = hmac.new(TEST_HMAC_KEY.encode(), b"42", hashlib.sha256).hexdigest()
+        self.assertEqual(self.q("SELECT session, learner_host, learner_key_hash FROM events "
+                                "WHERE session IN ('s-codap', 's-v3') ORDER BY ts;"),
+                         [["s-codap", "learn.concord.org", expected], ["s-v3", "NULL", "NULL"], ["s-v3", "NULL", "NULL"]])
+
+    def test_no_name_secret_or_key_in_any_column(self):
+        cols = [r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events' "
+                                     "AND data_type = 'VARCHAR';")]
+        self.assertGreater(len(cols), 10)
+        dump = "\n".join(",".join(r) for r in self.q(f"SELECT concat_ws(chr(31), {', '.join(cols)}) FROM events;"))
+        self.assertEqual(self.q("SELECT page_param FROM events WHERE session = 's-ap';"), [["page_3"]])
+        for bad in ("MUST-NOT-LEAK", "SECRET", FIXTURE_KEY, "Fullname", "secret=1"):
+            self.assertNotIn(bad, dump)
+
+    def test_load_log_rows_equal_per_month_counts(self):
+        self.assertEqual(self.q("SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "
+                                "ORDER BY 1;"),
+                         [["2025/01", "3", "2", "2", "3"], ["2025/02", "1", "1", "1", "1"]])
+        self.assertEqual(self.listed["2025/01"][0], 2)
+
+    def test_source_file_is_relative_to_the_month_root(self):
+        self.assertEqual(self.q("SELECT DISTINCT source_file FROM events WHERE source_month = '2025/02';"),
+                         [["2025/02/03/10/c.parquet"]])
+
+    def test_raw_copies_are_deleted(self):
+        self.assertEqual(logs.local_count(os.path.join(self.work, "raw")), (0, 0))
+
+    def test_no_hmac_function_stored(self):
+        self.assertEqual(self.q("SELECT count(*) FROM duckdb_functions() WHERE function_name = 'hmac';"), [["0"]])
+
+
+class FailureTest(unittest.TestCase):
+    def test_empty_file_fails_the_month_and_leaves_no_rows(self):
+        with TempDir() as d:
+            s3 = os.path.join(d, "s3")
+            make_parquet.write(s3, empty="2025/02/04/00/empty.parquet")
+            db = os.path.join(d, "logs.duckdb")
+            with self.assertRaises(duck.DuckError) as ctx:
+                logs.load_window(db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY,
+                                 quiet_log, lister=local_lister(s3), syncer=local_syncer(s3))
+            self.assertIn("file count mismatch 2025/02", str(ctx.exception))
+            self.assertEqual(duck.run(db, "SELECT count(*) FROM events WHERE source_month = '2025/02';"), [["0"]])
+            self.assertEqual(duck.run(db, "SELECT source_month FROM load_log;"), [["2025/01"]])
+
+    def test_copy_that_differs_from_the_listing_fails_after_one_retry(self):
+        with TempDir() as d:
+            s3 = os.path.join(d, "s3")
+            make_parquet.write(s3)
+            calls = []
+
+            def short_syncer(prefix, month, dest):
+                calls.append(month)
+
+            with self.assertRaises(logs.LogLoadError):
+                logs.load_window(os.path.join(d, "l.duckdb"), MONTHS[:1], "s3://unused/prefix",
+                                 os.path.join(d, "work"), TEST_HMAC_KEY, quiet_log,
+                                 lister=local_lister(s3), syncer=short_syncer)
+            self.assertEqual(len(calls), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
