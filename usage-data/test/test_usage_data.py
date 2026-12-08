@@ -1,3 +1,4 @@
+import datetime
 import functools
 import io
 import os
@@ -80,7 +81,16 @@ class FullRunTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[failed] check:leaks: CheckFailed: events: 1 values contain a raw learner key", out)
         self.assertEqual(self.s3.calls, [])
-        self.assertFalse(os.path.exists(os.path.join(self.d, "work", "scratch.duckdb")))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "work"))), ["duckdb-tmp"])
+
+    def test_a_rerun_after_a_dry_run_starts_clean(self):
+        os.environ["DRY_RUN"] = "1"
+        self.assertEqual(self.main()[0], 0)
+        del os.environ["DRY_RUN"]
+        os.environ["HMAC_KEY"] = TEST_HMAC_KEY
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.s3.calls), len(package.UPLOAD_ORDER))
 
 
 class SmokeDbTest(unittest.TestCase):
@@ -92,6 +102,33 @@ class SmokeDbTest(unittest.TestCase):
                 self.assertGreater(result["rows"], 0)
                 self.assertTrue(result["cipher"])
             self.assertEqual(os.listdir(d), [])
+
+
+class SmokeCleanupTest(unittest.TestCase):
+    def test_a_failed_read_leaves_no_parquet(self):
+        listing = '{"Contents": [{"Key": "processed_logs_with_id/2025/02/01/00/a.parquet", "Size": 1}]}'
+
+        def run(args, step):
+            if args[:2] == ["aws", "s3api"]:
+                return listing
+            if args[:2] == ["aws", "s3"]:
+                open(args[-1], "w").close()
+                return ""
+            raise usage_data.StepFailed(f"{step}: duckdb exited 1")
+
+        with TempDir() as d, mock.patch.object(usage_data, "WORK_DIR", d), mock.patch.object(usage_data, "run", run), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(usage_data.StepFailed):
+                usage_data.smoke_logs(datetime.date(2025, 2, 1))
+            self.assertEqual(os.listdir(d), [])
+
+    def test_smoke_names_never_name_a_published_file(self):
+        for name in package.UPLOAD_ORDER:
+            with self.subTest(name=name), mock.patch.object(usage_data, "SMOKE_PROBE_NAME", name), \
+                    mock.patch.object(usage_data, "SMOKE_RESULT_NAME", "smoke.json"), \
+                    mock.patch.object(usage_data, "run", mock.Mock(side_effect=AssertionError("ran"))):
+                with self.assertRaisesRegex(usage_data.StepFailed, "must not name a published file"):
+                    usage_data.smoke_output({})
 
 
 class SetupTest(unittest.TestCase):

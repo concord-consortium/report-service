@@ -26,7 +26,8 @@ class GuardTest(unittest.TestCase):
         for bad in ["UPDATE x SET a=1", "SELECT 1; DROP TABLE x", "SELECT * FROM t FOR UPDATE",
                     "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1 /* read write */", "DELETE FROM t",
                     "SELECT id FROM t FOR SHARE", "SELECT a FROM t INTO OUTFILE '/x'", "SELECT a FROM t INTO DUMPFILE '/x'",
-                    "SELECT GET_LOCK('x', 10)", "SELECT RELEASE_ALL_LOCKS()", "SELECT SLEEP(5)"]:
+                    "SELECT GET_LOCK('x', 10)", "SELECT RELEASE_ALL_LOCKS()", "SELECT SLEEP(5)",
+                    "SELECT id FROM t FOR/**/SHARE", "SELECT id FROM t -- x\n", "SELECT id FROM t # x\n"]:
             with self.subTest(bad=bad), self.assertRaises(mysql_export.ExportError):
                 mysql_export.guard(bad)
 
@@ -40,7 +41,7 @@ class GuardTest(unittest.TestCase):
     def test_script_wraps_count_and_rows_in_one_read_only_snapshot(self):
         script = mysql_export.export_script("SELECT `id` AS `id` FROM `t`").splitlines()
         self.assertEqual(script, [
-            "SET SESSION TRANSACTION READ ONLY;",
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;",
             "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;",
             "SELECT count(*) AS n FROM (SELECT `id` AS `id` FROM `t`) c;",
             "SELECT `id` AS `id` FROM `t`;",

@@ -11,7 +11,7 @@ from lib import keys
 
 
 STORAGE_VERSION = "v1.5.0"
-CLI = ["duckdb", "-no-agent"]
+CLI = ["duckdb", "-no-agent", "-no-init"]
 WRITE_SETTINGS = ("SET disabled_compression_methods = 'dict_fsst,fsst,dictionary';\n"
                   "SET zstd_min_string_length = 1;\n")
 CGROUP_MEMORY_FILES = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
@@ -29,13 +29,14 @@ class DuckError(Exception):
         self.stderr = stderr
 
 
-QUOTED = re.compile(r"(['\"]).*\1")
+QUOTED = re.compile(r"['\"].*")
 
 
 def loggable(stderr):
-    """The first line of a DuckDB error with every quoted span and UUID
-    removed. DuckDB's errors quote the values they fail on, and a value can be
-    a learner key or student text."""
+    """The first line of a DuckDB or MySQL client error, cut at its first
+    quote and with any UUID removed. Errors quote the values they fail on, and
+    a value can be a learner key or student text, hold a newline, or be cut
+    short before its closing quote."""
     first = stderr.strip().split("\n", 1)[0]
     return re.sub(keys.UUID_RE, "<uuid>", QUOTED.sub("<value>", first))[:500]
 

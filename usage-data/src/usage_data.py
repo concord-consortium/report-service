@@ -13,6 +13,7 @@ data.
 import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -55,6 +56,16 @@ def run(args, step):
     if result.returncode != 0:
         raise StepFailed(f"{step}: {args[0]} exited {result.returncode}: {result.stderr.strip()[:500]}")
     return result.stdout
+
+
+def discard(*paths):
+    """Removes files and folders, and each database's write-ahead log."""
+    for path in paths:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        for p in (path, path + ".wal"):
+            if os.path.isfile(p):
+                os.remove(p)
 
 
 def check_env():
@@ -105,13 +116,15 @@ def smoke_logs(month):
         raise StepFailed(f"{step}: no Parquet files under s3://{bucket}/{prefix}")
     first = objects[0]
     local = os.path.join(WORK_DIR, "smoke.parquet")
-    run(["aws", "s3", "cp", "--only-show-errors", f"s3://{bucket}/{first['Key']}", local], step)
-    rows = int(run(
-        duck.CLI + ["-noheader", "-list", "-c",
-         f"SELECT count(*) FROM read_parquet('{local}')"],
-        step,
-    ).strip())
-    os.remove(local)
+    try:
+        run(["aws", "s3", "cp", "--only-show-errors", f"s3://{bucket}/{first['Key']}", local], step)
+        rows = int(run(
+            duck.CLI + ["-noheader", "-list", "-c",
+             f"SELECT count(*) FROM read_parquet('{local}')"],
+            step,
+        ).strip())
+    finally:
+        discard(local)
     log(step, f"{len(objects)} files in the first listing page of {month:%Y/%m}, first file {rows} rows, {time.monotonic() - started:.1f}s")
     return {"month": f"{month:%Y-%m}", "listed_files_first_page": len(objects),
             "first_file_rows": rows, "first_file_bytes": first["Size"]}
@@ -121,6 +134,8 @@ def smoke_output(result):
     step = "output"
     if not SMOKE_RESULT_NAME or not SMOKE_PROBE_NAME:
         raise StepFailed(f"{step}: SMOKE_RESULT_NAME and SMOKE_PROBE_NAME must both be set")
+    if {SMOKE_RESULT_NAME, SMOKE_PROBE_NAME} & set(package.UPLOAD_ORDER):
+        raise StepFailed(f"{step}: SMOKE_RESULT_NAME and SMOKE_PROBE_NAME must not name a published file")
     started = time.monotonic()
     probe_local = os.path.join(WORK_DIR, "probe.txt")
     with open(probe_local, "w") as fh:
@@ -160,6 +175,16 @@ def full(current):
     logs_db = os.path.join(WORK_DIR, package.LOGS_FILE)
     pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
     scratch = os.path.join(WORK_DIR, "scratch.duckdb")
+    out = os.path.join(WORK_DIR, "out")
+    discard(logs_db, pl_db, scratch, out)
+    try:
+        build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db, scratch)
+    except BaseException:
+        discard(logs_db, pl_db, out, os.path.join(WORK_DIR, "raw"), os.path.join(WORK_DIR, "tsv"))
+        raise
+
+
+def build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db, scratch):
     log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, snapshot {started_at:%Y-%m-%d}")
 
     try:
@@ -208,7 +233,8 @@ def main():
     log("start", f"mode {mode}, image {os.environ.get('IMAGE_TAG', 'unknown')}")
     current = ["setup"]
     try:
-        os.makedirs(WORK_DIR, exist_ok=True)
+        os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
+        os.chmod(WORK_DIR, 0o700)
         memory_limit = duck.configure(os.path.join(WORK_DIR, "duckdb-tmp"), os.environ.get("DUCKDB_MEMORY_LIMIT"))
         log("duckdb", f"memory_limit {memory_limit}, container {duck.container_memory() / 2**30:.1f} GiB")
         check_env()

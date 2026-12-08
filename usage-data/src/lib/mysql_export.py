@@ -8,11 +8,14 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
-HEAD = ["SET SESSION TRANSACTION READ ONLY;",
+from lib import duck
+
+READ_ONLY_SESSION = "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;"
+HEAD = [READ_ONLY_SESSION,
         "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;"]
 FORBIDDEN = re.compile(r"\b(insert|update|delete|replace\s+into|create|drop|alter|truncate|rename|grant|revoke|"
                        r"lock|call|load|handler|set|start|begin|commit|rollback|for\s+share|into\s+(outfile|dumpfile)|"
-                       r"sleep)\b|\w*_locks?\s*\(|read\s+write|;", re.I)
+                       r"sleep)\b|\w*_locks?\s*\(|read\s+write|;|/\*|--|#", re.I)
 
 
 class ExportError(Exception):
@@ -37,7 +40,7 @@ def client_args(host, port, user, defaults_file):
     certificate verified against the CA bundle and the host name."""
     return [
         "mysql",
-        f"--defaults-extra-file={defaults_file}",
+        f"--defaults-file={defaults_file}",
         f"--host={host}",
         f"--port={port}",
         "--protocol=TCP",
@@ -47,6 +50,7 @@ def client_args(host, port, user, defaults_file):
         "--ssl-verify-server-cert",
         "--database=portal",
         "--batch",
+        "--skip-reconnect",
     ]
 
 
@@ -79,14 +83,14 @@ def _run(conn, script, work_dir, stdout):
     finally:
         os.remove(cnf)
     if proc.returncode != 0:
-        raise ExportError(f"{conn.name}: mysql exited {proc.returncode}: {err.strip()[:500]}")
+        raise ExportError(f"{conn.name}: mysql exited {proc.returncode}: {duck.loggable(err)}")
 
 
 def check_tls(conn, work_dir):
     """Returns the session's cipher; raises if the connection isn't encrypted."""
     out_path = os.path.join(work_dir, f"{conn.name}-tls.out")
     with open(out_path, "w") as out:
-        _run(conn, "SHOW SESSION STATUS LIKE 'Ssl_cipher';\n", work_dir, out)
+        _run(conn, f"{READ_ONLY_SESSION}\nSHOW SESSION STATUS LIKE 'Ssl_cipher';\n", work_dir, out)
     with open(out_path) as fh:
         lines = fh.read().splitlines()
     os.remove(out_path)

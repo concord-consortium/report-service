@@ -18,6 +18,7 @@ CREATE OR REPLACE TEMP MACRO event_key(e) AS split_part(e, ':', 1);
 CREATE OR REPLACE TEMP MACRO last12_month() AS
   (SELECT min(source_month) FROM (SELECT source_month FROM load_log ORDER BY source_month DESC LIMIT 12));
 CREATE OR REPLACE TEMP MACRO last12_date() AS strptime(last12_month() || '/01', '%Y/%m/%d')::DATE;
+-- latest_month() is the latest log folder, which can also hold the next month's first minute of events.
 CREATE OR REPLACE TEMP MACRO latest_month() AS (SELECT max(source_month) FROM load_log);
 CREATE OR REPLACE TEMP MACRO latest_date() AS strptime(latest_month() || '/01', '%Y/%m/%d')::DATE;
 CREATE OR REPLACE TEMP MACRO school_year(t) AS
@@ -159,13 +160,14 @@ SELECT DISTINCT page_id, embeddable_type, embeddable_id, via, embed_key(u) AS ke
 FROM u WHERE embed_key(u) IS NOT NULL AND embed_key(u) <> '' AND (via = 'direct' OR is_product_key(embed_key(u)));
 
 -- name: Activity Player pages visited, latest month
--- note: Each Activity Player navigation event of the latest month resolved to a LARA activity and visible page, with
---   at_end true on the activity's end page. Change latest_month() to a range to widen it; a whole year takes minutes.
+-- note: Each distinct activity and page an Activity Player session logged in the latest log folder, resolved to a LARA
+--   activity and visible page, with at_end true on the activity's end page. A hidden page, or a page id the activity
+--   doesn't have, stays unresolved. Change latest_month() to a range to widen it; a whole year takes minutes.
 CREATE OR REPLACE TABLE scratch.ap_resolved AS
 WITH e AS (
   SELECT session, activity, event_key(event) AS k, parameters, extras,
     replace(replace(coalesce(jx(extras, '$.url'), ''), 'amp%3B', ''), '&amp;', '&') AS ap_url
-  FROM events WHERE application = 'Activity Player' AND source_month = latest_month()
+  FROM events WHERE application = 'Activity Player' AND session <> '' AND source_month = latest_month()
 ), i AS (
   SELECT DISTINCT session,
     regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(activities|sequences)/\d+\.json$', 1) AS kind,
@@ -190,8 +192,8 @@ WITH e AS (
   SELECT a.*,
     CASE
       WHEN new_page IS NOT NULL THEN new_page
-      WHEN page_raw IS NOT NULL THEN coalesce(
-        (SELECT p.position FROM scratch.pages p WHERE p.page_id = page_raw AND p.activity_id = a.activity_id), page_raw)
+      WHEN page_raw IS NOT NULL THEN
+        (SELECT p.visible_n FROM scratch.pages p WHERE p.page_id = page_raw AND p.activity_id = a.activity_id)
       ELSE activity_page
     END AS n
   FROM a
@@ -253,7 +255,7 @@ FROM scratch.ap_resolved WHERE activity_id IS NOT NULL GROUP BY 1 ORDER BY sessi
 SELECT application,
   CASE WHEN application = 'CODAPV3' THEN jx(parameters, '$.name')
        ELSE nullif(regexp_extract(event_value, 'name:\s*"?([^",}]+)', 1), '') END AS plugin,
-  count(DISTINCT session) AS sessions
+  count(DISTINCT nullif(session, '')) AS sessions
 FROM events
 WHERE source_month = latest_month()
   AND ((application = 'CODAPV3' AND event_key(event) = 'Add Plugin') OR (application = 'CODAP' AND event_key(event) = 'addGame'))
@@ -265,7 +267,7 @@ GROUP BY 1, 2 ORDER BY sessions DESC;
 SELECT application,
   lower(CASE WHEN application = 'CODAPV3' THEN jx(parameters, '$.tileType')
              ELSE regexp_extract(event, '^Create (\w+) component', 1) END) AS component,
-  count(*) AS creates, count(DISTINCT session) AS sessions
+  count(*) AS creates, count(DISTINCT nullif(session, '')) AS sessions
 FROM events
 WHERE source_month = latest_month()
   AND ((application = 'CODAPV3' AND event_key(event) = 'Create component')
@@ -273,15 +275,16 @@ WHERE source_month = latest_month()
 GROUP BY 1, 2 ORDER BY creates DESC;
 
 -- name: Assignments that reached the most students, last 12 months
--- note: Needs the Runs building block. Names of unpublished activities are masked as Activity <id>.
-SELECT coalesce(a.name, sq.title, ru.name, ru.host) AS name,
+-- note: Needs the Runs building block. Assignments of external activities only, one row per assignment, so two
+--   with the same name stay apart. Names of unpublished activities are masked as Activity <id>.
+SELECT r.runnable_id, coalesce(a.name, sq.title, ru.name, ru.host) AS name,
   count(DISTINCT r.student_id) AS students, count(DISTINCT r.clazz_id) AS classes
 FROM scratch.runs r
 JOIN scratch.runnables ru USING (runnable_id)
 LEFT JOIN lara_activities a ON a.id = ru.lara_activity_id
 LEFT JOIN lara_sequences sq ON sq.id = ru.lara_sequence_id
 WHERE r.month BETWEEN last12_date() AND latest_date()
-GROUP BY 1 ORDER BY students DESC LIMIT 20;
+GROUP BY 1, 2 ORDER BY students DESC LIMIT 20;
 
 -- name: Portal students by product from the logs side, last 12 months
 -- note: From the sessions table. Joins logs to the portal through learner_key_hash, on production portal

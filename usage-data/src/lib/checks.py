@@ -14,36 +14,43 @@ class CheckFailed(Exception):
 
 def log_counts(logs_db, months):
     """Each month's events equal its Parquet row count, every listed file
-    contributed rows, and the months are exactly the window."""
+    contributed rows, and the months, in load_log and in events alike, are
+    exactly the window."""
     rows = duck.run(logs_db, "SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "
                              "ORDER BY source_month;", readonly=True)
     got = [r[0] for r in rows]
     want = [logs.month_key(m) for m in months]
     if got != want:
         raise CheckFailed(f"load_log months {got} are not the window {want}")
+    actual = {m: (int(n), int(f)) for m, n, f in duck.run(
+        logs_db, "SELECT coalesce(source_month, 'NULL'), count(*), count(DISTINCT source_file) FROM events "
+                 "GROUP BY 1 ORDER BY 1;", readonly=True)}
+    if sorted(actual) != want:
+        raise CheckFailed(f"events months {sorted(actual)} are not the window {want}")
     for month, *counts in rows:
         n, files, contributing, parquet_rows = (int(c) for c in counts)
         if n != parquet_rows:
             raise CheckFailed(f"{month}: {n} events loaded but the Parquet holds {parquet_rows} rows")
         if contributing != files:
             raise CheckFailed(f"{month}: {contributing} files contributed rows but {files} were listed")
-        actual = int(duck.scalar(logs_db, f"SELECT count(*) FROM events WHERE source_month = '{month}';",
-                                 readonly=True))
-        if actual != n:
-            raise CheckFailed(f"{month}: events holds {actual} rows but load_log says {n}")
+        if actual[month] != (n, contributing):
+            raise CheckFailed(f"{month}: events holds {actual[month][0]} rows from {actual[month][1]} files "
+                              f"but load_log says {n} from {contributing}")
 
 
 def sessions(logs_db):
-    """The sessions account for every event that has a session, once each, and
-    no (application, session) appears twice."""
-    events, counted, rows, pairs = (int(v) for v in duck.run(logs_db,
-        "SELECT (SELECT count(*) FROM events WHERE session <> ''), (SELECT sum(n_events) FROM sessions), "
+    """Every (application, session) of the events that have a session is one
+    sessions row counting exactly its events, and there are no other rows."""
+    differing, rows, pairs = (int(v) for v in duck.run(logs_db,
+        "SELECT (SELECT count(*) FROM (SELECT application, session, count(*) AS n FROM events WHERE session <> '' "
+        "GROUP BY ALL) e FULL JOIN sessions s ON s.application IS NOT DISTINCT FROM e.application "
+        "AND s.session = e.session WHERE e.n IS DISTINCT FROM s.n_events), "
         "(SELECT count(*) FROM sessions), (SELECT count(*) FROM (SELECT DISTINCT application, session FROM sessions));",
         readonly=True)[0])
-    if counted != events:
-        raise CheckFailed(f"sessions: {counted} events counted but events holds {events} with a session")
     if pairs != rows:
         raise CheckFailed(f"sessions: {rows} rows but {pairs} distinct (application, session) pairs")
+    if differing:
+        raise CheckFailed(f"sessions: {differing} (application, session) pairs differ from the events they count")
 
 
 def table_counts(portal_lara_db, export_counts):
@@ -54,12 +61,13 @@ def table_counts(portal_lara_db, export_counts):
 
 
 def exact_columns(portal_lara_db, allowlist, extra=None):
-    """Tables and columns equal the allowlist (plus extra), with no views,
-    macros or other objects."""
+    """Tables and columns of the main schema equal the allowlist (plus extra),
+    with no other schema, view, index, macro or sequence."""
     want = gen_sql.expected_columns(allowlist)
     want.update(extra or {})
     got = {(t, c): ty for t, c, ty in duck.run(
-        portal_lara_db, "SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE NOT internal;",
+        portal_lara_db, "SELECT table_name, column_name, data_type FROM duckdb_columns() "
+                        "WHERE NOT internal AND schema_name = 'main';",
         readonly=True)}
     if got != want:
         added = sorted(set(got) - set(want))
@@ -67,7 +75,9 @@ def exact_columns(portal_lara_db, allowlist, extra=None):
         changed = sorted(k for k in set(got) & set(want) if got[k] != want[k])
         raise CheckFailed(f"columns differ from the allowlist: extra {added}, missing {missing}, retyped {changed}")
     others = duck.run(portal_lara_db,
-                      "SELECT 'view ' || view_name FROM duckdb_views() WHERE NOT internal "
+                      "SELECT 'schema ' || schema_name FROM duckdb_schemas() WHERE NOT internal "
+                      "UNION ALL SELECT 'index ' || index_name FROM duckdb_indexes() "
+                      "UNION ALL SELECT 'view ' || view_name FROM duckdb_views() WHERE NOT internal "
                       "UNION ALL SELECT 'function ' || function_name FROM duckdb_functions() "
                       "WHERE NOT internal AND function_type IN ('macro', 'table_macro') "
                       "UNION ALL SELECT 'sequence ' || sequence_name FROM duckdb_sequences();", readonly=True)

@@ -70,7 +70,11 @@ class LoadTest(StorageAssertions, unittest.TestCase):
 
     def test_key_repeated_inside_the_row_is_replaced_by_its_hash(self):
         expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
-        extras = self.q("SELECT extras FROM events WHERE session = 's-ap';")[0][0]
+        activity, event_value, parameters, extras = self.q(
+            "SELECT activity, event_value, parameters, extras FROM events WHERE session = 's-ap';")[0]
+        self.assertEqual(activity, f"https://authoring.concord.org/api/v1/activities/2.json?learner={expected}")
+        self.assertEqual(event_value, f"left page 2 for learner {expected}")
+        self.assertEqual(parameters, f'{{"new_page": 3, "learner": "{expected}"}}')
         self.assertIn(f"external_activity_data/{expected}", extras)
         self.assertIn("page_3", extras)
 
@@ -85,9 +89,9 @@ class LoadTest(StorageAssertions, unittest.TestCase):
                          [["NULL", "NULL"]])
 
     def test_no_username_or_raw_key_anywhere(self):
+        columns = [r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events';")]
         dump = "\n".join(",".join(r) for r in self.q(
-            "SELECT concat_ws(chr(31), id, session, application, activity, event, event_value, parameters, extras, "
-            "learner_host, learner_key_hash, source_file) FROM events;"))
+            f"SELECT concat_ws(chr(31), {', '.join(f'{chr(34)}{c}{chr(34)}::VARCHAR' for c in columns)}) FROM events;"))
         self.assertIn("Sampler", dump)
         self.assertNotIn(make_parquet.FULL_NAME, dump)
         self.assertNotIn(FIXTURE_KEY, dump)

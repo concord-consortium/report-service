@@ -281,6 +281,29 @@ class GuideBlocksTest(unittest.TestCase):
         rows = duck.run(self.logs_db, sql, readonly=True)
         self.assertEqual([r[1] for r in rows], ["first", "second"])
 
+    def test_activity_player_page_ids_resolve_to_their_visible_number(self):
+        scratch = os.path.join(self.d, "scratch.duckdb")
+        duck.create(scratch)
+        duck.run(scratch, "CREATE TABLE pages AS SELECT * FROM (VALUES (10, 5, 1, false, false, 1), (11, 5, 2, true, false, NULL), "
+                          "(12, 5, 3, false, true, 2)) t(page_id, activity_id, position, is_hidden, is_completion, visible_n); "
+                          "CREATE TABLE end_page AS SELECT 5 AS activity_id, 2 AS end_n; "
+                          "CREATE TABLE seq_activities (sequence_id BIGINT, activity_id BIGINT, seq_n BIGINT);")
+        url = "https://activity-player.concord.org/?page=page_{}"
+        duck.run(self.logs_db,
+                 "CREATE TABLE load_log AS SELECT '2025/02' AS source_month; "
+                 "CREATE TABLE events (application VARCHAR, session VARCHAR, activity VARCHAR, event VARCHAR, "
+                 "parameters VARCHAR, extras VARCHAR, source_month VARCHAR); "
+                 "INSERT INTO events SELECT 'Activity Player', s, 'https://authoring.concord.org/api/v1/activities/5.json', "
+                 "'page_view', '{}', json_object('url', u), '2025/02' FROM (VALUES "
+                 f"('a', '{url.format(12)}'), ('b', '{url.format(11)}'), ('c', '{url.format(99)}'), ('', '{url.format(12)}')"
+                 ") t(s, u);")
+        sql = "\n".join([self.blocks["Open both files"], self.blocks["Helper macros"],
+                         self.blocks["Activity Player pages visited, latest month"],
+                         "SELECT session, n, page_id, at_end FROM scratch.ap_resolved ORDER BY session;"])
+        rows = duck.run(self.logs_db, sql, cwd=self.d)
+        self.assertEqual([r for r in rows if len(r) == 4],
+                         [["a", "2", "12", "true"], ["b", "NULL", "NULL", "NULL"], ["c", "NULL", "NULL", "NULL"]])
+
     def test_last_12_months_stop_at_the_window(self):
         duck.run(self.logs_db,
                  "CREATE TABLE load_log AS SELECT unnest(['2025/01', '2025/02']) AS source_month; "

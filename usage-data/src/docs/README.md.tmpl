@@ -13,7 +13,7 @@ ${checksums_block}The data is for Concord staff answering questions about how ou
 | `logs-24mo.duckdb` | ${logs_size} | ${event_rows} logged events from Concord's browser products (CODAP, SageModeler, the Activity Player, CLUE, Geniventure, the Class Dashboard and others), as the log ingester collected them, less usernames, the client clock and learner keys, and a `sessions` table with one row per session | How many sessions each product had, what people did in them, how long they lasted |
 | `portal-lara.duckdb` | about ${portal_lara_size} | A copy of the Learn Portal and LARA authoring databases with no student or teacher names, emails, logins or free text | How many students, classes, teachers and schools used an activity, where, and in which school year |
 | `DATA-GUIDE.md` | | How the tables fit together, definitions, and tested sample queries | Read this before writing a query, or give it to Claude |
-| `manifest.json` | | Row counts and checksums the monthly job verified | |
+| `manifest.json` | | Row counts the monthly job verified, and each file's size and sha256 | |
 | `README.md` | | This file | |
 
 Both database files hold a `snapshot_info` table with the snapshot date and months they cover, so you can always tell which month's files you have. The two files together take ${total_size}; make sure you have that much free disk space before downloading.
@@ -46,7 +46,7 @@ Compare each database file's sha256 checksum with the table at the top of the `R
 - Mac (Terminal): `shasum -a 256 logs-24mo.duckdb portal-lara.duckdb`
 - Windows (Command Prompt): `certutil -hashfile logs-24mo.duckdb SHA256`, then the same for `portal-lara.duckdb`
 
-If one differs, download that file again. If a checksum still differs, check that this README's snapshot date matches `SELECT snapshot_date FROM snapshot_info` in both files; if it doesn't, the monthly upload stopped partway, so ask ${access_contact}. If a file was replaced by next month's snapshot while you were downloading, the two files' `snapshot_info` dates won't match; download both again.
+If one differs, download that file again. If a checksum still differs, compare `SELECT * FROM snapshot_info` in both files with each other and with this README's snapshot date; if they differ, the monthly upload stopped partway, so ask ${access_contact}. If a file was replaced by next month's snapshot while you were downloading, the two files' `snapshot_info` dates won't match; download both again.
 
 ## 4. Install DuckDB
 

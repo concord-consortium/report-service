@@ -107,8 +107,8 @@ ${log_months_table}
 | `own_events` | Events less those an embedded interactive posted through the Activity Player |
 | `raw_ms` | First to last of the session's own events; 0 when it has none |
 | `active_ms` | The same, with idle gaps over 30 minutes removed |
-| `learner_key_hash` | As in `events`; NULL for anonymous use |
-| `learner_host` | As in `events` |
+| `learner_key_hash` | As in `events`; NULL for anonymous use. When a session's events carry more than one, a `learn.concord.org` event's is used |
+| `learner_host` | The host of the event `learner_key_hash` came from |
 | `portal` | The session was launched from a portal: `learner_key_hash` is set |
 | `teacher` | An Activity Player Teacher Edition or CLUE teacher session |
 | `sage` | A CODAP v2 session that used SageModeler's plugin or events |

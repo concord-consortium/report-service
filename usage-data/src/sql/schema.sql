@@ -1,5 +1,6 @@
 -- events is the raw log less username and the client clock (time), with the learner key in
--- run_remote_endpoint replaced by its HMAC, here and wherever the row repeats it.
+-- run_remote_endpoint replaced by its HMAC, here and, when the key is a UUID, wherever activity, event_value,
+-- parameters or extras repeat it.
 CREATE TABLE IF NOT EXISTS events (
   id VARCHAR, session VARCHAR, application VARCHAR, activity VARCHAR,
   event VARCHAR, event_value VARCHAR, parameters VARCHAR, extras VARCHAR,

@@ -22,8 +22,9 @@ MONTHS = {
     "2025/01": {
         "01/14/a.parquet": [
             row(id="1", session="s-ap", username=FULL_NAME, application="Activity Player",
-                activity="https://authoring.concord.org/api/v1/activities/2.json", event="change_activity_page",
-                parameters=json.dumps({"new_page": 3}),
+                activity=f"https://authoring.concord.org/api/v1/activities/2.json?learner={LEARNER_KEY}",
+                event="change_activity_page", event_value=f"left page 2 for learner {LEARNER_KEY}",
+                parameters=json.dumps({"new_page": 3, "learner": LEARNER_KEY}),
                 extras=json.dumps({"url": "https://activity-player.concord.org/?page=page_3",
                                    "activityPage": 2, "appMode": "student",
                                    "runRemoteEndpoint": f"https://learn.concord.org/dataservice/external_activity_data/{LEARNER_KEY}"}),

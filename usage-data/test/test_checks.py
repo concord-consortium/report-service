@@ -11,13 +11,14 @@ HASH = "a" * 64
 
 
 def make_logs(path, load_log_rows, events_per_month=None):
-    duck.run(path, "CREATE TABLE events (source_month VARCHAR, learner_key_hash VARCHAR, extras VARCHAR);"
+    duck.run(path, "CREATE TABLE events (source_month VARCHAR, learner_key_hash VARCHAR, extras VARCHAR, "
+                   "source_file VARCHAR DEFAULT 'f0');"
                    "CREATE TABLE load_log (source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, "
                    "parquet_rows BIGINT, loaded_at TIMESTAMP);")
     for month, rows, files, contributing, parquet_rows in load_log_rows:
         n = (events_per_month or {}).get(month, rows)
         duck.run(path, f"INSERT INTO load_log VALUES ('{month}', {rows}, {files}, {contributing}, {parquet_rows}, now());"
-                       f"INSERT INTO events SELECT '{month}', '{HASH}', '{{}}' FROM range({n});")
+                       f"INSERT INTO events SELECT '{month}', '{HASH}', '{{}}', 'f' || (range % {contributing}) FROM range({n});")
 
 
 CLEAN = [("2025/01", 3, 2, 2, 3), ("2025/02", 1, 1, 1, 1)]
@@ -46,8 +47,27 @@ class LogCountsTest(unittest.TestCase):
             self.check([("2025/01", 3, 2, 1, 3), CLEAN[1]])
 
     def test_events_differing_from_load_log_fail(self):
-        with self.assertRaisesRegex(checks.CheckFailed, "events holds 2 rows but load_log says 3"):
+        with self.assertRaisesRegex(checks.CheckFailed, "events holds 2 rows from 2 files but load_log says 3 from 2"):
             self.check(CLEAN, events_per_month={"2025/01": 2})
+
+    def check_with(self, sql):
+        with TempDir() as d:
+            p = os.path.join(d, "l.duckdb")
+            make_logs(p, CLEAN)
+            duck.run(p, sql)
+            checks.log_counts(p, MONTHS)
+
+    def test_events_from_a_month_outside_the_window_fail(self):
+        with self.assertRaisesRegex(checks.CheckFailed, r"events months \['2025/01', '2025/02', '2025/03'\]"):
+            self.check_with(f"INSERT INTO events VALUES ('2025/03', '{HASH}', '{{}}', 'f0');")
+
+    def test_events_with_no_month_fail(self):
+        with self.assertRaisesRegex(checks.CheckFailed, r"events months \['2025/01', '2025/02', 'NULL'\]"):
+            self.check_with(f"INSERT INTO events VALUES (NULL, '{HASH}', '{{}}', 'f0');")
+
+    def test_events_from_fewer_files_than_load_log_says_fail(self):
+        with self.assertRaisesRegex(checks.CheckFailed, "from 1 files but load_log says 3 from 2"):
+            self.check_with("UPDATE events SET source_file = 'f0';")
 
 
 class PortalChecksTest(unittest.TestCase):
@@ -71,6 +91,12 @@ class PortalChecksTest(unittest.TestCase):
         with TempDir() as d, self.assertRaisesRegex(checks.CheckFailed, "extra"):
             checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR); CREATE TABLE u (x INT);"),
                                  self.ALLOWLIST)
+
+    def test_a_table_in_another_schema_or_an_index_fails(self):
+        for extra in ("CREATE SCHEMA dup; CREATE TABLE dup.t (id BIGINT);", "CREATE INDEX i ON t (id);"):
+            with self.subTest(extra=extra), TempDir() as d, \
+                    self.assertRaisesRegex(checks.CheckFailed, "unexpected objects"):
+                checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR); " + extra), self.ALLOWLIST)
 
     def test_view_or_macro_fails(self):
         with TempDir() as d, self.assertRaisesRegex(checks.CheckFailed, "unexpected objects"):
@@ -112,23 +138,23 @@ class HashAndLeakTest(unittest.TestCase):
             checks.hash_shape(self.logs, self.pl)
 
     def test_uppercase_hash_fails(self):
-        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', '{'A' * 64}', '{{}}');")
+        duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', '{'A' * 64}', '{{}}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events: 1 learner_key_hash"):
             checks.hash_shape(self.logs, self.pl)
 
     def test_key_planted_in_a_text_column_fails(self):
-        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', NULL, "
+        duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', NULL, "
                             f"'{{\"url\": \"https://x.org/d/{FIXTURE_KEY.upper()}\"}}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 1 values contain a raw learner key"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
     def test_key_in_a_later_month_fails_naming_it(self):
-        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/02', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
+        duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/02', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events 2025/02: 1 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
     def test_keys_in_two_columns_of_one_row_both_count(self):
-        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', '{FIXTURE_KEY}', 'https://x.org/d/{FIXTURE_KEY}');")
+        duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', '{FIXTURE_KEY}', 'https://x.org/d/{FIXTURE_KEY}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 2 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
@@ -147,7 +173,7 @@ class HashAndLeakTest(unittest.TestCase):
         duck.run(self.scratch, f"INSERT INTO raw_keys VALUES ('{FIXTURE_KEY.upper()}');")
         checks.leaks([self.logs, self.pl], self.scratch)
         duck.run(self.scratch, f"DELETE FROM raw_keys WHERE k = '{FIXTURE_KEY}';")
-        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
+        duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 1 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
@@ -157,7 +183,7 @@ class HashAndLeakTest(unittest.TestCase):
             checks.leaks([self.logs, self.pl], self.scratch)
 
     def test_other_uuids_pass(self):
-        duck.run(self.logs, "INSERT INTO events VALUES ('2025/01', NULL, 'session 11111111-2222-4333-8444-555555555555');")
+        duck.run(self.logs, "INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', NULL, 'session 11111111-2222-4333-8444-555555555555');")
         checks.leaks([self.logs, self.pl], self.scratch)
 
 

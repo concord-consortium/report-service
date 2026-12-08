@@ -97,6 +97,17 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(duck.run(self.db, "SELECT product, own_events, raw_ms, active_ms FROM sessions;", readonly=True),
                          [["none (no application name)", "2", "60000", "60000"]])
 
+    def test_a_production_hash_and_host_come_from_the_same_event(self):
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, \"timestamp\", learner_host, "
+                          "learner_key_hash, source_month, source_file) VALUES "
+                          "('x', 'CODAPV3', 0, 'learn.concord.org', 'aaaa', '2025/01', 'f'), "
+                          "('x', 'CODAPV3', 1, 'learn.staging.concord.org', 'ffff', '2025/01', 'f'), "
+                          "('y', 'CODAPV3', 0, 'learn.staging.concord.org', 'ffff', '2025/01', 'f');")
+        sessions.build(self.db, self.work, quiet_log)
+        self.assertEqual(duck.run(self.db, "SELECT session, learner_host, learner_key_hash, portal FROM sessions "
+                                           "ORDER BY session;", readonly=True),
+                         [["x", "learn.concord.org", "aaaa", "true"], ["y", "learn.staging.concord.org", "ffff", "true"]])
+
     def test_check_passes_on_a_clean_build(self):
         sessions.build(self.db, self.work, quiet_log)
         checks.sessions(self.db)
@@ -104,8 +115,19 @@ class SessionsTest(unittest.TestCase):
     def test_check_fails_on_a_missing_session(self):
         sessions.build(self.db, self.work, quiet_log)
         duck.run(self.db, "DELETE FROM sessions WHERE session = 's1';")
-        with self.assertRaisesRegex(checks.CheckFailed, "events counted but events holds"):
+        with self.assertRaisesRegex(checks.CheckFailed, "1 \\(application, session\\) pairs differ"):
             checks.sessions(self.db)
+
+    def test_check_fails_on_a_session_renamed_with_the_same_count(self):
+        sessions.build(self.db, self.work, quiet_log)
+        duck.run(self.db, "UPDATE sessions SET session = 'invented' WHERE session = 's1';")
+        with self.assertRaisesRegex(checks.CheckFailed, "2 \\(application, session\\) pairs differ"):
+            checks.sessions(self.db)
+
+    def test_check_passes_when_no_event_has_a_session(self):
+        duck.run(self.db, "UPDATE events SET session = '';")
+        sessions.build(self.db, self.work, quiet_log)
+        checks.sessions(self.db)
 
     def test_check_fails_on_a_session_listed_twice(self):
         sessions.build(self.db, self.work, quiet_log)

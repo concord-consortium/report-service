@@ -1,8 +1,9 @@
 """HMAC-SHA256 of learner keys inside DuckDB, which has no hmac function.
 
-The key never reaches DuckDB: the job passes only its inner and outer pads,
-as hex, in the environment of the duckdb child, and the macro is TEMP so it
-is not stored in the output file.
+The job passes the inner and outer pads, as hex, in the environment of the
+duckdb child, never the key itself. The pads are as good as the key (XOR
+recovers it), so only DuckDB children that hash get them, and the macro is
+TEMP so neither is stored in the output file.
 """
 
 import hashlib

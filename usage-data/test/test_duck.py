@@ -17,7 +17,7 @@ class WriteSettingsTest(unittest.TestCase):
                          "FROM range(200000) r(i);")
             self.assertEqual(storage_format(db), ("v1.5.0+", ["ZSTD"]))
 
-    def test_read_only_sessions_change_no_settings(self):
+    def test_only_writing_sessions_store_short_strings_compressed(self):
         with TempDir() as d:
             db = os.path.join(d, "t.duckdb")
             duck.create(db)
@@ -73,6 +73,17 @@ class ErrorTextTest(unittest.TestCase):
     def test_an_unquoted_uuid_is_removed_too(self):
         self.assertEqual(duck.loggable(f"Invalid Input Error: bad key {FIXTURE_KEY.upper()}\nmore"),
                          "Invalid Input Error: bad key <uuid>")
+
+    def test_a_quoted_value_spanning_lines_is_removed(self):
+        self.assertEqual(duck.loggable('Conversion Error: could not parse "2025-01-01 student\ntext here" as TIMESTAMP\nLINE 1'),
+                         "Conversion Error: could not parse <value>")
+
+    def test_a_startup_file_is_ignored(self):
+        with TempDir() as d:
+            with open(os.path.join(d, ".duckdbrc"), "w") as fh:
+                fh.write("SELECT 'from the startup file';\n")
+            with mock.patch.dict(os.environ, {"HOME": d}):
+                self.assertEqual(duck.run(":memory:", "SELECT 42;"), [["42"]])
 
     def test_the_jobs_own_messages_survive(self):
         self.assertEqual(duck.loggable("Invalid Input Error: file count mismatch 2025/02\n"),
