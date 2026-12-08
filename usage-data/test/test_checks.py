@@ -123,7 +123,7 @@ class HashAndLeakTest(unittest.TestCase):
                           f"INSERT INTO portal_learners VALUES (1, '{HASH}'), (2, NULL);"
                           f"CREATE TABLE lara_managed_interactives (id BIGINT, authored_urls VARCHAR[]);"
                           f"INSERT INTO lara_managed_interactives VALUES (1, ['https://a.org/x']);")
-        duck.run(self.scratch, f"CREATE TABLE raw_keys AS SELECT '{FIXTURE_KEY}' AS k;")
+        duck.run(self.scratch, f"CREATE TABLE raw_keys AS SELECT '{FIXTURE_KEY}' AS k, '{HASH}' AS h;")
 
     def tearDown(self):
         self.tmp.__exit__(None, None, None)
@@ -170,16 +170,22 @@ class HashAndLeakTest(unittest.TestCase):
 
     def test_keys_differing_only_in_case_pass_the_count_and_are_still_found(self):
         duck.run(self.pl, f"INSERT INTO portal_learners VALUES (3, '{'b' * 64}');")
-        duck.run(self.scratch, f"INSERT INTO raw_keys VALUES ('{FIXTURE_KEY.upper()}');")
+        duck.run(self.scratch, f"INSERT INTO raw_keys VALUES ('{FIXTURE_KEY.upper()}', '{'b' * 64}');")
         checks.leaks([self.logs, self.pl], self.scratch)
         duck.run(self.scratch, f"DELETE FROM raw_keys WHERE k = '{FIXTURE_KEY}';")
+        duck.run(self.pl, f"DELETE FROM portal_learners WHERE learner_key_hash = '{HASH}';")
         duck.run(self.logs, f"INSERT INTO events (source_month, learner_key_hash, extras) VALUES ('2025/01', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
         with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 1 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
     def test_empty_raw_keys_fails(self):
         duck.run(self.scratch, "DELETE FROM raw_keys;")
-        with self.assertRaisesRegex(checks.CheckFailed, "raw_keys holds 0 keys but portal_learners has 1"):
+        with self.assertRaisesRegex(checks.CheckFailed, "raw_keys holds 0 keys"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_raw_keys_of_the_right_size_but_the_wrong_keys_fail(self):
+        duck.run(self.scratch, f"UPDATE raw_keys SET h = '{'c' * 64}';")
+        with self.assertRaisesRegex(checks.CheckFailed, "1 not hashed in portal_learners, and portal_learners has 1"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
     def test_other_uuids_pass(self):

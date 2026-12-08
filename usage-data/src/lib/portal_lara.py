@@ -54,19 +54,22 @@ def build(conns, out_path, scratch_path, work_dir, hmac_key, log, allowlist=None
         log("load:portal-lara", f"{len(allowlist)} tables, {time.monotonic() - started:.1f}s")
 
         if RAW_KEYS_SOURCE[0] in allowlist:
-            save_raw_keys(allowlist, tsv_dir, scratch_path)
+            save_raw_keys(allowlist, tsv_dir, scratch_path, hmac_key)
     finally:
         shutil.rmtree(tsv_dir, ignore_errors=True)
     return counts
 
 
-def save_raw_keys(allowlist, tsv_dir, scratch_path):
-    """Keeps the decoded secure keys in an ordinary table of the scratch file
-    for the leak check; the scratch file is deleted after that check."""
+def save_raw_keys(allowlist, tsv_dir, scratch_path, hmac_key):
+    """Keeps the decoded secure keys, each with its hash, in an ordinary table
+    of the scratch file for the leak check; the scratch file is deleted after
+    that check."""
     table, column = RAW_KEYS_SOURCE
     entry = allowlist[table]
     col = next(c for c in entry["columns"] if c["name"] == column)
     tsv = os.path.join(tsv_dir, f"{table}.tsv")
     run_on_exports(scratch_path,
-             f"CREATE OR REPLACE TABLE raw_keys AS SELECT DISTINCT decode(from_base64(\"{col['name']}\")) AS k "
-             f"FROM {gen_sql.read_tsv(entry, tsv)} WHERE \"{col['name']}\" IS NOT NULL;\n")
+             f"{keys.HMAC_MACRO}\nCREATE OR REPLACE TABLE raw_keys AS SELECT k, hmac(k) AS h FROM ("
+             f"SELECT DISTINCT decode(from_base64(\"{col['name']}\")) AS k "
+             f"FROM {gen_sql.read_tsv(entry, tsv)} WHERE \"{col['name']}\" IS NOT NULL);\n",
+             env_extra=keys.pad_env(hmac_key))

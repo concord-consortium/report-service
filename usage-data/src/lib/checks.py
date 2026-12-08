@@ -112,13 +112,17 @@ def leaks(db_paths, scratch_path, log=None):
         has_learners = duck.run(db, "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'portal_learners';",
                                 readonly=True)[0][0] != "0"
         if has_learners:
-            keys_saved, hashes = (int(v) for v in duck.run(db,
+            keys_saved, unmatched_keys, unmatched_hashes = (int(v) for v in duck.run(db,
                 f"ATTACH '{scratch}' AS scratch (READ_ONLY);\n"
                 "SELECT (SELECT count(*) FROM scratch.raw_keys), "
-                "(SELECT count(DISTINCT learner_key_hash) FROM portal_learners WHERE learner_key_hash IS NOT NULL);",
+                "(SELECT count(*) FROM (SELECT h FROM scratch.raw_keys EXCEPT "
+                "SELECT learner_key_hash FROM portal_learners)), "
+                "(SELECT count(*) FROM (SELECT learner_key_hash FROM portal_learners WHERE learner_key_hash IS NOT NULL "
+                "EXCEPT SELECT h FROM scratch.raw_keys));",
                 readonly=True)[-1])
-            if keys_saved != hashes:
-                raise CheckFailed(f"raw_keys holds {keys_saved} keys but portal_learners has {hashes} distinct hashes, "
+            if not keys_saved or unmatched_keys or unmatched_hashes:
+                raise CheckFailed(f"raw_keys holds {keys_saved} keys, {unmatched_keys} not hashed in portal_learners, "
+                                  f"and portal_learners has {unmatched_hashes} hashes of no saved key, "
                                   "so the leak scan can't be trusted")
         cols = duck.run(db, "SELECT table_name, column_name, data_type FROM duckdb_columns() "
                             "WHERE NOT internal AND data_type IN ('VARCHAR', 'VARCHAR[]') ORDER BY table_name, column_index;",

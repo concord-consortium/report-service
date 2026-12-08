@@ -147,7 +147,8 @@ class BuildTest(StorageAssertions, unittest.TestCase):
         self.assertEqual(self.q("SELECT count(*) FROM duckdb_views() WHERE NOT internal;"), [["0"]])
 
     def test_raw_keys_saved_for_the_leak_check(self):
-        self.assertEqual(duck.run(self.scratch, "SELECT k FROM raw_keys;", readonly=True), [[FIXTURE_KEY]])
+        expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(duck.run(self.scratch, "SELECT k, h FROM raw_keys;", readonly=True), [[FIXTURE_KEY, expected]])
 
     def test_preview_students_flagged(self):
         self.assertEqual(self.q("SELECT id, is_teacher_preview_student FROM portal_students ORDER BY id;"),

@@ -217,7 +217,7 @@ Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB 
   WHERE lower(u) IN (SELECT lower(k) FROM scratch.raw_keys);
   ```
 
-  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, distinct as stored (so its count equals the count of distinct hashes), an ordinary table in `scratch.duckdb`, written when `portal-lara.duckdb` is built, attached `(READ_ONLY)` by the check, and deleted after it. Must be 0 for every table. Before scanning, the check fails unless `raw_keys` holds as many keys as `portal_learners` has distinct non-NULL hashes, so an empty or wrong key table can't make the scan pass.
+  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, distinct as stored, with each key's `hmac()` beside it, an ordinary table in `scratch.duckdb`, written when `portal-lara.duckdb` is built, attached `(READ_ONLY)` by the check, and deleted after it. Must be 0 for every table. Before scanning, the check fails unless `raw_keys` is non-empty and its hashes and `portal_learners`' non-NULL hashes are the same set, so an empty or wrong key table can't make the scan pass. The scan covers UUID-shaped keys of the current portal snapshot; other encodings and deleted learners' keys are out of its reach.
 
 Tests (`test_checks.py`): each check against a fixture built to fail it (a month missing a file, a month whose `contributing_files` falls short of `files`, an extra column, a planted UUID in `extras` and another in an `authored_urls` element, a non-hex hash) raises, and a clean fixture passes. Every test asserts the specific exception, so a check that silently returns can't pass.
 
