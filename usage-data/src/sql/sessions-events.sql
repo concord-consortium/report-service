@@ -4,7 +4,7 @@
 CREATE OR REPLACE TABLE w.session_events AS
 WITH e AS (
   SELECT application, session, "timestamp" AS ts, learner_key_hash, learner_host, event_key(event) AS k,
-    application = 'Activity Player' AND NOT is_ap_own_event(event_key(event)) AS forwarded,
+    coalesce(application = 'Activity Player' AND NOT is_ap_own_event(event_key(event)), false) AS forwarded,
     CASE WHEN application = 'Activity Player' THEN jx(extras, '$.appMode') END AS app_mode,
     CASE WHEN application IN ('Activity Player', 'CLUE') THEN jx(extras, '$.role') END AS role,
     CASE WHEN application = 'Activity Player' THEN jx(extras, '$.interactive_url') END AS interactive_url,

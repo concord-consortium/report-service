@@ -44,7 +44,7 @@ class LoadTest(StorageAssertions, unittest.TestCase):
         cls.s3 = os.path.join(d, "s3")
         make_parquet.write(cls.s3)
         cls.db = os.path.join(d, "logs.duckdb")
-        cls.listed = logs.load_window(cls.db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY,
+        logs.load_window(cls.db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY,
                                       quiet_log, lister=local_lister(cls.s3), syncer=local_syncer(cls.s3))
         cls.work = os.path.join(d, "work")
 
@@ -89,7 +89,7 @@ class LoadTest(StorageAssertions, unittest.TestCase):
             "SELECT concat_ws(chr(31), id, session, application, activity, event, event_value, parameters, extras, "
             "learner_host, learner_key_hash, source_file) FROM events;"))
         self.assertIn("Sampler", dump)
-        self.assertNotIn("Fullname", dump)
+        self.assertNotIn(make_parquet.FULL_NAME, dump)
         self.assertNotIn(FIXTURE_KEY, dump)
 
     def test_raw_values_are_kept(self):
@@ -100,7 +100,6 @@ class LoadTest(StorageAssertions, unittest.TestCase):
         self.assertEqual(self.q("SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "
                                 "ORDER BY 1;"),
                          [["2025/01", "3", "2", "2", "3"], ["2025/02", "1", "1", "1", "1"]])
-        self.assertEqual(self.listed["2025/01"][0], 2)
 
     def test_source_file_is_relative_to_the_month_root(self):
         self.assertEqual(self.q("SELECT DISTINCT source_file FROM events WHERE source_month = '2025/02';"),

@@ -83,7 +83,7 @@ def fill(template, values):
 
 
 def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=list_month, syncer=sync_month):
-    """Loads every month into db_path; returns {month_key: (files, bytes)} from the listing."""
+    """Loads every month into db_path."""
     if not os.path.exists(db_path):
         duck.create(db_path)
     with open(os.path.join(SQL_DIR, "schema.sql")) as fh:
@@ -92,7 +92,6 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
         template = fh.read()
     raw_root = os.path.join(work_dir, "raw")
     env = keys.pad_env(hmac_key)
-    listed = {}
     for month in months:
         mk = month_key(month)
         started = time.monotonic()
@@ -115,8 +114,6 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
         })
         duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)
         shutil.rmtree(dest)
-        listed[mk] = (files, size)
         log(f"logs:{mk}", f"{files} files, {size / 1e9:.2f} GB, copy {copied - started:.0f}s, "
                           f"load {time.monotonic() - copied:.0f}s, database {os.path.getsize(db_path) / 1e9:.2f} GB")
     duck.run(db_path, "CHECKPOINT;")
-    return listed

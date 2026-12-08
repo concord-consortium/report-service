@@ -7,8 +7,9 @@ from lib import checks, duck, sessions
 
 SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "sql", "schema.sql")
 
-# 300 sessions across eight applications (one in 37 rows has no session id), events a minute apart with every
-# third gap 40 minutes, teacher and CODAP extras, SageModeler values and learner keys on a quarter of the rows.
+# 300 sessions across eight applications (one in 37 rows has no session id), events a minute apart except in
+# every third session, whose gaps are 40 minutes, teacher and CODAP extras, SageModeler values and learner keys on
+# a quarter of the rows.
 EVENTS = """
 INSERT INTO events (id, session, application, activity, event, event_value, parameters, extras, "timestamp",
                     learner_host, learner_key_hash, source_month, source_file)
@@ -65,6 +66,14 @@ class SessionsTest(unittest.TestCase):
         for n in flags[1:]:
             self.assertGreater(int(n), 0, flags)
 
+    def test_flags_are_never_null(self):
+        sessions.build(self.db, self.work, quiet_log)
+        nulls = duck.run(self.db, "SELECT count(*) FILTER (WHERE teacher IS NULL), count(*) FILTER (WHERE sage IS NULL), "
+                                  "count(*) FILTER (WHERE forwarded_codap IS NULL), count(*) FILTER (WHERE portal IS NULL), "
+                                  "count(*) FILTER (WHERE product = 'CODAP v2') FROM sessions;", readonly=True)[0]
+        self.assertGreater(int(nulls[4]), 0)
+        self.assertEqual(nulls[:4], ["0", "0", "0", "0"])
+
     def test_idle_gaps_over_30_minutes_are_dropped(self):
         duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
                           "VALUES ('x', 'CODAPV3', 'a', 0, '2025/01'), ('x', 'CODAPV3', 'b', 60000, '2025/01'), "
@@ -72,6 +81,13 @@ class SessionsTest(unittest.TestCase):
         sessions.build(self.db, self.work, quiet_log)
         self.assertEqual(duck.run(self.db, "SELECT raw_ms, active_ms FROM sessions;", readonly=True),
                          [[str(34 * 60000), str(3 * 60000)]])
+
+    def test_a_session_with_no_application_keeps_its_active_time(self):
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
+                          "VALUES ('x', NULL, 'a', 0, '2025/01'), ('x', NULL, 'b', 60000, '2025/01');")
+        sessions.build(self.db, self.work, quiet_log)
+        self.assertEqual(duck.run(self.db, "SELECT product, own_events, raw_ms, active_ms FROM sessions;", readonly=True),
+                         [["none (no application name)", "2", "60000", "60000"]])
 
     def test_check_passes_on_a_clean_build(self):
         sessions.build(self.db, self.work, quiet_log)

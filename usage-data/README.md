@@ -71,13 +71,15 @@ Add `{"name": "FORCE_FAIL", "value": "1"}` to the environment to fail the run on
 
 ## When a run fails
 
-A run that fails before `publish` uploads nothing, so last month's files stay in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `portal-lara` (a database export), `logs` (a month's copy or load), `checks` (a count, column, hash or leak check), `package` (building or verifying the files) or `publish` (the upload).
+A run that fails before `publish` uploads nothing, so last month's files stay in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `setup` (the environment and DuckDB settings), `portal-lara` (a database export), `logs` (a month's copy or load), `sessions` (building the sessions table), `check:<name>` (one of the checks `log-counts`, `sessions`, `table-counts`, `columns`, `hash-shape` and `leaks`), `package` (building or verifying the files) or `publish` (the upload).
 
 The files upload in the order `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each tried twice. A failure partway leaves the earlier files from the new snapshot and the later ones from the old: the two databases' `snapshot_info` rows then differ, and the guide's opening block stops on that. Rerun the job; versions replaced in the last 7 days can also be restored from the bucket's version history.
 
 ## Access
 
 People read the files through the `usage-data` IAM group, whose policy `AllowReadCcAlldataUsageData` allows listing `cc-alldata/usage-data/` and reading the objects under it, as `AllowReadCcAlldataHbsUsageData` does for the HBS data. Create the `report-service-usage-data-access` stack from `access.yml` once (it has no parameters, and needs `CAPABILITY_NAMED_IAM`), then add people to the group in IAM. A user already in IAM's limit of 10 groups gets the policy attached directly.
+
+Reading the files in place over S3 (DuckDB's `ATTACH 's3://cc-alldata/usage-data/logs-24mo.duckdb'`) needs the policy's prefix-limited `s3:ListBucket` statement as well as `s3:GetObject`. DuckDB first looks for the database's `.wal` file, and without `ListBucket` S3 answers that missing key with 403 instead of 404, so the `ATTACH` fails. Keep the statement in any policy written for these files, and don't grant `s3:GetObject` alone.
 
 ## Retention
 

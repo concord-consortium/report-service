@@ -4,9 +4,11 @@ import json
 import os
 import subprocess
 
+from helpers import FIXTURE_KEY
+
 COLUMNS = ["id", "session", "username", "application", "activity", "event", "event_value", "time",
            "parameters", "extras", "run_remote_endpoint", "timestamp"]
-LEARNER_KEY = "6f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f"
+LEARNER_KEY = FIXTURE_KEY
 FULL_NAME = "Jane Fullname-MUST-NOT-LEAK"
 
 

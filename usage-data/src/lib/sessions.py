@@ -7,9 +7,8 @@ slices by a hash of (application, session)."""
 import os
 import time
 
-from lib import duck, package
+from lib import duck, logs, package
 
-SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql")
 SLICES = 16
 
 
@@ -20,7 +19,7 @@ def helper_macros():
 
 
 def read_sql(name):
-    with open(os.path.join(SQL_DIR, name)) as fh:
+    with open(os.path.join(logs.SQL_DIR, name)) as fh:
         return fh.read()
 
 

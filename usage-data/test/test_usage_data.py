@@ -57,7 +57,7 @@ class FullRunTest(unittest.TestCase):
         self.assertEqual([c[1] for c in self.s3.calls],
                          [f"s3://cc-alldata/usage-data/{f}" for f in package.UPLOAD_ORDER])
         self.assertIn("[checks] all passed", out)
-        for name in ("log-counts", "table-counts", "columns", "hash-shape", "leaks"):
+        for name in ("log-counts", "sessions", "table-counts", "columns", "hash-shape", "leaks"):
             self.assertIn(f"[check:{name}] passed", out)
         self.assertIn(f"SET temp_directory = '{os.path.join(self.d, 'work', 'duckdb-tmp')}'", duck.session_settings)
         self.assertNotIn("HMAC_KEY", os.environ)

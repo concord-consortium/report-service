@@ -30,7 +30,7 @@ SET temp_directory = 'duckdb-tmp';   -- spill space for big queries on events
 
 Use these, or say plainly when an answer departs from them.
 
-- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. REPORT-209's published HBS figures used US Eastern months, so they differ slightly.
+- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. The HBS usage figures published in December 2026 used US Eastern months, so they differ slightly.
 - **Last 12 months.** There is no separate 12-month file. Filter with `source_month >= last12_month()` on `events`, or `month >= last12_date()` on derived tables (both macros are in "Helper macros").
 - **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty `session` can't be counted as sessions. The `sessions` table holds one row per session, built by the monthly job.
 - **Product.** The `product` column of `sessions`, derived from `application`: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard.

@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssl \
     python3 \
     mariadb-client \
-    pigz \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL -o /tmp/duckdb.tar.gz \

@@ -10,7 +10,7 @@ A new top-level directory, `usage-data/`, beside `partitioner/`:
 
 ```
 usage-data/
-  Dockerfile               Debian trixie-slim, DuckDB CLI 2.0.1 (pinned), AWS CLI v2, mariadb client, pigz, python3
+  Dockerfile               Debian trixie-slim, DuckDB CLI 2.0.1 (pinned), AWS CLI v2, mariadb client, python3
   template.yml             the stack: Batch, IAM, security group and DB ingress, schedule, SNS failure alert, HMAC secret
   README.md                build, push, deploy, run by hand, first-run verification
   src/
@@ -35,7 +35,7 @@ usage-data/
 .github/workflows/usage-data.yml   tests on push to usage-data/**, against MySQL 8.0 and 8.4
 ```
 
-Python 3 (standard library only) drives the DuckDB CLI, the `mysql` client, the AWS CLI and `pigz` through `subprocess`, as REPORT-209's shell scripts did. The run's state lives in `/tmp/usage-data` on Fargate ephemeral storage.
+Python 3 (standard library only) drives the DuckDB CLI, the `mysql` client and the AWS CLI through `subprocess`, as REPORT-209's shell scripts did. The run's state lives in `/tmp/usage-data` on Fargate ephemeral storage.
 
 Run order (`usage_data.py`):
 
@@ -135,7 +135,7 @@ def export_table(conn, select_sql, tsv_path):
     guard(select_sql)
     script = "\n".join(HEAD + [f"SELECT count(*) AS n FROM ({select_sql}) c;", select_sql + ";", "COMMIT;"])
     # mysql --batch -D portal --ssl --ssl-ca=/app/rds-ca.pem --ssl-verify-server-cert,
-    # password from MYSQL_PWD in the child's env only; stdout is
+    # password in a temporary --defaults-extra-file, deleted after the call; stdout is
     # "n\n<count>\n<header>\n<rows>". Returns the count; writes the rest to tsv_path.
 ```
 
@@ -185,7 +185,7 @@ Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB 
 
 ### Sessions table
 
-`sessions.build` runs after the load and before the checks, so the leak scan covers the table. It prepends the guide's "Helper macros" block, read from `sample-queries.sql`, so the table follows the definitions the guide gives, and runs `sessions-events.sql` into `sessions-work.duckdb`, a working database beside the logs file that is deleted afterwards: one row per event with a session id, holding `application`, `session`, the timestamp, the learner columns, the per-event `forwarded`, `teacher`, `sage`, `forwarded_codap` and `action` flags, and `slice`, `hash(application, session) % 16`. Then `sessions-slice.sql` runs once per slice (the first `CREATE OR REPLACE TABLE sessions AS`, the rest `INSERT INTO sessions`), computing the idle-gap window and the aggregates for that slice only. Each step logs its time; the end logs the row count and the database size. Tests (`test_sessions.py`): on varied synthetic events, 1 slice and 7 give the same table, every flag is exercised, a 31-minute gap is dropped from `active_ms`, and the check below fails on a deleted session and on a duplicated one.
+`sessions.build` runs after the load and before the checks, so the leak scan covers the table. It prepends the guide's "Helper macros" block, read from `sample-queries.sql`, so the table follows the definitions the guide gives, and runs `sessions-events.sql` into `sessions-work.duckdb`, a working database beside the logs file that is deleted afterwards: one row per event with a session id, holding `application`, `session`, the timestamp, the learner columns, the per-event `forwarded`, `teacher`, `sage`, `forwarded_codap` and `action` flags, and `slice`, `hash(application, session) % 16`. Then `sessions-slice.sql` runs once per slice (the first `CREATE OR REPLACE TABLE sessions AS`, the rest `INSERT INTO sessions`), computing the idle-gap window and the aggregates for that slice only. Each step logs its time; the end logs the row count and the database size. A NULL `application` is a real value here (the guide counts it as "none (no application name)"), so every comparison that could see one is NULL-safe: `forwarded` is false outside the Activity Player rather than NULL, the gap totals join back with `IS NOT DISTINCT FROM`, and the `teacher`, `sage` and `forwarded_codap` flags are coalesced to false, so a reader's `NOT sage` keeps every session. Tests (`test_sessions.py`): on varied synthetic events, 1 slice and 7 give the same table, every flag is exercised and none is NULL, a 31-minute gap is dropped from `active_ms`, a session with no application name keeps its own events, `raw_ms` and `active_ms`, and the check below fails on a deleted session and on a duplicated one.
 
 ---
 
@@ -259,7 +259,7 @@ Tests (`test_package.py`): rendering leaves no `${` placeholder and shows the fi
 
 **Estimated diff size**: ~200 lines
 
-Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server; trixie's mariadb 11.8 client authenticates against MySQL 8.4's `caching_sha2_password` over verified TLS and refuses a wrong host name, and the DuckDB 2.0.1 binary runs on it, checked 2026-12-06); `apt-get install` `ca-certificates curl unzip python3 mariadb-client pigz`; DuckDB CLI pinned to `v2.0.1` by release URL (`duckdb-cli-linux-amd64.tar.gz`, since 2.0 ships tarballs) with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
+Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server; trixie's mariadb 11.8 client authenticates against MySQL 8.4's `caching_sha2_password` over verified TLS and refuses a wrong host name, and the DuckDB 2.0.1 binary runs on it, checked 2026-12-06); `apt-get install` `ca-certificates curl unzip python3 mariadb-client`; DuckDB CLI pinned to `v2.0.1` by release URL (`duckdb-cli-linux-amd64.tar.gz`, since 2.0 ships tarballs) with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
 
 `usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload, for the first run by hand. `MODE=smoke` (default `full`) proves the deployed job's access without building the files: the injected secrets, verified TLS with a non-empty `Ssl_cipher` and a read-only snapshot `count(*)` on `portal_schools` and `lightweight_activities`, one Parquet file from the log window read with DuckDB, and a put and delete under the output prefix plus a small JSON of those counts (names from `SMOKE_RESULT_NAME` and `SMOKE_PROBE_NAME`); `FORCE_FAIL=1` then exits 1 to test the failure email. It is built and deployed first, before the export and log steps, so the stack and its permissions are proven before the heavy work.
 
@@ -285,13 +285,13 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 - Job role: `s3:ListBucket` on `log-ingester-production` with `s3:prefix` like `processed_logs_with_id/*`; `s3:GetObject` on `log-ingester-production/processed_logs_with_id/*`; `s3:PutObject`, `s3:AbortMultipartUpload` and `s3:DeleteObject` (for the smoke run's probe file) on `cc-alldata/usage-data/*`. Nothing else; no `s3:DeleteObjectVersion`, so the job can never remove a version permanently.
 - Compute environment (`MaxvCpus: 8`, Fargate, `SubnetIds`, `JobSecurityGroup`), queue, job definition (`EphemeralStorage: 200`, `Timeout.AttemptDurationSeconds: !Ref JobTimeoutSeconds`, `RetryStrategy.Attempts: 1`, `AssignPublicIp: ENABLED` as the partitioner, since the subnets have no NAT), log group `/aws/batch/job/report-service-usage-data` with 90-day retention.
 - Schedule rule `report-service-usage-data-schedule` targeting the queue, with its invoke role.
-- `FailureTopic` (SNS) with an email subscription to `FailureEmail`, a topic policy letting `events.amazonaws.com` publish, and `FailureRule` matching `source: aws.batch`, `detail-type: Batch Job State Change`, `detail.status: [FAILED]`, `detail.jobQueue: [<queue ARN>]`, with an input transformer giving the job name, id, status reason and a CloudWatch Logs link.
+- `FailureTopic` (SNS) with an email subscription to `FailureEmail`, a topic policy letting `events.amazonaws.com` publish, and `FailureRule` matching `source: aws.batch`, `detail-type: Batch Job State Change`, `detail.status: [FAILED]`, `detail.jobQueue: [<queue ARN>]`, with an input transformer giving the job name, id, status reason, and the log group and stream.
 
 `access.yml`: parameter-free; `AWS::IAM::Group` `usage-data` and `AWS::IAM::ManagedPolicy` `AllowReadCcAlldataUsageData` attached to it, with the two statements above. Deployed once as stack `report-service-usage-data-access`; members are added in IAM, not in the template. `cfn-lint` covers it too. The `ListBucket` statement is needed to read the files in place: DuckDB's `ATTACH` over S3 first looks for a `.wal` file, and without `ListBucket` S3 answers the missing key with 403, not 404, and the `ATTACH` fails. The README's Access section says so.
 
 `usage-data/README.md`: the retention rule's JSON and how to merge it; build and push (`public.ecr.aws/w4h7v9o3/concord-consortium/report-service-usage-data:TAG`, the partitioner's flow), create or update the stack, run by hand (`aws batch submit-job` with `LAST_MONTH` and `DRY_RUN` overrides), where logs are, what a failure email means, and the first-run verification below.
 
-`.github/workflows/usage-data.yml` (created in the first step, `cfn-lint` added here): on push to `usage-data/**` and the workflow file; a matrix over `mysql:8.0` and `mysql:8.4` (production's versions), started with `docker run` on a job network in a step after the certificates are generated (a `services:` container starts before any step can make them); install the pinned DuckDB CLI; `python3 -m unittest discover usage-data/test`; `cfn-lint usage-data/template.yml usage-data/access.yml`. The test runner fails, rather than skips, when `MYSQL_TEST_HOST` is unset and `CI` is set, so the MySQL-backed tests can't silently drop out in CI.
+`.github/workflows/usage-data.yml` (created in the first step, `cfn-lint` added here): on push to `usage-data/**` and the workflow file; a matrix over `mysql:8.0` and `mysql:8.4` (production's versions), started by `usage-data/test/start-mysql.sh` in a step (a `services:` container starts before any step can make the certificates): it generates a test CA and a server certificate naming `localhost`, runs the container with port 3306 published on `127.0.0.1:33306`, loads the fixture, and exports the `MYSQL_TEST_*` variables the tests read; install the DuckDB CLI at the version and sha256 the Dockerfile's `ARG` lines pin, read from the Dockerfile so the two can't drift; `python3 -m unittest discover usage-data/test`; `cfn-lint usage-data/template.yml usage-data/access.yml`. The test runner fails, rather than skips, when `MYSQL_TEST_HOST` is unset and `CI` is set, so the MySQL-backed tests can't silently drop out in CI.
 
 ---
 

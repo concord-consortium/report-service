@@ -17,10 +17,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the mysql client
         run: sudo apt-get update && sudo apt-get install -y mariadb-client
-      - name: Install the pinned DuckDB CLI
+      - name: Install the DuckDB CLI the Dockerfile pins
         run: |
-          curl -fsSL -o duckdb.tar.gz https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
-          echo "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca  duckdb.tar.gz" | sha256sum -c -
+          version=$(sed -n 's/^ARG DUCKDB_VERSION=//p' usage-data/Dockerfile)
+          sha256=$(sed -n 's/^ARG DUCKDB_SHA256=//p' usage-data/Dockerfile)
+          test -n "$version" && test -n "$sha256"
+          curl -fsSL -o duckdb.tar.gz "https://github.com/duckdb/duckdb/releases/download/$version/duckdb-cli-linux-amd64.tar.gz"
+          echo "$sha256  duckdb.tar.gz" | sha256sum -c -
           sudo tar -xzf duckdb.tar.gz -C /usr/local/bin duckdb && rm duckdb.tar.gz
       - name: Start MySQL with a test CA and load the fixture
         run: usage-data/test/start-mysql.sh ${{ matrix.mysql }} | tail -1 | sed 's/^export //' | tr ' ' '\n' >> "$GITHUB_ENV"

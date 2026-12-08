@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Monthly usage data archive (REPORT-220) using AWS Batch on Fargate
+Description: Monthly usage data archive using AWS Batch on Fargate
 
 Parameters:
   ContainerImageUri:
@@ -373,7 +373,7 @@ Resources:
               jobId: $.detail.jobId
               reason: $.detail.statusReason
               logStream: $.detail.container.logStreamName
-            InputTemplate: !Sub '"The usage data job <jobName> (<jobId>) failed: <reason>. Log group /aws/batch/job/report-service-usage-data, stream <logStream>, in ${AWS::Region}."'
+            InputTemplate: !Sub '"The usage data job <jobName> (<jobId>) failed: <reason>. Log group ${LogGroup}, stream <logStream>, in ${AWS::Region}."'
 
 Outputs:
   JobQueue:

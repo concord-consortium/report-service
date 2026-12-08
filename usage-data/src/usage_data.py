@@ -1,4 +1,4 @@
-"""Monthly usage data snapshot job (REPORT-220).
+"""Monthly usage data snapshot job.
 
 MODE=smoke proves the job's access end to end without the heavy work: the
 injected secrets, verified TLS to both databases, a read-only snapshot count
@@ -93,7 +93,7 @@ def smoke_db(conn, table):
 def smoke_logs(month):
     step = "logs"
     started = time.monotonic()
-    bucket, _, key_prefix = LOG_PREFIX[len("s3://"):].partition("/")
+    bucket, key_prefix = logs.split_s3(LOG_PREFIX)
     prefix = f"{key_prefix}/{month:%Y/%m}/"
     listing = json.loads(run(
         ["aws", "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix,
