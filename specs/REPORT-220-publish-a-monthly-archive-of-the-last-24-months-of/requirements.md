@@ -3,21 +3,21 @@
 **Jira**: https://concord-consortium.atlassian.net/browse/REPORT-220
 **Repo**: https://github.com/concord-consortium/report-service
 **Implementation Spec**: [implementation.md](implementation.md)
-**Status**: **In Development**
+**Status**: **Closed**
 
 ## Overview
 
-A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks every count against its source, and uploads them as one dated archive, with a non-engineer's README and a query guide, to a private S3 prefix, replacing the previous month's archive. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
+A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks every count against its source, and uploads them with a manifest, a non-engineer's README and a query guide under constant names in a private S3 prefix, replacing the previous month's files. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
 
 ## Project Owner Overview
 
-Answering the HBS usage request took days of engineer time and a temporary server: logs were copied by hand, the portal and LARA databases were exported over personal SSH tunnels, and the result was packaged once. The next funder, grant or product question would need the same work again. This story makes it a job that runs by itself on the 1st of each month and leaves a fresh, dated archive in Concord's private data bucket, replacing the previous one.
+Answering the HBS usage request took days of engineer time and a temporary server: logs were copied by hand, the portal and LARA databases were exported over personal SSH tunnels, and the result was packaged once. The next funder, grant or product question would need the same work again. This story makes it a job that runs by itself on the 1st of each month and leaves fresh files in Concord's private data bucket, replacing the previous month's.
 
 The files are built for people who are not engineers. Each month comes with step-by-step instructions (download with Cyberduck or the AWS CLI, install DuckDB, ask questions directly or through Claude) and a guide Claude can read to answer questions correctly. The logs are the raw logs less usernames and learner keys, so they hold whatever text apps log; the portal and LARA copy holds no student or teacher names, emails, logins or free text. Logs join to portal classes, schools and offerings through a keyed hash of the learner key. A run whose counts don't match the source uploads nothing, and a failed run sends an email. Access is granted per person through an IAM group, as with the HBS data.
 
 ## Background
 
-**The story.** REPORT-220 (Jira, authoritative for scope; rewritten 2026-12-04 with the decisions recorded below) asks for a monthly AWS Batch job, built like the nightly log partitioner, that uploads one dated archive (`s3://cc-alldata/usage-data/usage-data-YYYY-MM-DD.tar.gz`) holding `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `README.md` and `DATA-GUIDE.md`, with a copy of the README beside it, replacing the previous month's archive. Its AI notes name REPORT-209's SQL and `portal-dump`'s allowlist as the starting points and give the checks, the hashing scheme, the IAM scope and the first-run verification. The story first asked for a 12-month file too, a folder per month, and HBS-matching answers; those were dropped.
+**The story.** REPORT-220 (Jira, authoritative for scope; rewritten 2026-12-04 with the decisions recorded below) asks for a monthly AWS Batch job, built like the nightly log partitioner, that publishes `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `README.md` and `DATA-GUIDE.md` under constant names in `s3://cc-alldata/usage-data/`, replacing the previous month's files. (It first asked for one dated `.tar.gz`; see the resolved question on the archive layout.) Its AI notes name REPORT-209's SQL and `portal-dump`'s allowlist as the starting points and give the checks, the hashing scheme, the IAM scope and the first-run verification. The story first asked for a 12-month file too, a folder per month, and HBS-matching answers; those were dropped.
 
 **REPORT-209.** The HBS dataset (`s3://cc-alldata/hbs-usage-data/hbs-usage-data-2026-12-03.tar.gz`) was built on a temporary EC2 host. Its SQL lives in global oob `streams/sprint-31-misc/report-209-sql/hbs/` and in the archive's `sql/hbs/`. The pieces this story reuses:
 
@@ -106,7 +106,7 @@ The files are built for people who are not engineers. Each month comes with step
 - `logs-24mo.duckdb` also holds `sessions`, one row per (application, session) with the guide's definitions: month of the first event, product, event counts, `raw_ms` and `active_ms`, the learner columns, and the `teacher`, `sage`, `forwarded_codap` and `interacted` flags. The guide documents every column.
 - The uploaded `README.md` gives both database files' size and sha256; the copy in the `docs` table omits that table, which `portal-lara.duckdb` can't hold for itself.
 - Upload order: `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each with an S3 SHA-256 checksum and tried twice. A run that fails before the upload changes nothing. A failure partway leaves the two databases' `snapshot_info` rows different, which the guide's opening block checks and stops on; the bucket's 7-day version history allows a restore.
-- A rerun on the same day overwrites that day's archive. The bucket's versioning keeps the replaced and deleted copies until the noncurrent-version rule clears them (see Prerequisites).
+- A rerun replaces the five files. The bucket's versioning keeps the replaced copies until the noncurrent-version rule clears them, 7 days later (see Prerequisites).
 - No 12-month file (Doug, 2026-12-04): everyone downloads the whole archive, so a second file of 42% of the rows would only add size. The DATA-GUIDE shows how to restrict to the last 12 months with a `source_month` filter.
 - `manifest.json` holds the window, the run time and snapshot date, the image tag, row counts per table and per log month, the source counts they were checked against, and each other file's size and sha256.
 - `README.md` and `DATA-GUIDE.md` are generated from templates filled from the manifest (window, file names, sizes, row counts), so no number in them is typed by hand.
@@ -128,11 +128,19 @@ The files are built for people who are not engineers. Each month comes with step
 ### Access
 
 - Group `usage-data` and managed policy `AllowReadCcAlldataUsageData`, defined in `usage-data/access.yml` and deployed as their own stack, separate from the job's: `s3:ListBucket` on `cc-alldata` with `s3:prefix` like `usage-data` or `usage-data/*`, and `s3:GetObject` on `cc-alldata/usage-data/*`, mirroring `AllowReadCcAlldataHbsUsageData`. Members are added in IAM, starting with `cdorsey` and Doug. A user at IAM's 10-group limit gets the same policy attached directly. The README names Doug as the person to ask.
+- Reading the files in place over S3 (DuckDB `ATTACH 's3://...'`) needs the prefix-limited `s3:ListBucket` statement as well as `s3:GetObject`: DuckDB first looks for the database's `.wal` file, and without `ListBucket` S3 answers that missing key with 403 instead of 404, so the `ATTACH` fails (checked 2026-12-08 with credentials limited to each permission set).
 
 ### Verification and tests
 
 - A fixture test, runnable locally and in CI, shows that: a portal column missing from the allowlist does not reach `portal-lara.duckdb`; a log row's key comes out hashed and joins to the matching `portal_learners` row; and no raw key or username reaches either file. Each assertion fails if the code it guards is removed.
 - The first run is started by hand for the window ending November 2026, and its per-month event counts are compared with the REPORT-209 archive's `load_log` (863,014,502 in total). Sample-query answers are not compared with the HBS report.
+
+### First production run (2026-12-08)
+
+- Batch job `3d5ca9a7-e33a-4323-9b67-e9dde9a99c2e`, image 0.0.5, 8 vCPU and 60 GB, window 2024/12 to 2026/11, run by hand on Doug's go. 2 hours 32 minutes in all: portal and LARA export and load 47 seconds, logs 1 hour 54 minutes, sessions table 12 minutes, checks 12 minutes (the leak scan 11 of them), packaging 6 minutes, sample-query verification 22 seconds, upload 6 minutes. The largest child process peaked at 9.9 GB during the loads and 41.2 GB in the sessions build.
+- Every check passed, and all 19 sample-query blocks ran. `events` holds 863,014,502 rows from 819,147 files, every month equal to its Parquet count and the total equal to REPORT-209's `load_log`; `sessions` holds 9,769,887 rows. `logs-24mo.duckdb` is 100.68 GB and `portal-lara.duckdb` 0.45 GB.
+- Attached in place from S3 with DuckDB 2.0.1 and the reader policy's permissions: both files attached in about 4 seconds, their `snapshot_info` rows matched, and the counts above read back.
+- Afterwards the job timeout was set to 5 hours (a new job definition revision, which the schedule rule now targets for 06:00 UTC on 2027-01-01), the lifecycle rule and the access stack were added (see Prerequisites and Access), and the smoke run's `smoke-test.json` was removed from `usage-data/`.
 
 ## Technical Notes
 
@@ -154,7 +162,7 @@ The files are built for people who are not engineers. Each month comes with step
 - IAM rights, for whoever creates the stack, to create roles, a secret, a security group, and ingress on the database groups.
 - Doug's address as the stack's `FailureEmail`, and Doug confirming the SNS subscription.
 - The first production run on a weekend (Doug, 2026-12-04), outside school hours, since the database reads go to the writer instance.
-- A lifecycle rule on `cc-alldata` for prefix `usage-data/`: expire noncurrent versions after 7 days, so archives the job replaces or deletes are really removed (and recoverable for a week), and abort incomplete multipart uploads after 7 days, so a run killed mid-upload leaves no hidden parts. It's added by hand, keeping the existing `archive after 1000 days` rule in the same configuration.
+- A lifecycle rule on `cc-alldata` for prefix `usage-data/`: expire noncurrent versions after 7 days, so archives the job replaces or deletes are really removed (and recoverable for a week), and abort incomplete multipart uploads after 7 days, so a run killed mid-upload leaves no hidden parts. It's added by hand, keeping the existing `archive after 1000 days` rule in the same configuration. Added 2026-12-08 as rule `usage-data noncurrent versions after 7 days`, the JSON `usage-data/README.md` records, beside the unchanged `archive after 1000 days` rule.
 
 ## Out of Scope
 
@@ -253,7 +261,7 @@ The files are built for people who are not engineers. Each month comes with step
 - B) Expire `usage-data/` objects after about 100 days (the latest three months), and noncurrent versions after a few days.
 - C) Keep the latest month plus each January as a yearly snapshot.
 
-**Decision**: Doug, 2026-12-04: keep none. Each run uploads one archive named by its run date and then deletes the previous archives itself; a failed run deletes nothing. A lifecycle rule on prefix `usage-data/` expires noncurrent versions after 7 days, since the bucket is versioned and a delete only hides the old copy. `cc-alldata` isn't managed by CloudFormation and its lifecycle configuration is replaced whole on every write, so the rule is added by hand, merged with the existing `archive after 1000 days` rule (checked 2026-12-04).
+**Decision**: Doug, 2026-12-04: keep none. (First as a dated archive that each run uploaded before deleting the previous ones; since the archive layout decision, each run replaces five files under constant names and deletes nothing.) A lifecycle rule on prefix `usage-data/` expires noncurrent versions after 7 days, since the bucket is versioned and a delete only hides the old copy. `cc-alldata` isn't managed by CloudFormation and its lifecycle configuration is replaced whole on every write, so the rule is added by hand, merged with the existing `archive after 1000 days` rule (checked 2026-12-04).
 
 ### RESOLVED: Judgment call: read MySQL through the `mysql` client, not DuckDB's `mysql` extension
 **Options considered**: DuckDB's `mysql` extension would avoid base64 and TSV parsing.
@@ -284,7 +292,7 @@ The files are built for people who are not engineers. Each month comes with step
 - A) A Batch timeout of 8 hours, database reads first.
 - B) Measure on the first run and set the timeout to twice the measured time.
 
-**Decision**: A, then tighten to twice the measured time after the first run. A timeout reaching 8 hours still ends well before the next month, and a timed-out job is `FAILED`, so the email fires. Measured on the 0.0.5 dry run (2026-12-07, 8 vCPU and 60 GB): 2.54 hours in all, of which the portal and LARA build took about a minute, the logs 1 hour 47 minutes, the sessions table 18 minutes, the checks 16 minutes, and packaging and verification 10 minutes; the timeout is 18,000 seconds.
+**Decision**: A, then tighten to twice the measured time after the first run. A timeout reaching 8 hours still ends well before the next month, and a timed-out job is `FAILED`, so the email fires. Measured on the 0.0.5 dry run (2026-12-07, 8 vCPU and 60 GB): 2.54 hours in all, of which the portal and LARA build took about a minute, the logs 1 hour 47 minutes, the sessions table 18 minutes, the checks 16 minutes, and packaging and verification 10 minutes; the timeout is 18,000 seconds. The first production run (2026-12-08) took 2 hours 32 minutes, upload included.
 
 ### RESOLVED: Archive layout after the first dry run
 **Context**: The first dry run (2026-12-06) filled the 200 GiB disk at month 12. DuckDB's default storage format holds the raw logs at 4.2 times their Parquet size (2025/02: 7.02 GB of Parquet became 29.7 GB), leaving `parameters` uncompressed; the window is 133.3 GB of Parquet.

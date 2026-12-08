@@ -2,7 +2,7 @@
 
 **Jira**: https://concord-consortium.atlassian.net/browse/REPORT-220
 **Requirements Spec**: [requirements.md](requirements.md)
-**Status**: **In Development**
+**Status**: **Closed**
 
 ## Shape of the job
 
@@ -39,7 +39,7 @@ Python 3 (standard library only) drives the DuckDB CLI, the `mysql` client, the 
 
 Run order (`usage_data.py`):
 
-1. Resolve the window: `LAST_MONTH=YYYY-MM` if set, else the previous UTC month. 24 months end there. The archive name is the run's UTC date: `usage-data-YYYY-MM-DD`.
+1. Resolve the window: `LAST_MONTH=YYYY-MM` if set, else the previous UTC month. 24 months end there. The snapshot date is the run's UTC date.
 2. Compute the HMAC pads from `HMAC_KEY` and drop `HMAC_KEY` from the environment passed to children.
 3. Portal and LARA exports (first, so they finish around 06:05 UTC), then build `portal-lara.duckdb`, keeping the raw `secure_key` set in an ordinary table of a scratch database file (`/tmp/usage-data/scratch.duckdb`, not a `TEMP` table, which would not outlive the build's `duckdb` process), deleted as soon as the leak check finishes.
 4. Logs, month by month, into `logs-24mo.duckdb`.
@@ -261,7 +261,7 @@ Tests (`test_package.py`): rendering leaves no `${` placeholder and shows the fi
 
 Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server; trixie's mariadb 11.8 client authenticates against MySQL 8.4's `caching_sha2_password` over verified TLS and refuses a wrong host name, and the DuckDB 2.0.1 binary runs on it, checked 2026-12-06); `apt-get install` `ca-certificates curl unzip python3 mariadb-client pigz`; DuckDB CLI pinned to `v2.0.1` by release URL (`duckdb-cli-linux-amd64.tar.gz`, since 2.0 ships tarballs) with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
 
-`usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload and the delete, for the first run by hand. `MODE=smoke` (default `full`) proves the deployed job's access without building an archive: the injected secrets, verified TLS with a non-empty `Ssl_cipher` and a read-only snapshot `count(*)` on `portal_schools` and `lightweight_activities`, one Parquet file from the log window read with DuckDB, and a put and delete under the output prefix plus a small JSON of those counts (names from `SMOKE_RESULT_NAME` and `SMOKE_PROBE_NAME`); `FORCE_FAIL=1` then exits 1 to test the failure email. It is built and deployed first, before the export and log steps, so the stack and its permissions are proven before the heavy work.
+`usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload, for the first run by hand. `MODE=smoke` (default `full`) proves the deployed job's access without building the files: the injected secrets, verified TLS with a non-empty `Ssl_cipher` and a read-only snapshot `count(*)` on `portal_schools` and `lightweight_activities`, one Parquet file from the log window read with DuckDB, and a put and delete under the output prefix plus a small JSON of those counts (names from `SMOKE_RESULT_NAME` and `SMOKE_PROBE_NAME`); `FORCE_FAIL=1` then exits 1 to test the failure email. It is built and deployed first, before the export and log steps, so the stack and its permissions are proven before the heavy work.
 
 ---
 
@@ -287,7 +287,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 - Schedule rule `report-service-usage-data-schedule` targeting the queue, with its invoke role.
 - `FailureTopic` (SNS) with an email subscription to `FailureEmail`, a topic policy letting `events.amazonaws.com` publish, and `FailureRule` matching `source: aws.batch`, `detail-type: Batch Job State Change`, `detail.status: [FAILED]`, `detail.jobQueue: [<queue ARN>]`, with an input transformer giving the job name, id, status reason and a CloudWatch Logs link.
 
-`access.yml`: parameter-free; `AWS::IAM::Group` `usage-data` and `AWS::IAM::ManagedPolicy` `AllowReadCcAlldataUsageData` attached to it, with the two statements above. Deployed once as stack `report-service-usage-data-access`; members are added in IAM, not in the template. `cfn-lint` covers it too.
+`access.yml`: parameter-free; `AWS::IAM::Group` `usage-data` and `AWS::IAM::ManagedPolicy` `AllowReadCcAlldataUsageData` attached to it, with the two statements above. Deployed once as stack `report-service-usage-data-access`; members are added in IAM, not in the template. `cfn-lint` covers it too. The `ListBucket` statement is needed to read the files in place: DuckDB's `ATTACH` over S3 first looks for a `.wal` file, and without `ListBucket` S3 answers the missing key with 403, not 404, and the `ATTACH` fails. The README's Access section says so.
 
 `usage-data/README.md`: the retention rule's JSON and how to merge it; build and push (`public.ecr.aws/w4h7v9o3/concord-consortium/report-service-usage-data:TAG`, the partitioner's flow), create or update the stack, run by hand (`aws batch submit-job` with `LAST_MONTH` and `DRY_RUN` overrides), where logs are, what a failure email means, and the first-run verification below.
 
@@ -306,6 +306,14 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 5. Rerun without `DRY_RUN`; check that `usage-data/` holds the five files, that they download on a Mac, that each database's sha256 matches the README, and that both attach from S3 with `httpfs` and show the same `snapshot_info`.
 6. Add the `usage-data/` lifecycle rule (noncurrent versions expire after 7 days; `AbortIncompleteMultipartUpload` with `DaysAfterInitiation: 7`) to `cc-alldata` by hand: read the current configuration, add the rule beside `archive after 1000 days`, write both back, and read it again to confirm both rules are there. The README records the rule's JSON.
 7. Create the `report-service-usage-data-access` stack and add `cdorsey` and Doug to the `usage-data` group.
+8. Set `JobTimeoutSeconds` to 18000 on the stack, from the measured run.
+
+How it went (2026-12-08; the requirements' "First production run" has the numbers):
+
+- Steps 1 to 4 ran from 2026-12-05 to 2026-12-07. Three full dry runs failed before one passed: one ran out of disk (fixed by the zstd format), one was killed for memory in the checks (fixed by the 60% memory limit and spill directory on every session, the per-column and per-month leak scan, and the 60 GB task), and one ran out of spill in the guide's Sessions block (fixed by the job building `sessions` in slices). The 0.0.5 dry run passed in 2.54 hours.
+- Step 5 on 2026-12-08: the real run published the five files, its counts matched REPORT-209's exactly, and both files attached in place from S3 with matching `snapshot_info`. Doing that found the `ListBucket` requirement above.
+- Steps 6 and 7 on 2026-12-08: the rule `usage-data noncurrent versions after 7 days` sits beside the unchanged `archive after 1000 days`; the access stack holds the group and its policy, with `cdorsey` and Doug as members (each in 5 groups, under the limit). The smoke run's `smoke-test.json` was removed.
+- Step 8 on 2026-12-08, after the real run: a change set on `JobTimeoutSeconds` alone registered a new job definition revision with the 18,000-second timeout, and CloudFormation moved the schedule rule's target to it, so the 2027-01-01 06:00 UTC run uses it.
 
 ## Open Questions
 
@@ -352,4 +360,4 @@ As written it would either fail every run once `docs` was added or be loosened t
 ### Operator
 
 #### RESOLVED: "75% of the task's memory" had no source
-The job has no reliable way to read its Fargate size. DuckDB's own default reads the cgroup limit (verified under `docker --memory=2g`), so the plan uses it, with an override.
+The job has no reliable way to read its Fargate size from Batch, but the container's cgroup limit gives it (verified under `docker --memory=2g`). DuckDB's own default, 80% of that, proved too high in the 0.0.3 dry run, so `duck.configure` sets 60% of the cgroup limit, with `DUCKDB_MEMORY_LIMIT` as an override (see the log load step).
