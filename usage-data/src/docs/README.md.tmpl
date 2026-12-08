@@ -1,0 +1,90 @@
+# Concord usage data: ${first_month} to ${last_month}
+
+${archive_block}This archive holds Concord Consortium product usage for the ${months} months from ${first_month} to ${last_month}, built on ${built_at} (UTC). A new archive replaces it on the 1st of every month.
+
+The data is for Concord staff answering questions about how our products are used. It must stay on Concord machines. Before any number leaves Concord (in a report, a slide or an email to a funder), counts under 10 have to be suppressed: show them as "<10".
+
+## What is in it
+
+The archive `${archive}.tar.gz` unpacks to a folder `${archive}` holding five files:
+
+| File | Size | What it holds | Questions it answers |
+|---|---|---|---|
+| `logs-24mo.duckdb` | ${logs_size} | ${event_rows} logged events from Concord's browser products (CODAP, SageModeler, the Activity Player, CLUE, Geniventure, the Class Dashboard and others), as the log ingester collected them, less usernames and learner keys | How many sessions each product had, what people did in them, how long they lasted |
+| `portal-lara.duckdb` | about ${portal_lara_size} | A copy of the Learn Portal and LARA authoring databases with no student or teacher names, emails, logins or free text | How many students, classes, teachers and schools used an activity, where, and in which school year |
+| `DATA-GUIDE.md` | | How the tables fit together, definitions, and tested sample queries | Read this before writing a query, or give it to Claude |
+| `manifest.json` | | Row counts and checksums the monthly job verified | |
+| `README.md` | | This file | |
+
+Unpacked, the folder takes about ${unpacked_size}. Allow ${disk_needed} of free disk space to download and unpack it.
+
+## 1. Get access
+
+Ask ${access_contact} to add you to the `usage-data` group in AWS. You need an AWS access key; ${access_contact} can help you make one.
+
+## 2. Download
+
+**With Cyberduck** (Mac or Windows, free from [cyberduck.io](https://cyberduck.io)):
+
+1. Click *Open Connection*, choose *Amazon S3*, and enter your access key ID and secret access key.
+2. You won't see the bucket listed, since you can only read one folder of it. Choose *Go > Go to Folder...* and enter `cc-alldata/usage-data/`.
+3. Download `${archive}.tar.gz`. It is large, so this takes a while.
+
+**With the AWS CLI:**
+
+```
+aws s3 cp s3://cc-alldata/usage-data/${archive}.tar.gz .
+aws s3 cp s3://cc-alldata/usage-data/README.md .
+```
+
+## 3. Check the download
+
+The `README.md` beside the archive in `cc-alldata/usage-data/` gives the archive's sha256 checksum. Compare it with yours:
+
+- Mac (Terminal): `shasum -a 256 ${archive}.tar.gz`
+- Windows (Command Prompt): `certutil -hashfile ${archive}.tar.gz SHA256`
+
+If they differ, download again.
+
+## 4. Unpack
+
+- Mac: double-click the file.
+- Windows 11: right-click the file in File Explorer and choose *Extract All*.
+- Either, from a terminal: `tar -xzf ${archive}.tar.gz`
+
+## 5. Install DuckDB
+
+The files need DuckDB ${duckdb_version} or later.
+
+- Mac: `brew install duckdb`, or download it from [duckdb.org](https://duckdb.org/docs/installation/).
+- Windows: `winget install DuckDB.cli`, or download it from [duckdb.org](https://duckdb.org/docs/installation/).
+
+## 6. Ask a question
+
+Open a terminal in the unpacked folder and open the logs file read-only, so nothing can change it:
+
+```
+duckdb -readonly logs-24mo.duckdb
+```
+
+Then paste the "Open both files" and "Helper macros" blocks from `DATA-GUIDE.md`, and try:
+
+```sql
+SELECT source_month, rows FROM load_log ORDER BY source_month;
+```
+
+which shows the number of events in each month.
+
+## 7. Or ask Claude
+
+In Claude Desktop or Claude Code, open the unpacked folder and ask Claude to read `DATA-GUIDE.md` before answering. For example:
+
+- "How many CODAP v3 sessions were there each month, and what share did something beyond loading a document?"
+- "How many students used the Activity Player in each school year, by US state?"
+- "Which CODAP plugins were used most last month?"
+
+Ask Claude to show you the SQL it ran, and check its answer against the guide's definitions.
+
+## Where this comes from
+
+A monthly AWS Batch job (`report-service-usage-data`, in the report-service repository's `usage-data/` folder) builds the archive. It checks every row count against its source before uploading, and uploads nothing if a check fails. Questions go to ${access_contact}.

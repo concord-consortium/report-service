@@ -1,0 +1,125 @@
+# Concord usage data: guide for querying
+
+This guide is for anyone, person or AI assistant, answering questions from the usage data archive `${archive}`. It covers what the data is, how the tables fit together, the definitions to use, and sample queries that were run on this archive before it was published. `README.md` says how to download and open it.
+
+## What the data is
+
+Concord Consortium product usage from two sources:
+
+- **Event logs** (`logs-24mo.duckdb`), ${first_month} to ${last_month}: every event Concord's browser products logged, as the log ingester collected it. The rows are the raw logs less two fields: the username, and the learner key, which is replaced by a keyed hash. Most use is anonymous, with no account and no location.
+- **Learn Portal and LARA databases** (`portal-lara.duckdb`), copied read-only on ${built_at}. The portal knows students, classes, teachers, schools and every Run a student pressed. LARA is the authoring tool, so it knows activities, sequences, pages and what is embedded on each page. These tables are **all-time**, not cut to the log window.
+
+No names, emails, logins or free text of students or teachers are in either file. Names of unpublished projects, activities, sequences, schools, cohorts and collections are replaced by a label and the id, such as `Activity 812`.
+
+## Opening the files
+
+Open the logs file read-only from the unpacked folder:
+
+```
+duckdb -readonly logs-24mo.duckdb
+```
+
+Then run the "Open both files" and "Helper macros" blocks under [Sample queries](#sample-queries). They attach `portal-lara.duckdb` read-only so every table can be named without a prefix, and attach `scratch.duckdb`, a file of your own, for derived tables, since the archive's files can't be changed. On a laptop, also run:
+
+```sql
+SET memory_limit = '8GB';            -- or about half the machine's memory
+SET temp_directory = 'duckdb-tmp';   -- spill space for big queries on events
+```
+
+## Definitions
+
+Use these, or say plainly when an answer departs from them.
+
+- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. REPORT-209's published HBS figures used US Eastern months, so they differ slightly.
+- **Last 12 months.** There is no separate 12-month file. Filter with `source_month >= last12_month()` on `events`, or `month >= last12_date()` on derived tables (both macros are in "Helper macros").
+- **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty `session` can't be counted as sessions.
+- **Product.** Derived from `application` in the Sessions building block: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard.
+- **Teacher sessions** (Activity Player Teacher Edition, CLUE teachers) are usually left out of session counts.
+- **Interacted** (CODAP only): the session has at least one event beyond loading.
+- **Session length:** first to last of the session's own events, with idle gaps over 30 minutes removed (`active_ms`). No product logs a session end, so this is approximate.
+- **Active student, class, teacher.** A student is active in a month if they pressed Run on any assignment that month (`portal_runs`). A class is active if it has an active student, and a teacher is active if they teach an active class.
+- **Internal accounts** are left out of active counts: classes taught by a member of an internal school (`portal_schools.is_internal`) or by a user with the `admin` role, students who are also teachers, and teacher preview students (`portal_students.is_teacher_preview_student`), since each teacher who previews an assignment as a student gets a separate student account. This is still approximate: there are no `manager` or `researcher` role rows, and the `author` role is held by people outside Concord too.
+- **School year:** August to July, written `2025-26`.
+
+## How the files join
+
+```
+events.learner_key_hash ──> portal_learners.learner_key_hash   (on learner_host = 'learn.concord.org' only)
+                                │
+portal_runs ──> portal_learners ──> portal_offerings ──> portal_clazzes ──> portal_courses ──> portal_schools ──> portal_countries
+                    │                     │
+                    v                     └─ runnable_id ──> external_activities (lara_activity_id, lara_sequence_id)
+              portal_students                                       │
+                                                                     v
+                                     lara_activities / lara_sequences ──> lara_projects
+                                     lara_pages ──> lara_sections / lara_page_items ──> lara_managed_interactives, lara_mw_interactives
+```
+
+When a student launches an activity from the portal, the Activity Player and the products inside it log the learner's run endpoint. Its last path segment, the learner key, is replaced in the logs by `learner_key_hash`, a keyed hash (HMAC-SHA256, lowercase hex). The portal side holds the same hash of the same key in `portal_learners.learner_key_hash`, so the two join without either file holding the key. The hash key is secret and stays the same from month to month, so hashes also match across archives.
+
+- Join only on `learner_host = 'learn.concord.org'`: other hosts are staging and development portals, whose learners are not in this copy.
+- Old learners with no secure key log an endpoint ending in their numeric id. Those rows carry a hash too, but it matches nothing in `portal_learners`.
+- Where a row repeated its own learner key inside `activity`, `event_value`, `parameters` or `extras`, that copy was replaced by the same hash.
+
+## Tables
+
+### `logs-24mo.duckdb`
+
+**`events`**: one row per logged event, ${event_rows} rows.
+
+| Column | Meaning |
+|---|---|
+| `id` | The ingester's id for the row |
+| `session` | Session id, as the product sent it; empty for a few products that don't send one |
+| `application` | Product as it logs itself: `CODAP`, `CODAPV3`, `Activity Player`, `GeniStarDev`, `CLUE`, `portal-report` and a few rare others |
+| `activity` | For the Activity Player, the LARA activity or sequence URL; other products use it in their own ways |
+| `event` | The event name, such as `editValue`. Some products add detail after a colon; `event_key(event)` keeps the part before it |
+| `event_value` | Free-form value the product logged with the event |
+| `parameters` | JSON text the product logged with the event; read it with `jx(parameters, '$$.name')` |
+| `extras` | More JSON text: the Activity Player puts its page, mode and role here |
+| `timestamp` | Server receipt time, epoch **milliseconds**, set by the ingester. Use `epoch_ms("timestamp")` for a UTC timestamp, and order events by it |
+| `learner_host` | Host of the portal that launched the session, such as `learn.concord.org`; NULL for anonymous use |
+| `learner_key_hash` | Keyed hash of the learner key; NULL for anonymous use |
+| `source_month` | The month folder the row was loaded from, such as `2026/10` |
+| `source_file` | The Parquet file the row was loaded from |
+
+The logs carry whatever text the products logged: document names, URLs, typed values. Treat a result that shows raw `event_value`, `parameters` or `extras` as sensitive.
+
+**`load_log`**: one row per month: `source_month`, `rows` loaded, `files` listed in S3, `contributing_files`, `parquet_rows` counted in the source files, and `loaded_at`.
+
+| Month | Events | Files |
+|---|---|---|
+${log_months_table}
+
+### `portal-lara.duckdb`
+
+Tables starting `lara_` come from LARA; the rest from the portal. `docs` holds this guide, the README and the manifest.
+
+| Table | Rows | Columns |
+|---|---|---|
+${portal_lara_tables}
+
+Things to know about these tables:
+
+- **Polymorphic columns.** Some rows point at different tables depending on a `*_type` column: `portal_offerings.runnable_type` (nearly always `ExternalActivity`), `favorites.favoritable_type`, `taggings.taggable_type`, `admin_cohort_items.item_type`, `admin_project_materials.material_type`, `materials_collection_items.material_type`, `portal_school_memberships.member_type`, `portal_grade_levels.has_grade_levels_type`, and `lara_page_items.embeddable_type`. Always filter on the type before joining on the id.
+- **Grant projects.** Most project, cohort and collection names are masked, so filter by `admin_projects.id` rather than by name.
+- **Schools.** `portal_schools.ncessch` is the NCES school id, which joins to public NCES data (Title I status, locale and so on). State values are as entered, and many are blank.
+- **Sign-in dates are not exported.** `users.created_at`, `users.sign_in_count` and `portal_runs.start_time` stand in for them.
+- **`lara_managed_interactives.authored_urls` and `lara_mw_interactives.authored_urls`** are the URLs found in each interactive's authored state, as a list; the authored text itself is not exported.
+- **`external_activities.lara_activity_id` and `lara_sequence_id`** are parsed from the activity's URL, and join to `lara_activities.id` and `lara_sequences.id`.
+
+## Things that trip people up
+
+- **Scanning all of `events` takes minutes.** Limit by `source_month` where you can, and build the Sessions table once into `scratch` rather than deriving sessions in every query.
+- **`timestamp` is milliseconds.** `to_timestamp("timestamp")` without dividing by 1000 gives a year near 57,000. Use `epoch_ms("timestamp")`. Quote the column name, since `timestamp` is also a type.
+- **Rows can't be added across products.** One Activity Player session that shows CODAP counts as an Activity Player session and as an embedded CODAP session.
+- **Portal tables are all-time; the logs are ${months} months.** Restrict portal counts to the window when comparing them with the logs.
+- **The Class Dashboard logs only in classes or activities with logging turned on,** so its numbers undercount.
+- **Most use has no location.** Anonymous sessions carry no account. Location comes only through portal schools.
+- **Counts under 10 must be suppressed** before a result leaves Concord: show them as "<10", and round neighboring totals so the small count can't be worked out by subtraction.
+
+## Sample queries
+
+Every block below ran without error on this archive before it was published. Run "Open both files" and "Helper macros" first in each session. The building blocks write tables into `scratch`, so run each one once; the sample questions say which they need.
+
+${sample_queries}
