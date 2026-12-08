@@ -90,7 +90,7 @@ def leak_sql(table, columns, where=""):
     texts = [f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))' for name, dtype in columns]
     union = "\n  UNION ALL ".join(f"SELECT unnest(regexp_extract_all({t}, '{keys.UUID_RE}')) AS u FROM \"{table}\"{where}"
                                   for t in texts)
-    return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT k FROM scratch.raw_keys);"
+    return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT lower(k) FROM scratch.raw_keys);"
 
 
 def leaks(db_paths, scratch_path, log=None):

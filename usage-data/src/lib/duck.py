@@ -3,8 +3,11 @@
 import csv
 import io
 import os
+import re
 import resource
 import subprocess
+
+from lib import keys
 
 
 STORAGE_VERSION = "v1.5.0"
@@ -18,7 +21,23 @@ session_settings = ""
 
 
 class DuckError(Exception):
-    pass
+    """Its message is safe to log; stderr keeps DuckDB's full text for code
+    that needs more of it, and is never logged."""
+
+    def __init__(self, message, stderr=""):
+        super().__init__(message)
+        self.stderr = stderr
+
+
+QUOTED = re.compile(r"(['\"]).*\1")
+
+
+def loggable(stderr):
+    """The first line of a DuckDB error with every quoted span and UUID
+    removed. DuckDB's errors quote the values they fail on, and a value can be
+    a learner key or student text."""
+    first = stderr.strip().split("\n", 1)[0]
+    return re.sub(keys.UUID_RE, "<uuid>", QUOTED.sub("<value>", first))[:500]
 
 
 def container_memory(cgroup_files=CGROUP_MEMORY_FILES):
@@ -81,9 +100,7 @@ def run(db_path, sql, env_extra=None, readonly=False, cwd=None):
     sql = session_settings + sql
     proc = subprocess.run(args, input=sql, capture_output=True, text=True, env=env, cwd=cwd)
     if proc.returncode != 0:
-        # A CSV conversion error repeats the whole input row, which can hold a learner key.
-        err = "\n".join(line for line in proc.stderr.strip().splitlines() if not line.startswith("Original Line:"))
-        raise DuckError(f"duckdb exited {proc.returncode}: {err[:1000]}")
+        raise DuckError(f"duckdb exited {proc.returncode}: {loggable(proc.stderr)}", proc.stderr)
     return [row if row else [""] for row in csv.reader(io.StringIO(proc.stdout))]
 
 

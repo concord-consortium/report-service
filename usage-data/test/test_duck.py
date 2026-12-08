@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import TempDir, storage_format
+from helpers import FIXTURE_KEY, TempDir, storage_format
 
 from lib import duck
 
@@ -58,6 +58,25 @@ class SessionSettingsTest(unittest.TestCase):
                 fh.write("9223372036854771712\n")
             self.assertEqual(duck.container_memory((v2, v1)), physical)
             self.assertEqual(duck.container_memory((os.path.join(d, "missing"),)), physical)
+
+
+
+class ErrorTextTest(unittest.TestCase):
+    def test_an_error_quoting_a_value_logs_neither_the_key_nor_the_text(self):
+        with self.assertRaises(duck.DuckError) as ctx:
+            duck.run(":memory:", f"SELECT CAST('{FIXTURE_KEY} student text' AS INTEGER);")
+        self.assertIn("Conversion Error", str(ctx.exception))
+        self.assertNotIn(FIXTURE_KEY, str(ctx.exception))
+        self.assertNotIn("student text", str(ctx.exception))
+        self.assertIn(FIXTURE_KEY, ctx.exception.stderr)
+
+    def test_an_unquoted_uuid_is_removed_too(self):
+        self.assertEqual(duck.loggable(f"Invalid Input Error: bad key {FIXTURE_KEY.upper()}\nmore"),
+                         "Invalid Input Error: bad key <uuid>")
+
+    def test_the_jobs_own_messages_survive(self):
+        self.assertEqual(duck.loggable("Invalid Input Error: file count mismatch 2025/02\n"),
+                         "Invalid Input Error: file count mismatch 2025/02")
 
 
 if __name__ == "__main__":

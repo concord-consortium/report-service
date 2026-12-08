@@ -46,7 +46,7 @@ Compare each database file's sha256 checksum with the table at the top of the `R
 - Mac (Terminal): `shasum -a 256 logs-24mo.duckdb portal-lara.duckdb`
 - Windows (Command Prompt): `certutil -hashfile logs-24mo.duckdb SHA256`, then the same for `portal-lara.duckdb`
 
-If one differs, download that file again. If both differ, check that this README's snapshot date matches `SELECT snapshot_date FROM snapshot_info` in either file; if it doesn't, the upload stopped partway, so ask ${access_contact}. If a file was replaced by next month's snapshot while you were downloading, the two files' `snapshot_info` dates won't match; download both again.
+If one differs, download that file again. If a checksum still differs, check that this README's snapshot date matches `SELECT snapshot_date FROM snapshot_info` in both files; if it doesn't, the monthly upload stopped partway, so ask ${access_contact}. If a file was replaced by next month's snapshot while you were downloading, the two files' `snapshot_info` dates won't match; download both again.
 
 ## 4. Install DuckDB
 

@@ -142,6 +142,15 @@ class HashAndLeakTest(unittest.TestCase):
         with self.assertRaisesRegex(checks.CheckFailed, "lara_managed_interactives: 1 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
+    def test_keys_differing_only_in_case_pass_the_count_and_are_still_found(self):
+        duck.run(self.pl, f"INSERT INTO portal_learners VALUES (3, '{'b' * 64}');")
+        duck.run(self.scratch, f"INSERT INTO raw_keys VALUES ('{FIXTURE_KEY.upper()}');")
+        checks.leaks([self.logs, self.pl], self.scratch)
+        duck.run(self.scratch, f"DELETE FROM raw_keys WHERE k = '{FIXTURE_KEY}';")
+        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', NULL, 'https://x.org/d/{FIXTURE_KEY}');")
+        with self.assertRaisesRegex(checks.CheckFailed, "events 2025/01: 1 values"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
     def test_empty_raw_keys_fails(self):
         duck.run(self.scratch, "DELETE FROM raw_keys;")
         with self.assertRaisesRegex(checks.CheckFailed, "raw_keys holds 0 keys but portal_learners has 1"):

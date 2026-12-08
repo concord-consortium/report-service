@@ -22,8 +22,8 @@ def run_on_exports(db_path, sql, **kw):
     try:
         return duck.run(db_path, sql, **kw)
     except duck.DuckError as e:
-        kind = re.search(r": ([A-Za-z ]+ Error):", str(e))
-        file = re.search(r"^\s*file = (\S+)", str(e), re.M)
+        kind = re.search(r"^([A-Za-z ]+ Error):", e.stderr.strip())
+        file = re.search(r"^\s*file = (\S+)", e.stderr, re.M)
         raise LoadError(f"DuckDB failed reading the exports ({kind.group(1) if kind else 'error'}"
                         f"{', in ' + os.path.basename(file.group(1)) if file else ''})") from None
 
@@ -68,5 +68,5 @@ def save_raw_keys(allowlist, tsv_dir, scratch_path):
     col = next(c for c in entry["columns"] if c["name"] == column)
     tsv = os.path.join(tsv_dir, f"{table}.tsv")
     run_on_exports(scratch_path,
-             f"CREATE OR REPLACE TABLE raw_keys AS SELECT DISTINCT lower(decode(from_base64(\"{col['name']}\"))) AS k "
+             f"CREATE OR REPLACE TABLE raw_keys AS SELECT DISTINCT decode(from_base64(\"{col['name']}\")) AS k "
              f"FROM {gen_sql.read_tsv(entry, tsv)} WHERE \"{col['name']}\" IS NOT NULL;\n")

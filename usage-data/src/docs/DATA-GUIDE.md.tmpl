@@ -57,7 +57,7 @@ portal_runs ──> portal_learners ──> portal_offerings ──> portal_claz
 
 When a student launches an activity from the portal, the Activity Player and the products inside it log the learner's run endpoint. Its last path segment, the learner key, is replaced in the logs by `learner_key_hash`, a keyed hash (HMAC-SHA256, lowercase hex). The portal side holds the same hash of the same key in `portal_learners.learner_key_hash`, so the two join without either file holding the key. The hash key is secret and stays the same from month to month, so hashes also match across snapshots.
 
-- Join only on `learner_host = 'learn.concord.org'`: other hosts are staging and development portals, whose learners are not in this copy.
+- Join only on `learner_host = 'learn.concord.org'`: other hosts are staging and development portals and, before May 2026, the separate NGSS assessment portal, whose learners are not in this copy.
 - Old learners with no secure key log an endpoint ending in their numeric id. Those rows carry a hash too, but it matches nothing in `portal_learners`, and the numeric id is left as logged wherever else it appears in the row.
 - Where a row repeated its own secure key (a UUID) inside `activity`, `event_value`, `parameters` or `extras`, that copy was replaced by the same hash.
 
