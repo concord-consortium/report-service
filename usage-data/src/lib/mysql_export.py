@@ -11,7 +11,8 @@ from dataclasses import dataclass
 HEAD = ["SET SESSION TRANSACTION READ ONLY;",
         "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;"]
 FORBIDDEN = re.compile(r"\b(insert|update|delete|replace\s+into|create|drop|alter|truncate|rename|grant|revoke|"
-                       r"lock|call|load|handler|set|start|begin|commit|rollback)\b|read\s+write|;", re.I)
+                       r"lock|call|load|handler|set|start|begin|commit|rollback|for\s+share|into\s+(outfile|dumpfile)|"
+                       r"sleep)\b|\w*_locks?\s*\(|read\s+write|;", re.I)
 
 
 class ExportError(Exception):
@@ -104,13 +105,15 @@ def export_table(conn, select_sql, tsv_path, work_dir):
     Returns the count; writes the SELECT's header and rows to tsv_path."""
     script = export_script(select_sql)
     raw_path = tsv_path + ".raw"
-    with open(raw_path, "w") as out:
-        _run(conn, script, work_dir, out)
-    with open(raw_path) as src, open(tsv_path, "w") as dst:
-        if src.readline().rstrip("\n") != "n":
-            raise ExportError(f"{conn.name}: unexpected count header")
-        count = int(src.readline())
-        for line in src:
-            dst.write(line)
-    os.remove(raw_path)
+    try:
+        with open(raw_path, "w") as out:
+            _run(conn, script, work_dir, out)
+        with open(raw_path) as src, open(tsv_path, "w") as dst:
+            if src.readline().rstrip("\n") != "n":
+                raise ExportError(f"{conn.name}: unexpected count header")
+            count = int(src.readline())
+            for line in src:
+                dst.write(line)
+    finally:
+        os.remove(raw_path)
     return count

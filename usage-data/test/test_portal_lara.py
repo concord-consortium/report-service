@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import hmac
-import json
 import os
 import unittest
 from unittest import mock
@@ -25,7 +24,9 @@ def output_values(db_path):
 class GuardTest(unittest.TestCase):
     def test_refuses_writes_and_locks(self):
         for bad in ["UPDATE x SET a=1", "SELECT 1; DROP TABLE x", "SELECT * FROM t FOR UPDATE",
-                    "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1 /* read write */", "DELETE FROM t"]:
+                    "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1 /* read write */", "DELETE FROM t",
+                    "SELECT id FROM t FOR SHARE", "SELECT a FROM t INTO OUTFILE '/x'", "SELECT a FROM t INTO DUMPFILE '/x'",
+                    "SELECT GET_LOCK('x', 10)", "SELECT RELEASE_ALL_LOCKS()", "SELECT SLEEP(5)"]:
             with self.subTest(bad=bad), self.assertRaises(mysql_export.ExportError):
                 mysql_export.guard(bad)
 
@@ -167,6 +168,18 @@ class AllowlistGuardsThePrivacyTest(unittest.TestCase):
             self.assertTrue(any(MUST_NOT_LEAK in v for v in output_values(out)))
             with self.assertRaisesRegex(checks.CheckFailed, "notes"):
                 checks.exact_columns(out, {k: v for k, v in gen_sql.load_allowlist().items() if v["db"] == "lara"})
+
+
+class FailedBuildTest(unittest.TestCase):
+    def test_a_failed_build_leaves_no_export_behind(self):
+        conns = mysql_conns()
+        with TempDir() as d, mock.patch.object(portal_lara, "run_on_exports",
+                                               side_effect=portal_lara.LoadError("load failed")):
+            with self.assertRaises(portal_lara.LoadError):
+                portal_lara.build(conns, os.path.join(d, "o.duckdb"), os.path.join(d, "s.duckdb"), d, TEST_HMAC_KEY,
+                                  quiet_log)
+            self.assertFalse(os.path.exists(os.path.join(d, "tsv")))
+            self.assertEqual([f for f in os.listdir(d) if f.endswith((".tsv", ".raw", ".cnf"))], [])
 
 
 class LoadErrorTest(unittest.TestCase):

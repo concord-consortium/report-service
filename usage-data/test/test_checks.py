@@ -142,6 +142,11 @@ class HashAndLeakTest(unittest.TestCase):
         with self.assertRaisesRegex(checks.CheckFailed, "lara_managed_interactives: 1 values"):
             checks.leaks([self.logs, self.pl], self.scratch)
 
+    def test_empty_raw_keys_fails(self):
+        duck.run(self.scratch, "DELETE FROM raw_keys;")
+        with self.assertRaisesRegex(checks.CheckFailed, "raw_keys holds 0 keys but portal_learners has 1"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
     def test_other_uuids_pass(self):
         duck.run(self.logs, "INSERT INTO events VALUES ('2025/01', NULL, 'session 11111111-2222-4333-8444-555555555555');")
         checks.leaks([self.logs, self.pl], self.scratch)

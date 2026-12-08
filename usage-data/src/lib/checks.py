@@ -36,14 +36,14 @@ def log_counts(logs_db, months):
 def sessions(logs_db):
     """The sessions account for every event that has a session, once each, and
     no (application, session) appears twice."""
-    events, counted, rows, keys = (int(v) for v in duck.run(logs_db,
+    events, counted, rows, pairs = (int(v) for v in duck.run(logs_db,
         "SELECT (SELECT count(*) FROM events WHERE session <> ''), (SELECT sum(n_events) FROM sessions), "
         "(SELECT count(*) FROM sessions), (SELECT count(*) FROM (SELECT DISTINCT application, session FROM sessions));",
         readonly=True)[0])
     if counted != events:
         raise CheckFailed(f"sessions: {counted} events counted but events holds {events} with a session")
-    if keys != rows:
-        raise CheckFailed(f"sessions: {rows} rows but {keys} distinct (application, session) pairs")
+    if pairs != rows:
+        raise CheckFailed(f"sessions: {rows} rows but {pairs} distinct (application, session) pairs")
 
 
 def table_counts(portal_lara_db, export_counts):
@@ -83,14 +83,14 @@ def hash_shape(logs_db, portal_lara_db):
             raise CheckFailed(f"{table}: {bad} learner_key_hash values are not 64 lowercase hex characters")
 
 
-def leak_sql(table, columns, where="", scratch_alias="scratch"):
+def leak_sql(table, columns, where=""):
     """Counts UUID-shaped substrings of the table's text that are raw keys.
     Each column is searched on its own, so no row's text is joined into one
     string: a logged document can run to megabytes."""
     texts = [f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))' for name, dtype in columns]
     union = "\n  UNION ALL ".join(f"SELECT unnest(regexp_extract_all({t}, '{keys.UUID_RE}')) AS u FROM \"{table}\"{where}"
                                   for t in texts)
-    return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT k FROM {scratch_alias}.raw_keys);"
+    return f"SELECT count(*) FROM (\n  {union}\n) x WHERE lower(u) IN (SELECT k FROM scratch.raw_keys);"
 
 
 def leaks(db_paths, scratch_path, log=None):
@@ -99,6 +99,17 @@ def leaks(db_paths, scratch_path, log=None):
     query covers more than a month of it."""
     scratch = scratch_path.replace("'", "''")
     for db in db_paths:
+        has_learners = duck.run(db, "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'portal_learners';",
+                                readonly=True)[0][0] != "0"
+        if has_learners:
+            keys_saved, hashes = (int(v) for v in duck.run(db,
+                f"ATTACH '{scratch}' AS scratch (READ_ONLY);\n"
+                "SELECT (SELECT count(*) FROM scratch.raw_keys), "
+                "(SELECT count(DISTINCT learner_key_hash) FROM portal_learners WHERE learner_key_hash IS NOT NULL);",
+                readonly=True)[-1])
+            if keys_saved != hashes:
+                raise CheckFailed(f"raw_keys holds {keys_saved} keys but portal_learners has {hashes} distinct hashes, "
+                                  "so the leak scan can't be trusted")
         cols = duck.run(db, "SELECT table_name, column_name, data_type FROM duckdb_columns() "
                             "WHERE NOT internal AND data_type IN ('VARCHAR', 'VARCHAR[]') ORDER BY table_name, column_index;",
                         readonly=True)

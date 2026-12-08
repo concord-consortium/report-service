@@ -193,7 +193,7 @@ def full(current):
     current[0] = "package"
     manifest = package.build_manifest(started_at, months, os.environ.get("IMAGE_TAG", "unknown"),
                                       package.duckdb_version(), logs_db, pl_db, counts)
-    out = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist, os.environ["ACCESS_CONTACT"], log)
+    out = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist, os.environ["ACCESS_CONTACT"], OUTPUT_PREFIX, log)
     log("package", f"built and verified, largest child process so far {duck.peak_child_gb():.1f} GB")
     if os.environ.get("DRY_RUN") == "1":
         log("dry-run", f"skipping the upload; files left in {out}")

@@ -52,7 +52,8 @@ class PackageTest(StorageAssertions, unittest.TestCase):
         cls.allowlist = gen_sql.load_allowlist()
         cls.manifest = package.build_manifest(BUILT_AT, MONTHS, "0.0.1-test", package.duckdb_version(),
                                               logs_db, pl_db, counts)
-        cls.out = package.build(cls.d, logs_db, pl_db, cls.manifest, cls.allowlist, "Test Contact", quiet_log)
+        cls.out = package.build(cls.d, logs_db, pl_db, cls.manifest, cls.allowlist, "Test Contact", "s3://test-bucket/usage-data",
+                                quiet_log)
         cls.text = {}
         for name in ("README.md", "DATA-GUIDE.md", "manifest.json"):
             with open(os.path.join(cls.out, name)) as fh:
@@ -93,7 +94,9 @@ class PackageTest(StorageAssertions, unittest.TestCase):
         self.assertIn("snapshot of 2025-03-01", readme)
         self.assertIn("January 2025 to February 2025", readme)
         self.assertIn("jx(parameters, '$.name')", guide)
-        self.assertIn("aws s3 cp s3://cc-alldata/usage-data/$f .", readme)
+        self.assertIn(f"for f in {' '.join(package.UPLOAD_ORDER)}; do", readme)
+        self.assertIn("aws s3 cp s3://test-bucket/usage-data/$f .", readme)
+        self.assertIn("enter `test-bucket/usage-data/`", readme)
 
     def test_readme_names_both_files_checksums(self):
         for f in (package.LOGS_FILE, package.PORTAL_LARA_FILE):
@@ -264,6 +267,17 @@ class GuideBlocksTest(unittest.TestCase):
         sql = "\n".join([self.blocks["Open both files"], self.blocks["Helper macros"], self.blocks["Runs"],
                          "SELECT runnable_id, product FROM scratch.runs;"])
         self.assertEqual(duck.run(self.logs_db, sql, readonly=True, cwd=self.d)[-1], ["NULL", "unknown"])
+
+    def test_replay_keeps_a_first_event_from_the_previous_folder(self):
+        duck.run(self.logs_db,
+                 "CREATE TABLE events (source_month VARCHAR, application VARCHAR, session VARCHAR, \"timestamp\" BIGINT, "
+                 "event VARCHAR, event_value VARCHAR, parameters VARCHAR); "
+                 "INSERT INTO events VALUES ('2025/01', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:00:30'), "
+                 "'first', NULL, NULL), ('2025/02', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:05:00'), "
+                 "'second', NULL, NULL); "
+                 "CREATE TABLE sessions AS SELECT 'CODAPV3' AS application, 's1' AS session, DATE '2025-02-01' AS month;")
+        rows = duck.run(self.logs_db, self.blocks["Replay one session's events in order"], readonly=True)
+        self.assertEqual([r[1] for r in rows], ["first", "second"])
 
 
 class RenderTest(unittest.TestCase):

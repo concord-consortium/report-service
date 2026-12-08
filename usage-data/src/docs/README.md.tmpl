@@ -6,7 +6,7 @@ ${checksums_block}The data is for Concord staff answering questions about how ou
 
 ## What is in it
 
-`s3://cc-alldata/usage-data/` holds five files:
+`${output_uri}` holds five files:
 
 | File | Size | What it holds | Questions it answers |
 |---|---|---|---|
@@ -27,15 +27,15 @@ Ask ${access_contact} to add you to the `usage-data` group in AWS. You need an A
 **With Cyberduck** (Mac or Windows, free from [cyberduck.io](https://cyberduck.io)):
 
 1. Click *Open Connection*, choose *Amazon S3*, and enter your access key ID and secret access key.
-2. You won't see the bucket listed, since you can only read one folder of it. Choose *Go > Go to Folder...* and enter `cc-alldata/usage-data/`.
+2. You won't see the bucket listed, since you can only read one folder of it. Choose *Go > Go to Folder...* and enter `${output_folder}`.
 3. Select the five files above and download them into one folder of your own. `logs-24mo.duckdb` is large, so this takes a while.
 
 **With the AWS CLI:**
 
 ```
 mkdir usage-data && cd usage-data
-for f in logs-24mo.duckdb portal-lara.duckdb DATA-GUIDE.md manifest.json README.md; do
-  aws s3 cp s3://cc-alldata/usage-data/$$f .
+for f in ${file_names}; do
+  aws s3 cp ${output_uri}$$f .
 done
 ```
 

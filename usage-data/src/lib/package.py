@@ -141,7 +141,7 @@ def month_label(key):
     return datetime.datetime.strptime(key, "%Y/%m").strftime("%B %Y")
 
 
-def doc_values(manifest, allowlist, access_contact, portal_lara_bytes, with_checksums=False):
+def doc_values(manifest, allowlist, access_contact, output_prefix, portal_lara_bytes, with_checksums=False):
     """Template values. with_checksums fills the block naming both database
     files' sha256, which the README inside portal-lara.duckdb can't carry."""
     logs_bytes = manifest["files"][LOGS_FILE]["bytes"]
@@ -171,6 +171,9 @@ def doc_values(manifest, allowlist, access_contact, portal_lara_bytes, with_chec
         "portal_lara_tables": table_rows_md,
         "sample_queries": sample_queries_md(parse_sample_queries(read_doc("sample-queries.sql"))),
         "access_contact": access_contact,
+        "output_uri": f"{output_prefix}/",
+        "output_folder": f"{output_prefix.removeprefix('s3://')}/",
+        "file_names": " ".join(UPLOAD_ORDER),
     }
 
 
@@ -180,7 +183,7 @@ def add_docs_table(portal_lara_db, docs):
                              "CHECKPOINT;\n")
 
 
-def build(work_dir, logs_db, portal_lara_db, manifest, allowlist, access_contact, log):
+def build(work_dir, logs_db, portal_lara_db, manifest, allowlist, access_contact, output_prefix, log):
     """Writes the five files into work_dir/out and verifies them; returns that folder."""
     started = datetime.datetime.now()
     for db, name in ((logs_db, LOGS_FILE), (portal_lara_db, PORTAL_LARA_FILE)):
@@ -188,22 +191,21 @@ def build(work_dir, logs_db, portal_lara_db, manifest, allowlist, access_contact
         manifest["tables"][name]["snapshot_info"] = 1
     manifest["files"][LOGS_FILE] = file_info(logs_db)
     portal_lara_bytes = os.path.getsize(portal_lara_db)
-    guide = render(read_doc("DATA-GUIDE.md.tmpl"), doc_values(manifest, allowlist, access_contact, portal_lara_bytes))
-    docs = {"README.md": render(read_doc("README.md.tmpl"),
-                                doc_values(manifest, allowlist, access_contact, portal_lara_bytes)),
-            "DATA-GUIDE.md": guide, "manifest.json": json.dumps(manifest, indent=2)}
+    values = doc_values(manifest, allowlist, access_contact, output_prefix, portal_lara_bytes)
+    docs = {"README.md": render(read_doc("README.md.tmpl"), values),
+            "DATA-GUIDE.md": render(read_doc("DATA-GUIDE.md.tmpl"), values), "manifest.json": json.dumps(manifest, indent=2)}
     add_docs_table(portal_lara_db, docs)
     checks.exact_columns(portal_lara_db, allowlist, extra=EXTRA_TABLES)
     manifest["tables"][PORTAL_LARA_FILE]["docs"] = len(docs)
     manifest["files"][PORTAL_LARA_FILE] = file_info(portal_lara_db)
     readme = render(read_doc("README.md.tmpl"),
-                    doc_values(manifest, allowlist, access_contact, portal_lara_bytes, with_checksums=True))
+                    doc_values(manifest, allowlist, access_contact, output_prefix, portal_lara_bytes, with_checksums=True))
 
     out = os.path.join(work_dir, "out")
     os.makedirs(out)
     shutil.move(logs_db, os.path.join(out, LOGS_FILE))
     shutil.move(portal_lara_db, os.path.join(out, PORTAL_LARA_FILE))
-    for name, text in (("README.md", readme), ("DATA-GUIDE.md", guide)):
+    for name, text in (("README.md", readme), ("DATA-GUIDE.md", docs["DATA-GUIDE.md"])):
         with open(os.path.join(out, name), "w") as fh:
             fh.write(text)
         manifest["files"][name] = file_info(os.path.join(out, name))

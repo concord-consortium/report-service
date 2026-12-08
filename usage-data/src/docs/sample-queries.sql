@@ -291,9 +291,10 @@ GROUP BY 1 ORDER BY 2 DESC;
 
 -- name: Replay one session's events in order
 -- note: Put an application and session id in place of the one picked here. Order by timestamp, never by row order.
---   Reading only from the session's first month on keeps it from searching all of events.
+--   Reading from the month before the session's first month on keeps it from searching all of events, and still
+--   finds a first event that arrived in the previous month's folder.
 WITH pick AS (
-  SELECT application, session, strftime(month, '%Y/%m') AS from_month
+  SELECT application, session, strftime(month - INTERVAL 1 MONTH, '%Y/%m') AS from_month
   FROM sessions WHERE application = 'CODAPV3' AND month = (SELECT max(month) FROM sessions) LIMIT 1
 )
 SELECT epoch_ms(e."timestamp") AS utc_time, e.event, e.event_value, e.parameters
