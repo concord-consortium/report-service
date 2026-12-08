@@ -55,24 +55,43 @@ class LoadTest(unittest.TestCase):
     def q(self, sql):
         return duck.run(self.db, sql, readonly=True)
 
+    def test_columns_are_the_raw_log_less_username_and_time(self):
+        self.assertEqual([r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events' "
+                                               "ORDER BY column_index;")],
+                         ["id", "session", "application", "activity", "event", "event_value", "parameters", "extras",
+                          "timestamp", "learner_host", "learner_key_hash", "source_month", "source_file"])
+
     def test_hash_is_python_hmac_and_matches_the_portal_side(self):
         expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
         self.assertEqual(self.q("SELECT learner_key_hash FROM events WHERE session = 's-ap';"), [[expected]])
 
-    def test_numeric_endpoint_is_hashed_and_missing_endpoint_is_null(self):
-        expected = hmac.new(TEST_HMAC_KEY.encode(), b"42", hashlib.sha256).hexdigest()
-        self.assertEqual(self.q("SELECT session, learner_host, learner_key_hash FROM events "
-                                "WHERE session IN ('s-codap', 's-v3') ORDER BY ts;"),
-                         [["s-codap", "learn.concord.org", expected], ["s-v3", "NULL", "NULL"], ["s-v3", "NULL", "NULL"]])
+    def test_key_repeated_inside_the_row_is_replaced_by_its_hash(self):
+        expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
+        extras = self.q("SELECT extras FROM events WHERE session = 's-ap';")[0][0]
+        self.assertIn(f"external_activity_data/{expected}", extras)
+        self.assertIn("page_3", extras)
 
-    def test_no_name_secret_or_key_in_any_column(self):
-        cols = [r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events' "
-                                     "AND data_type = 'VARCHAR';")]
-        self.assertGreater(len(cols), 10)
-        dump = "\n".join(",".join(r) for r in self.q(f"SELECT concat_ws(chr(31), {', '.join(cols)}) FROM events;"))
-        self.assertEqual(self.q("SELECT page_param FROM events WHERE session = 's-ap';"), [["page_3"]])
-        for bad in ("MUST-NOT-LEAK", "SECRET", FIXTURE_KEY, "Fullname", "secret=1"):
-            self.assertNotIn(bad, dump)
+    def test_numeric_endpoint_is_hashed_but_not_replaced_in_text(self):
+        expected = hmac.new(TEST_HMAC_KEY.encode(), b"42", hashlib.sha256).hexdigest()
+        self.assertEqual(self.q("SELECT learner_host, learner_key_hash, event_value FROM events WHERE session = 's-codap';"),
+                         [["learn.concord.org", expected,
+                           'name: "Sampler", url: "https://codap.concord.org/plugins/sampler/index.html?x=42"']])
+
+    def test_missing_endpoint_gives_null_host_and_hash(self):
+        self.assertEqual(self.q("SELECT DISTINCT learner_host, learner_key_hash FROM events WHERE session = 's-v3';"),
+                         [["NULL", "NULL"]])
+
+    def test_no_username_or_raw_key_anywhere(self):
+        dump = "\n".join(",".join(r) for r in self.q(
+            "SELECT concat_ws(chr(31), id, session, application, activity, event, event_value, parameters, extras, "
+            "learner_host, learner_key_hash, source_file) FROM events;"))
+        self.assertIn("Sampler", dump)
+        self.assertNotIn("Fullname", dump)
+        self.assertNotIn(FIXTURE_KEY, dump)
+
+    def test_raw_values_are_kept(self):
+        self.assertEqual(self.q("SELECT id, event, \"timestamp\" FROM events WHERE session = 's-ap';"),
+                         [["1", "change_activity_page", "1736866800123"]])
 
     def test_load_log_rows_equal_per_month_counts(self):
         self.assertEqual(self.q("SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "

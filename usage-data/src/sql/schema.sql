@@ -1,14 +1,10 @@
--- events holds only allowlisted fields; the raw Parquet files are the only place anything else exists.
+-- events is the raw log less username and the client clock (time), with the learner key in
+-- run_remote_endpoint replaced by its HMAC, here and wherever the row repeats it.
 CREATE TABLE IF NOT EXISTS events (
-  application VARCHAR, session VARCHAR, ts BIGINT, client_time BIGINT,
-  event_key VARCHAR,
+  id VARCHAR, session VARCHAR, application VARCHAR, activity VARCHAR,
+  event VARCHAR, event_value VARCHAR, parameters VARCHAR, extras VARCHAR,
+  "timestamp" BIGINT,
   learner_host VARCHAR, learner_key_hash VARCHAR,
-  plugin_url VARCHAR, plugin_name VARCHAR, truncated_event_value BOOLEAN,
-  doc_url VARCHAR, tile_type VARCHAR, ga_status VARCHAR,
-  activity VARCHAR, activity_page INTEGER, sequence_activity_index INTEGER, new_page INTEGER,
-  new_activity_index INTEGER, app_mode VARCHAR, role VARCHAR,
-  page_param VARCHAR, sequence_activity_param VARCHAR,
-  interactive_host_path VARCHAR, interactive_id VARCHAR, forwarded BOOLEAN,
   source_month VARCHAR, source_file VARCHAR
 );
 CREATE TABLE IF NOT EXISTS load_log (

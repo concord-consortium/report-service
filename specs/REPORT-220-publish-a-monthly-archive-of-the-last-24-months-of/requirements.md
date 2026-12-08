@@ -13,7 +13,7 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 Answering the HBS usage request took days of engineer time and a temporary server: logs were copied by hand, the portal and LARA databases were exported over personal SSH tunnels, and the result was packaged once. The next funder, grant or product question would need the same work again. This story makes it a job that runs by itself on the 1st of each month and leaves a fresh, dated archive in Concord's private data bucket, replacing the previous one.
 
-The files are built for people who are not engineers. Each month comes with step-by-step instructions (download with Cyberduck or the AWS CLI, unpack, install DuckDB, ask questions directly or through Claude) and a guide Claude can read to answer questions correctly. The files hold no student or teacher names, emails, logins, student free text, or learner keys, yet logs still join to portal classes, schools and offerings through a keyed hash. A run whose counts don't match the source uploads nothing, and a failed run sends an email. Access is granted per person through an IAM group, as with the HBS data.
+The files are built for people who are not engineers. Each month comes with step-by-step instructions (download with Cyberduck or the AWS CLI, unpack, install DuckDB, ask questions directly or through Claude) and a guide Claude can read to answer questions correctly. The logs are the raw logs less usernames and learner keys, so they hold whatever text apps log; the portal and LARA copy holds no student or teacher names, emails, logins or free text. Logs join to portal classes, schools and offerings through a keyed hash of the learner key. A run whose counts don't match the source uploads nothing, and a failed run sends an email. Access is granted per person through an IAM group, as with the HBS data.
 
 ## Background
 
@@ -65,11 +65,11 @@ The files are built for people who are not engineers. Each month comes with step
 
 ### Log files
 
-- `logs-24mo.duckdb` holds an `events` table with REPORT-209's allowlisted columns (`schema.sql`), loaded one month per transaction from the month's Parquet, and a `load_log` row per month (month, rows, files, contributing_files, parquet_rows, loaded_at), where `files` is the listing's count, `contributing_files` is `count(DISTINCT source_file)` over the loaded rows, and `parquet_rows` is the independent `count(*)` over the month's Parquet that the count check compares with. A failed month leaves no partial rows.
-- `learner_key` is replaced by `learner_key_hash`, the HMAC-SHA256 of the last path segment of `run_remote_endpoint`, as lowercase hex. `learner_host` stays. No raw key is written anywhere, including temp files that survive the run.
-- `username` is not loaded.
+- `logs-24mo.duckdb` holds an `events` table that is the raw log (Doug, 2026-12-06: the point is to give Concord staff the raw logs, not REPORT-209's extracted HBS fields): every column of `processed_logs_with_id` as stored (`id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras`, `timestamp`) except `username`, which is dropped, `time`, the client's clock (the ingester's `timestamp`, server receipt in milliseconds, is kept), and `run_remote_endpoint`, which becomes `learner_host` and `learner_key_hash`. It is loaded one month per transaction from the month's Parquet, and a `load_log` row per month (month, rows, files, contributing_files, parquet_rows, loaded_at), where `files` is the listing's count, `contributing_files` is `count(DISTINCT source_file)` over the loaded rows, and `parquet_rows` is the independent `count(*)` over the month's Parquet that the count check compares with. A failed month leaves no partial rows.
+- `learner_key_hash` is the HMAC-SHA256 of the last path segment of `run_remote_endpoint`, as lowercase hex, and `learner_host` its host. Where a row repeats its own UUID key inside `activity`, `event_value`, `parameters` or `extras`, that copy is replaced by the same hash; any other raw key fails the leak check. No raw key is written anywhere, including temp files that survive the run.
+- `username` and `time` are not loaded.
 - Each month is copied with `aws s3 sync`, checked against the listing's file count and bytes, loaded, and deleted before the next month, so at most one month of raw Parquet is ever on disk.
-- No CODAP document titles (`activity` for CODAP) and no other free-text log field is added to the allowlist.
+- The free-text columns (`activity`, which for CODAP is the document title, `event_value`, `parameters`, `extras`) are kept as logged, so the archive holds whatever text apps log; it is internal data for Concord staff.
 
 ### Portal and LARA file
 
@@ -82,7 +82,7 @@ The files are built for people who are not engineers. Each month comes with step
 - The job reads as `learn_read` on the portal database and `lara_read` on LARA, each with `SELECT ON portal.*` (both databases name their schema `portal`) and nothing else, and each password in a new secret of the job's own. Neither user has a known consumer (see the credentials decision), so they stay general-purpose read-only users rather than job-specific ones; what the job reads is limited by `allowlist.json`, the exact-columns check and the leak scan, not by grants. The admin user is never used.
 - No LARA runs or answers.
 
-### Anonymization (the acceptance criterion "no student or teacher names, emails, logins, student free text, or learner keys")
+### Anonymization (the acceptance criterion: no usernames, emails or learner keys in either file, and no student or teacher names or free text in the portal and LARA file)
 
 - The HMAC key is a secret in Secrets Manager, stable from month to month, never logged, never passed on a command line, and never written to disk or into any output.
 - Secrets reach the job as environment variables injected by ECS from Secrets Manager (the job definition's `Secrets`), read by the execution role and scoped to exactly the job's three secrets. The job role holds only its S3 permissions. This is how the story's "secrets come in at run time" is met.
@@ -157,7 +157,7 @@ The files are built for people who are not engineers. Each month comes with step
 ## Out of Scope
 
 - REPORT-209's derived tables (`m_*` sessions, per-app aggregates, the catalog mapping); the guide shows how to derive them.
-- Raw `parameters` and `extras` JSON, CODAP document titles, and any other free-text log field.
+- Fields extracted from the raw log columns (REPORT-209's plugin, tile and page fields); the guide shows how to extract them in SQL.
 - LARA runs and answers, report-service Firestore, CLUE documents, and any other source.
 - Dashboards or published statistics.
 - Changes to the log ingester or the partitioner.
