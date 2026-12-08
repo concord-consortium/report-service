@@ -32,8 +32,8 @@ Use these, or say plainly when an answer departs from them.
 
 - **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. REPORT-209's published HBS figures used US Eastern months, so they differ slightly.
 - **Last 12 months.** There is no separate 12-month file. Filter with `source_month >= last12_month()` on `events`, or `month >= last12_date()` on derived tables (both macros are in "Helper macros").
-- **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty `session` can't be counted as sessions.
-- **Product.** Derived from `application` in the Sessions building block: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard.
+- **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty `session` can't be counted as sessions. The `sessions` table holds one row per session, built by the monthly job.
+- **Product.** The `product` column of `sessions`, derived from `application`: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard.
 - **Teacher sessions** (Activity Player Teacher Edition, CLUE teachers) are usually left out of session counts.
 - **Interacted** (CODAP only): the session has at least one event beyond loading.
 - **Session length:** first to last of the session's own events, with idle gaps over 30 minutes removed (`active_ms`). No product logs a session end, so this is approximate.
@@ -93,6 +93,29 @@ The logs carry whatever text the products logged: document names, URLs, typed va
 |---|---|---|
 ${log_months_table}
 
+**`sessions`**: one row per session, ${session_rows} rows, built each month from `events` with the definitions above. Sessions with an empty `session` id are not included. Times are epoch milliseconds, like `timestamp`.
+
+| Column | Meaning |
+|---|---|
+| `application` | Product as it logs itself, as in `events` |
+| `session` | Session id, as in `events` |
+| `month` | UTC month of the session's first event |
+| `product` | The product (see Definitions) |
+| `first_ts` | `timestamp` of the session's first event |
+| `last_ts` | `timestamp` of its last event |
+| `n_events` | Events in the session |
+| `own_events` | Events less those an embedded interactive posted through the Activity Player |
+| `raw_ms` | First to last of the session's own events |
+| `active_ms` | The same, with idle gaps over 30 minutes removed |
+| `learner_key_hash` | As in `events`; NULL for anonymous use |
+| `learner_host` | As in `events` |
+| `portal` | The session was launched from a portal: `learner_key_hash` is set |
+| `teacher` | An Activity Player Teacher Edition or CLUE teacher session |
+| `sage` | A CODAP v2 session that used SageModeler's plugin or events |
+| `forwarded_codap` | An Activity Player session that showed CODAP in an embedded interactive |
+| `action_events` | For CODAP v2 and v3, events other than loading; for other products, every event |
+| `interacted` | CODAP only: at least one event beyond loading; NULL for other products |
+
 ### `portal-lara.duckdb`
 
 Tables starting `lara_` come from LARA; the rest from the portal. `docs` holds this guide, the README and the manifest.
@@ -112,7 +135,7 @@ Things to know about these tables:
 
 ## Things that trip people up
 
-- **Scanning all of `events` takes minutes.** Limit by `source_month` where you can, and build the Sessions table once into `scratch` rather than deriving sessions in every query.
+- **Scanning all of `events` takes minutes.** Limit by `source_month` where you can, and start from `sessions` rather than deriving sessions from `events`.
 - **`timestamp` is milliseconds.** `to_timestamp("timestamp")` without dividing by 1000 gives a year near 57,000. Use `epoch_ms("timestamp")`. Quote the column name, since `timestamp` is also a type.
 - **Rows can't be added across products.** One Activity Player session that shows CODAP counts as an Activity Player session and as an embedded CODAP session.
 - **Portal tables are all-time; the logs are ${months} months.** Restrict portal counts to the window when comparing them with the logs.

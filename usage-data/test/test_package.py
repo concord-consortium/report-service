@@ -10,7 +10,7 @@ from helpers import TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log, StorageAsser
 from test_logs import MONTHS, local_lister, local_syncer
 
 from fixtures import make_parquet
-from lib import checks, duck, gen_sql, logs, package, portal_lara
+from lib import checks, duck, gen_sql, logs, package, portal_lara, sessions
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "sql")
 BUILT_AT = datetime.datetime(2025, 3, 1, 6, 0, 5)
@@ -23,6 +23,7 @@ def build_fixture_dbs(d):
     pl_db = os.path.join(d, package.PORTAL_LARA_FILE)
     logs.load_window(logs_db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY, quiet_log,
                      lister=local_lister(os.path.join(d, "s3")), syncer=local_syncer(os.path.join(d, "s3")))
+    sessions.build(logs_db, os.path.join(d, "work"), quiet_log)
     counts = portal_lara.build(mysql_conns(), pl_db, os.path.join(d, "scratch.duckdb"), os.path.join(d, "work"),
                                TEST_HMAC_KEY, quiet_log)
     return logs_db, pl_db, counts
@@ -134,6 +135,14 @@ class PackageTest(StorageAssertions, unittest.TestCase):
         table = self.text["DATA-GUIDE.md"].split("**`events`**")[1].split("**`snapshot_info`**")[0]
         self.assertEqual(re.findall(r"^\| `(\w+)` \|", table, re.M), columns)
 
+    def test_guide_documents_every_sessions_column(self):
+        columns = [r[0] for r in duck.run(self.path(package.LOGS_FILE),
+                                          "SELECT column_name FROM duckdb_columns() WHERE table_name = 'sessions' "
+                                          "ORDER BY column_index;", readonly=True)]
+        self.assertGreater(len(columns), 10)
+        table = self.text["DATA-GUIDE.md"].split("**`sessions`**")[1].split("### `portal-lara.duckdb`")[0]
+        self.assertEqual(re.findall(r"^\| `(\w+)` \|", table, re.M), columns)
+
 
 class VerifyTest(unittest.TestCase):
     """Each check verify makes, against small stand-in files."""
@@ -155,8 +164,11 @@ class VerifyTest(unittest.TestCase):
         for name in ("README.md", "DATA-GUIDE.md", "manifest.json"):
             with open(os.path.join(self.out, name), "w") as fh:
                 fh.write(name)
-        self.queries = "ATTACH 'portal-lara.duckdb' AS portal_lara (READ_ONLY);\nATTACH 'scratch.duckdb' AS scratch (READ_WRITE);\n" \
-                       "CREATE TABLE scratch.x AS SELECT count(*) FROM events JOIN portal_lara.t ON true;\n"
+        self.queries = ("-- section: Start here\n-- name: Open\n-- note: n\n"
+                        "ATTACH 'portal-lara.duckdb' AS portal_lara (READ_ONLY);\nATTACH 'scratch.duckdb' AS scratch (READ_WRITE);\n"
+                        "CREATE OR REPLACE TEMP MACRO one() AS 1;\n"
+                        "-- section: Questions\n-- name: Count\n-- note: n\n"
+                        "CREATE TABLE scratch.x AS SELECT count(*) * one() FROM events JOIN portal_lara.t ON true;\n")
 
     def tearDown(self):
         self.tmp.__exit__(None, None, None)
@@ -188,9 +200,20 @@ class VerifyTest(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "snapshot_info differs"):
             self.verify()
 
-    def test_sample_query_on_a_missing_table_fails(self):
-        with self.assertRaisesRegex(package.PackageError, "sample query failed"):
-            self.verify(self.queries + "SELECT * FROM no_such_table;\n")
+    def test_sample_query_on_a_missing_table_fails_naming_it(self):
+        with self.assertRaisesRegex(package.PackageError, "sample query 'Broken' failed"):
+            self.verify(self.queries + "-- name: Broken\n-- note: n\nSELECT * FROM no_such_table;\n")
+
+    def test_each_block_runs_in_its_own_session_after_the_first_section(self):
+        leaking = "-- name: Defines\n-- note: n\nCREATE TEMP MACRO only_here() AS 2;\n-- name: Uses\n-- note: n\nSELECT only_here();\n"
+        with self.assertRaisesRegex(package.PackageError, "sample query 'Uses' failed"):
+            self.verify(self.queries + leaking)
+        lines = []
+        real_read = package.read_doc
+        with mock.patch.object(package, "read_doc", lambda n: self.queries if n == "sample-queries.sql" else real_read(n)):
+            package.verify(self.out, self.manifest, self.allowlist, os.path.join(self.d, "verify"),
+                           lambda step, msg: lines.append(msg.split(":")[0]))
+        self.assertEqual(lines[:2], ["Start here", "Count"])
 
     def test_extra_table_in_portal_lara_fails(self):
         duck.run(os.path.join(self.out, package.PORTAL_LARA_FILE), "CREATE TABLE extra (x INT);")

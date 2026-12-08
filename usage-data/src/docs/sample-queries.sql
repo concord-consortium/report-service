@@ -52,58 +52,6 @@ CREATE OR REPLACE TEMP MACRO is_product_key(k) AS
   regexp_matches(k, '(codap|sagemodeler|building-models|collaborative-learning|lab\.concord\.org|models-resources|geni|connected-bio|mw\.concord\.org|energy)');
 
 -- section: Building blocks
--- name: Sessions
--- note: One row per (application, session): a session is one page load of a product. Its month is the UTC month of
---   its first event. own_events and the lengths leave out rows an embedded interactive posted through the Activity
---   Player; active_ms drops idle gaps over 30 minutes. teacher marks Activity Player Teacher Edition and CLUE teacher
---   sessions; interacted (CODAP only) means at least one event beyond loading. Takes several minutes over 24 months.
-CREATE OR REPLACE TABLE scratch.sessions AS
-WITH e AS (
-  SELECT application, session, "timestamp" AS ts, learner_key_hash, learner_host, event_key(event) AS k,
-    application = 'Activity Player' AND NOT is_ap_own_event(event_key(event)) AS forwarded,
-    CASE WHEN application = 'Activity Player' THEN jx(extras, '$.appMode') END AS app_mode,
-    CASE WHEN application IN ('Activity Player', 'CLUE') THEN jx(extras, '$.role') END AS role,
-    CASE WHEN application = 'Activity Player' THEN jx(extras, '$.interactive_url') END AS interactive_url,
-    CASE WHEN application = 'CODAP' AND event_key(event) = 'addGame' THEN event_value END AS add_game
-  FROM events WHERE session <> ''
-), g AS (
-  SELECT application, session, ts - lag(ts) OVER (PARTITION BY application, session ORDER BY ts) AS gap
-  FROM e WHERE NOT forwarded
-), len AS (
-  SELECT application, session, coalesce(sum(gap) FILTER (WHERE gap <= 30 * 60 * 1000), 0) AS active_ms
-  FROM g GROUP BY 1, 2
-), s AS (
-  SELECT application, session,
-    min(ts) AS first_ts, max(ts) AS last_ts, count(*) AS n_events,
-    count(*) FILTER (WHERE NOT forwarded) AS own_events,
-    max(ts) FILTER (WHERE NOT forwarded) - min(ts) FILTER (WHERE NOT forwarded) AS raw_ms,
-    max(learner_key_hash) AS learner_key_hash, max(learner_host) AS learner_host,
-    bool_or(app_mode = 'teacher edition' OR role = 'teacher') AS teacher,
-    bool_or(application = 'CODAP' AND (add_game ILIKE '%sage%'
-        OR k IN ('relationship formed', 'relationship changed', 'relationship deleted', 'variable added',
-                 'variable deleted', 'variable name changed', 'set variable value', 'simulate pressed',
-                 'flow variable status changed'))) AS sage,
-    bool_or(forwarded AND regexp_extract(interactive_url, '^https?://([^/?#]+)', 1) ILIKE 'codap%') AS forwarded_codap,
-    count(*) FILTER (WHERE NOT is_load_event(application, k)) AS action_events
-  FROM e GROUP BY 1, 2
-)
-SELECT s.*, coalesce(len.active_ms, 0) AS active_ms,
-  date_trunc('month', epoch_ms(first_ts))::DATE AS month,
-  CASE
-    WHEN application = 'CODAP' AND sage THEN 'SageModeler (CODAP v2)'
-    WHEN application = 'CODAP' THEN 'CODAP v2'
-    WHEN application = 'CODAPV3' THEN 'CODAP v3'
-    WHEN application IN ('CLUE', 'CLUE Basic', 'MothEd') THEN 'CLUE'
-    WHEN application = 'GeniStarDev' THEN 'Geniventure'
-    WHEN application = 'portal-report' THEN 'Class Dashboard'
-    WHEN application IS NULL OR application = '' THEN 'none (no application name)'
-    ELSE application
-  END AS product,
-  learner_key_hash IS NOT NULL AS portal,
-  coalesce(teacher, false) AS teacher,
-  CASE WHEN application IN ('CODAP', 'CODAPV3') THEN action_events > 0 END AS interacted
-FROM s LEFT JOIN len USING (application, session);
-
 -- name: Runnables
 -- note: Every portal external activity with its product (the tool when it has one, else the URL's host) and the
 --   LARA activity or sequence it launches.
@@ -253,21 +201,16 @@ LEFT JOIN scratch.end_page ep ON ep.activity_id = n.activity_id;
 
 -- section: Sample questions
 -- name: Sessions by application per month, last 12 months
--- note: Straight from events, with no building block: the last 12 months are a source_month filter.
-WITH s AS (
-  SELECT application, session, date_trunc('month', epoch_ms(min("timestamp")))::DATE AS month,
-    bool_or(learner_key_hash IS NOT NULL) AS portal
-  FROM events WHERE session <> '' AND source_month >= last12_month()
-  GROUP BY 1, 2
-)
+-- note: From the sessions table, where a session's month is the UTC month of its first event.
 SELECT month, application, count(*) AS sessions, count(*) FILTER (WHERE portal) AS portal_sessions
-FROM s GROUP BY 1, 2 ORDER BY 1, sessions DESC;
+FROM sessions WHERE month >= last12_date()
+GROUP BY 1, 2 ORDER BY 1, sessions DESC;
 
 -- name: CODAP v3 sessions per month and the share where someone did something
--- note: Needs the Sessions building block. Teacher sessions are left out.
+-- note: From the sessions table. Teacher sessions are left out.
 SELECT month, count(*) AS sessions,
   round(100.0 * count(*) FILTER (WHERE interacted) / count(*), 1) AS pct_interacted
-FROM scratch.sessions WHERE product = 'CODAP v3' AND NOT teacher GROUP BY month ORDER BY month;
+FROM sessions WHERE product = 'CODAP v3' AND NOT teacher GROUP BY month ORDER BY month;
 
 -- name: Active students and classes per month and per school year
 -- note: Needs the Runs building block. Portal tables are all-time, so these go back before the log window.
@@ -286,9 +229,9 @@ WHERE r.school_year = (SELECT max(school_year) FROM scratch.runs) AND c.two_lett
 GROUP BY 1 ORDER BY students DESC;
 
 -- name: Median active session length by product
--- note: Needs the Sessions building block. No product logs a session end, so lengths are approximate.
+-- note: From the sessions table. No product logs a session end, so lengths are approximate.
 SELECT product, round(quantile_cont(active_ms, 0.5) / 60000, 1) AS median_active_min, count(*) AS sessions
-FROM scratch.sessions WHERE own_events > 1 AND NOT teacher GROUP BY product ORDER BY sessions DESC;
+FROM sessions WHERE own_events > 1 AND NOT teacher GROUP BY product ORDER BY sessions DESC;
 
 -- name: Products shown inside the Activity Player, latest month
 -- note: Needs the two LARA building blocks. One Activity Player session that showed CODAP counts here and as an
@@ -338,18 +281,21 @@ WHERE r.month >= last12_date()
 GROUP BY 1 ORDER BY students DESC LIMIT 20;
 
 -- name: Portal students by product from the logs side, last 12 months
--- note: Needs the Sessions building block. Joins logs to the portal through learner_key_hash, on production portal
+-- note: From the sessions table. Joins logs to the portal through learner_key_hash, on production portal
 --   sessions only.
 SELECT s.product, count(DISTINCT l.student_id) AS students, count(*) AS sessions
-FROM scratch.sessions s JOIN portal_learners l ON l.learner_key_hash = s.learner_key_hash
+FROM sessions s JOIN portal_learners l ON l.learner_key_hash = s.learner_key_hash
 WHERE s.learner_host = 'learn.concord.org' AND s.month >= last12_date()
 GROUP BY 1 ORDER BY 2 DESC;
 
 -- name: Replay one session's events in order
--- note: Put a session id in place of the subquery. Order by timestamp, never by row order.
-SELECT epoch_ms("timestamp") AS utc_time, event, event_value, parameters
-FROM events
-WHERE application = 'CODAPV3'
-  AND session = (SELECT session FROM events WHERE application = 'CODAPV3' AND session <> ''
-                 AND source_month = latest_month() LIMIT 1)
-ORDER BY "timestamp";
+-- note: Put an application and session id in place of the one picked here. Order by timestamp, never by row order.
+--   Reading only from the session's first month on keeps it from searching all of events.
+WITH pick AS (
+  SELECT application, session, strftime(month, '%Y/%m') AS from_month
+  FROM sessions WHERE application = 'CODAPV3' AND month = (SELECT max(month) FROM sessions) LIMIT 1
+)
+SELECT epoch_ms(e."timestamp") AS utc_time, e.event, e.event_value, e.parameters
+FROM events e JOIN pick p ON e.application = p.application AND e.session = p.session
+WHERE e.source_month >= (SELECT from_month FROM pick)
+ORDER BY e."timestamp";

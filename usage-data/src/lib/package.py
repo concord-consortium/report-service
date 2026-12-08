@@ -11,6 +11,7 @@ import re
 import shutil
 import string
 import subprocess
+import time
 
 from lib import checks, duck, logs
 
@@ -165,6 +166,7 @@ def doc_values(manifest, allowlist, access_contact, portal_lara_bytes, with_chec
         "portal_lara_size": gb(portal_lara_bytes),
         "total_size": gb(logs_bytes + portal_lara_bytes),
         "event_rows": f"{manifest['tables'][LOGS_FILE]['events']:,}",
+        "session_rows": f"{manifest['tables'][LOGS_FILE]['sessions']:,}",
         "log_months_table": log_rows,
         "portal_lara_tables": table_rows_md,
         "sample_queries": sample_queries_md(parse_sample_queries(read_doc("sample-queries.sql"))),
@@ -216,7 +218,9 @@ def verify(out, manifest, allowlist, scratch_dir, log):
     """The folder holds exactly the five files, both databases carry the same
     snapshot_info, and every sample query runs on them. The queries run in
     scratch_dir, beside links to the files, so the scratch database they
-    create never lands in the output folder."""
+    create never lands in the output folder. Each block runs in its own
+    session after the first section's blocks, as a reader runs them, and gets
+    its own log line."""
     started = datetime.datetime.now()
     if sorted(os.listdir(out)) != sorted(UPLOAD_ORDER):
         raise PackageError(f"output folder holds {sorted(os.listdir(out))}, not exactly {sorted(UPLOAD_ORDER)}")
@@ -230,10 +234,19 @@ def verify(out, manifest, allowlist, scratch_dir, log):
     try:
         for name in (LOGS_FILE, PORTAL_LARA_FILE):
             os.symlink(os.path.join(out, name), os.path.join(scratch_dir, name))
-        try:
-            duck.run(LOGS_FILE, read_doc("sample-queries.sql"), readonly=True, cwd=scratch_dir)
-        except duck.DuckError as e:
-            raise PackageError(f"a sample query failed: {e}") from e
+        blocks = parse_sample_queries(read_doc("sample-queries.sql"))
+        first = [b for b in blocks if b["section"] == blocks[0]["section"]]
+        preamble = "\n".join(b["sql"] for b in first)
+        runs = [(blocks[0]["section"], preamble)] + [(b["name"], preamble + "\n" + b["sql"])
+                                                      for b in blocks if b not in first]
+        for name, sql in runs:
+            block_started = time.monotonic()
+            try:
+                duck.run(LOGS_FILE, sql, readonly=True, cwd=scratch_dir)
+            except duck.DuckError as e:
+                raise PackageError(f"sample query {name!r} failed: {e}") from e
+            log("package:verify", f"{name}: {time.monotonic() - block_started:.0f}s, "
+                                  f"largest child process so far {duck.peak_child_gb():.1f} GB")
     finally:
         shutil.rmtree(scratch_dir, ignore_errors=True)
     log("package:verify", f"{(datetime.datetime.now() - started).total_seconds():.0f}s")

@@ -3,6 +3,7 @@
 import csv
 import io
 import os
+import resource
 import subprocess
 
 
@@ -48,6 +49,12 @@ def configure(temp_dir, memory_limit=None):
     session_settings = (f"SET temp_directory = '{temp_dir.replace(chr(39), chr(39) * 2)}';\n"
                         f"SET memory_limit = '{memory_limit}';\n")
     return memory_limit
+
+
+def peak_child_gb():
+    """Peak memory of the largest child process so far: DuckDB, or the job's
+    mysql and aws calls."""
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024 / 1e9
 
 
 def create(db_path):

@@ -13,12 +13,11 @@ environment.
 import datetime
 import json
 import os
-import resource
 import subprocess
 import sys
 import time
 
-from lib import checks, duck, gen_sql, logs, mysql_export, package, portal_lara
+from lib import checks, duck, gen_sql, logs, mysql_export, package, portal_lara, sessions
 
 REQUIRED_ENV = [
     "HMAC_KEY",
@@ -56,11 +55,6 @@ def run(args, step):
     if result.returncode != 0:
         raise StepFailed(f"{step}: {args[0]} exited {result.returncode}: {result.stderr.strip()[:500]}")
     return result.stdout
-
-
-def peak_child_gb():
-    """Peak memory of the largest child process so far (DuckDB, mysql or aws)."""
-    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024 / 1e9
 
 
 def check_env():
@@ -173,10 +167,14 @@ def full(current):
         counts = portal_lara.build(conns(), pl_db, scratch, WORK_DIR, hmac_key, log, allowlist)
         current[0] = "logs"
         logs.load_window(logs_db, months, LOG_PREFIX, WORK_DIR, hmac_key, log)
-        log("logs", f"largest child process peaked at {peak_child_gb():.1f} GB")
+        log("logs", f"largest child process peaked at {duck.peak_child_gb():.1f} GB")
+        current[0] = "sessions"
+        sessions.build(logs_db, WORK_DIR, log)
+        log("sessions", f"largest child process so far {duck.peak_child_gb():.1f} GB")
         started = time.monotonic()
         for name, check in (
             ("log-counts", lambda: checks.log_counts(logs_db, months)),
+            ("sessions", lambda: checks.sessions(logs_db)),
             ("table-counts", lambda: checks.table_counts(pl_db, counts)),
             ("columns", lambda: checks.exact_columns(pl_db, allowlist)),
             ("hash-shape", lambda: checks.hash_shape(logs_db, pl_db)),
@@ -186,7 +184,7 @@ def full(current):
             check_started = time.monotonic()
             check()
             log(f"check:{name}", f"passed, {time.monotonic() - check_started:.0f}s, "
-                                 f"largest child process so far {peak_child_gb():.1f} GB")
+                                 f"largest child process so far {duck.peak_child_gb():.1f} GB")
         log("checks", f"all passed, {time.monotonic() - started:.0f}s")
     finally:
         if os.path.exists(scratch):
@@ -196,7 +194,7 @@ def full(current):
     manifest = package.build_manifest(started_at, months, os.environ.get("IMAGE_TAG", "unknown"),
                                       package.duckdb_version(), logs_db, pl_db, counts)
     out = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist, os.environ["ACCESS_CONTACT"], log)
-    log("package", f"built and verified, largest child process so far {peak_child_gb():.1f} GB")
+    log("package", f"built and verified, largest child process so far {duck.peak_child_gb():.1f} GB")
     if os.environ.get("DRY_RUN") == "1":
         log("dry-run", f"skipping the upload; files left in {out}")
         return

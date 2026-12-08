@@ -34,6 +34,19 @@ def log_counts(logs_db, months):
             raise CheckFailed(f"{month}: events holds {actual} rows but load_log says {n}")
 
 
+def sessions(logs_db):
+    """The sessions account for every event that has a session, once each, and
+    no (application, session) appears twice."""
+    events, counted, rows, keys = (int(v) for v in duck.run(logs_db,
+        "SELECT (SELECT count(*) FROM events WHERE session <> ''), (SELECT sum(n_events) FROM sessions), "
+        "(SELECT count(*) FROM sessions), (SELECT count(*) FROM (SELECT DISTINCT application, session FROM sessions));",
+        readonly=True)[0])
+    if counted != events:
+        raise CheckFailed(f"sessions: {counted} events counted but events holds {events} with a session")
+    if keys != rows:
+        raise CheckFailed(f"sessions: {rows} rows but {keys} distinct (application, session) pairs")
+
+
 def table_counts(portal_lara_db, export_counts):
     for table, n in export_counts.items():
         got = int(duck.scalar(portal_lara_db, f'SELECT count(*) FROM "{table}";', readonly=True))
