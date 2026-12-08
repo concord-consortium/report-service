@@ -3,7 +3,8 @@
 MODE=smoke proves the job's access end to end without the heavy work: the
 injected secrets, verified TLS to both databases, a read-only snapshot count
 on each, a read of the log bucket, and a write and delete under the output
-prefix. MODE=full is the archive build.
+prefix. MODE=full builds, checks and publishes the archive; DRY_RUN=1 stops
+before the upload.
 
 Log lines name steps, seconds and counts, never a value from the data or the
 environment.
@@ -14,8 +15,9 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
+
+from lib import checks, gen_sql, logs, mysql_export, package, portal_lara
 
 REQUIRED_ENV = [
     "HMAC_KEY",
@@ -28,13 +30,12 @@ REQUIRED_ENV = [
     "ACCESS_CONTACT",
 ]
 
-DB_PORT = 3306
-DB_CA_FILE = os.environ.get("DB_CA_FILE", "/app/rds-ca.pem")
+DB_PORT = int(os.environ.get("DB_PORT", "3306"))
 OUTPUT_PREFIX = os.environ.get("OUTPUT_PREFIX", "s3://cc-alldata/usage-data").rstrip("/")
 LOG_PREFIX = os.environ.get(
     "LOG_PREFIX", "s3://log-ingester-production/processed_logs_with_id"
 ).rstrip("/")
-WORK_DIR = "/tmp/usage-data"
+WORK_DIR = os.environ.get("WORK_DIR", "/tmp/usage-data")
 
 SMOKE_TABLES = {"portal": "portal_schools", "lara": "lightweight_activities"}
 SMOKE_RESULT_NAME = os.environ.get("SMOKE_RESULT_NAME", "")
@@ -49,8 +50,8 @@ def log(step, message):
     print(f"{datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')} [{step}] {message}", flush=True)
 
 
-def run(args, step, env=None, input_text=None):
-    result = subprocess.run(args, capture_output=True, text=True, env=env, input=input_text)
+def run(args, step):
+    result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode != 0:
         raise StepFailed(f"{step}: {args[0]} exited {result.returncode}: {result.stderr.strip()[:500]}")
     return result.stdout
@@ -72,51 +73,19 @@ def window_last_month():
     return (first_of_this_month - datetime.timedelta(days=1)).replace(day=1)
 
 
-def client_args(host, port, user, defaults_file):
-    """The one place a database connection is built: TLS with the server
-    certificate verified against the RDS CA bundle and the host name."""
-    return [
-        "mysql",
-        f"--defaults-extra-file={defaults_file}",
-        f"--host={host}",
-        f"--port={port}",
-        f"--user={user}",
-        "--ssl",
-        f"--ssl-ca={DB_CA_FILE}",
-        "--ssl-verify-server-cert",
-        "--batch",
-        "--skip-column-names",
-    ]
+def conns():
+    return {db: mysql_export.DbConn(db, os.environ[f"{db.upper()}_DB_HOST"], DB_PORT,
+                                    os.environ[f"{db.upper()}_DB_USER"], os.environ[f"{db.upper()}_DB_PASSWORD"])
+            for db in ("portal", "lara")}
 
 
-def password_file(password):
-    fd, path = tempfile.mkstemp(dir=WORK_DIR, suffix=".cnf")
-    with os.fdopen(fd, "w") as fh:
-        fh.write("[client]\npassword=\"" + password.replace("\\", "\\\\").replace('"', '\\"') + "\"\n")
-    return path
-
-
-def smoke_db(name, host, user, password, table):
-    step = f"db:{name}"
+def smoke_db(conn, table):
+    step = f"db:{conn.name}"
     started = time.monotonic()
-    cnf = password_file(password)
-    try:
-        sql = (
-            "SET SESSION TRANSACTION READ ONLY;\n"
-            "SHOW SESSION STATUS LIKE 'Ssl_cipher';\n"
-            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;\n"
-            f"SELECT COUNT(*) FROM portal.{table};\n"
-            "COMMIT;\n"
-        )
-        out = run(client_args(host, DB_PORT, user, cnf), step, input_text=sql).splitlines()
-    finally:
-        os.remove(cnf)
-    if len(out) != 2 or not out[0].startswith("Ssl_cipher\t"):
-        raise StepFailed(f"{step}: unexpected output shape ({len(out)} lines)")
-    cipher = out[0].split("\t", 1)[1].strip()
-    if not cipher:
-        raise StepFailed(f"{step}: connection is not encrypted")
-    count = int(out[1])
+    cipher = mysql_export.check_tls(conn, WORK_DIR)
+    tsv = os.path.join(WORK_DIR, f"smoke-{conn.name}.tsv")
+    count = mysql_export.export_table(conn, f"SELECT `id` AS `id` FROM `{table}`", tsv, WORK_DIR)
+    os.remove(tsv)
     log(step, f"cipher {cipher}, {table} {count} rows, {time.monotonic() - started:.1f}s")
     return {"table": table, "rows": count, "cipher": cipher}
 
@@ -174,12 +143,7 @@ def smoke():
     result = {
         "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "image_tag": os.environ.get("IMAGE_TAG", "unknown"),
-        "databases": {
-            "portal": smoke_db("portal", os.environ["PORTAL_DB_HOST"], os.environ["PORTAL_DB_USER"],
-                               os.environ["PORTAL_DB_PASSWORD"], SMOKE_TABLES["portal"]),
-            "lara": smoke_db("lara", os.environ["LARA_DB_HOST"], os.environ["LARA_DB_USER"],
-                             os.environ["LARA_DB_PASSWORD"], SMOKE_TABLES["lara"]),
-        },
+        "databases": {name: smoke_db(conn, SMOKE_TABLES[name]) for name, conn in conns().items()},
         "logs": smoke_logs(month),
     }
     smoke_output(result)
@@ -187,25 +151,64 @@ def smoke():
         raise StepFailed("FORCE_FAIL=1: failing on purpose to test the failure email")
 
 
-def full():
-    raise StepFailed("MODE=full is not built yet; run with MODE=smoke")
+def full(current):
+    """current is a one-item list naming the running step, for the failure line."""
+    hmac_key = os.environ.pop("HMAC_KEY")
+    months = logs.window(window_last_month())
+    run_date = datetime.datetime.now(datetime.timezone.utc)
+    name = package.archive_name(run_date.date())
+    allowlist = gen_sql.load_allowlist()
+    logs_db = os.path.join(WORK_DIR, package.LOGS_FILE)
+    pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
+    scratch = os.path.join(WORK_DIR, "scratch.duckdb")
+    log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, archive {name}")
+
+    try:
+        current[0] = "portal-lara"
+        counts = portal_lara.build(conns(), pl_db, scratch, WORK_DIR, hmac_key, log, allowlist)
+        current[0] = "logs"
+        logs.load_window(logs_db, months, LOG_PREFIX, WORK_DIR, hmac_key, log)
+        current[0] = "checks"
+        started = time.monotonic()
+        checks.log_counts(logs_db, months)
+        checks.table_counts(pl_db, counts)
+        checks.exact_columns(pl_db, allowlist)
+        checks.hash_shape(logs_db, pl_db)
+        checks.leaks([logs_db, pl_db], scratch)
+        log("checks", f"all passed, {time.monotonic() - started:.0f}s")
+    finally:
+        if os.path.exists(scratch):
+            os.remove(scratch)
+
+    current[0] = "package"
+    manifest = package.build_manifest(name, months, run_date.isoformat(timespec="seconds"),
+                                      os.environ.get("IMAGE_TAG", "unknown"), package.duckdb_version(),
+                                      logs_db, pl_db, counts)
+    archive, outside_readme = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist,
+                                            os.environ["ACCESS_CONTACT"], log)
+    if os.environ.get("DRY_RUN") == "1":
+        log("dry-run", f"skipping the upload and delete; archive left at {archive}")
+        return
+    current[0] = "publish"
+    package.publish(archive, outside_readme, OUTPUT_PREFIX, WORK_DIR, log)
 
 
 def main():
     started = time.monotonic()
     mode = os.environ.get("MODE", "full")
     log("start", f"mode {mode}, image {os.environ.get('IMAGE_TAG', 'unknown')}")
+    current = ["setup"]
     try:
         os.makedirs(WORK_DIR, exist_ok=True)
         check_env()
         if mode == "smoke":
             smoke()
         elif mode == "full":
-            full()
+            full(current)
         else:
             raise StepFailed(f"unknown MODE {mode!r}")
-    except StepFailed as exc:
-        log("failed", str(exc))
+    except Exception as exc:
+        log("failed", f"{current[0]}: {type(exc).__name__}: {exc}")
         return 1
     log("done", f"{time.monotonic() - started:.1f}s")
     return 0
