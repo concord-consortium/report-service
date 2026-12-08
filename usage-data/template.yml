@@ -1,0 +1,382 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Monthly usage data archive (REPORT-220) using AWS Batch on Fargate
+
+Parameters:
+  ContainerImageUri:
+    Type: String
+    Description: Public ECR image URI for the usage-data job
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The VPC both databases are in
+
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Public subnets for the Fargate tasks (the partitioner's two)
+
+  PortalDbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The portal database's security group; the stack adds one 3306 rule from the job's group
+
+  LaraDbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The LARA database's security group; the stack adds one 3306 rule from the job's group
+
+  PortalDbHost:
+    Type: String
+    Description: The portal cluster's writer endpoint (a DNS name, since TLS verification checks it)
+
+  LaraDbHost:
+    Type: String
+    Description: The LARA instance endpoint (a DNS name, since TLS verification checks it)
+
+  PortalDbUser:
+    Type: String
+    Default: learn_read
+
+  LaraDbUser:
+    Type: String
+    Default: lara_read
+
+  PortalDbPasswordSecretArn:
+    Type: String
+    Description: Secret holding the portal read user's password
+
+  LaraDbPasswordSecretArn:
+    Type: String
+    Description: Secret holding the LARA read user's password
+
+  FailureEmail:
+    Type: String
+    Description: Address emailed when a job fails
+
+  AccessContact:
+    Type: String
+    Description: Who the README tells people to ask for access
+
+  TaskSize:
+    Type: String
+    AllowedValues:
+      - 4vCPU-30GB
+      - 8vCPU-32GB
+      - 8vCPU-60GB
+    Default: 8vCPU-32GB
+
+  TriggerSchedule:
+    Type: String
+    Description: "UTC cron (mm HH dd MM ? yyyy) for the monthly run"
+    Default: '0 6 1 * ? *'
+
+  JobTimeoutSeconds:
+    Type: Number
+    Default: 28800
+
+Mappings:
+  TaskSizes:
+    4vCPU-30GB:
+      Vcpu: "4"
+      Memory: "30720"
+    8vCPU-32GB:
+      Vcpu: "8"
+      Memory: "32768"
+    8vCPU-60GB:
+      Vcpu: "8"
+      Memory: "61440"
+
+Resources:
+
+  HmacKeySecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: report-service-usage-data/hmac-key
+      Description: Keys the learner key hash in the usage data archive; must stay stable month to month
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  JobSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: report-service-usage-data-job
+      GroupDescription: usage-data Batch job tasks
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+
+  PortalDbIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref PortalDbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      SourceSecurityGroupId: !Ref JobSecurityGroup
+      Description: report-service-usage-data job
+
+  LaraDbIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LaraDbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      SourceSecurityGroupId: !Ref JobSecurityGroup
+      Description: report-service-usage-data job
+
+  BatchExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: rsudBatchExecutionRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+        - arn:aws:iam::aws:policy/AmazonElasticContainerRegistryPublicReadOnly
+      Policies:
+        - PolicyName: rsudReadJobSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref HmacKeySecret
+                  - !Ref PortalDbPasswordSecretArn
+                  - !Ref LaraDbPasswordSecretArn
+
+  BatchJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: rsudBatchJobRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: rsudS3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: arn:aws:s3:::log-ingester-production
+                Condition:
+                  StringLike:
+                    s3:prefix: processed_logs_with_id/*
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: arn:aws:s3:::log-ingester-production/processed_logs_with_id/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: arn:aws:s3:::cc-alldata
+                Condition:
+                  StringLike:
+                    s3:prefix: usage-data/*
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:DeleteObject
+                Resource: arn:aws:s3:::cc-alldata/usage-data/*
+
+  BatchServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: rsudBatchServiceRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: batch.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSBatchServiceRole
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/batch/job/report-service-usage-data
+      RetentionInDays: 90
+
+  BatchComputeEnvironment:
+    Type: AWS::Batch::ComputeEnvironment
+    Properties:
+      Type: MANAGED
+      ComputeEnvironmentName: report-service-usage-data-env
+      State: ENABLED
+      ComputeResources:
+        Type: FARGATE
+        MaxvCpus: 8
+        Subnets: !Ref SubnetIds
+        SecurityGroupIds:
+          - !Ref JobSecurityGroup
+      ServiceRole: !GetAtt BatchServiceRole.Arn
+
+  BatchJobQueue:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      JobQueueName: report-service-usage-data-queue
+      Priority: 1
+      ComputeEnvironmentOrder:
+        - Order: 1
+          ComputeEnvironment: !Ref BatchComputeEnvironment
+
+  BatchJobDefinition:
+    Type: AWS::Batch::JobDefinition
+    Properties:
+      JobDefinitionName: report-service-usage-data-job
+      Type: container
+      PlatformCapabilities: [FARGATE]
+      Timeout:
+        AttemptDurationSeconds: !Ref JobTimeoutSeconds
+      RetryStrategy:
+        Attempts: 1
+      ContainerProperties:
+        Image: !Ref ContainerImageUri
+        ExecutionRoleArn: !GetAtt BatchExecutionRole.Arn
+        JobRoleArn: !GetAtt BatchJobRole.Arn
+        ResourceRequirements:
+          - Type: VCPU
+            Value: !FindInMap [TaskSizes, !Ref TaskSize, Vcpu]
+          - Type: MEMORY
+            Value: !FindInMap [TaskSizes, !Ref TaskSize, Memory]
+        EphemeralStorage:
+          SizeInGiB: 200
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Ref LogGroup
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: report-service-usage-data
+        NetworkConfiguration:
+          AssignPublicIp: ENABLED
+        Environment:
+          - Name: PORTAL_DB_HOST
+            Value: !Ref PortalDbHost
+          - Name: PORTAL_DB_USER
+            Value: !Ref PortalDbUser
+          - Name: LARA_DB_HOST
+            Value: !Ref LaraDbHost
+          - Name: LARA_DB_USER
+            Value: !Ref LaraDbUser
+          - Name: ACCESS_CONTACT
+            Value: !Ref AccessContact
+        Secrets:
+          - Name: HMAC_KEY
+            ValueFrom: !Ref HmacKeySecret
+          - Name: PORTAL_DB_PASSWORD
+            ValueFrom: !Ref PortalDbPasswordSecretArn
+          - Name: LARA_DB_PASSWORD
+            ValueFrom: !Ref LaraDbPasswordSecretArn
+
+  ScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: report-service-usage-data-schedule
+      Description: Monthly run of the usage data archive job
+      ScheduleExpression: !Sub 'cron(${TriggerSchedule})'
+      State: ENABLED
+      Targets:
+        - Arn: !Ref BatchJobQueue
+          Id: report-service-usage-data-batch-target
+          RoleArn: !GetAtt EventBridgeInvokeBatchRole.Arn
+          BatchParameters:
+            JobDefinition: !Ref BatchJobDefinition
+            JobName: report-service-usage-data-job
+
+  EventBridgeInvokeBatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: rsudEventBridgeInvokeBatchRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: rsudAllowBatchSubmitJob
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: batch:SubmitJob
+                Resource:
+                  - !Ref BatchJobQueue
+                  - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job-definition/report-service-usage-data-job:*
+
+  FailureTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: report-service-usage-data-failures
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref FailureEmail
+
+  FailureTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref FailureTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref FailureTopic
+
+  FailureRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: report-service-usage-data-failed
+      Description: Email when a usage data job fails or times out
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.batch
+        detail-type:
+          - Batch Job State Change
+        detail:
+          status:
+            - FAILED
+          jobQueue:
+            - !Ref BatchJobQueue
+      Targets:
+        - Arn: !Ref FailureTopic
+          Id: report-service-usage-data-failure-email
+          InputTransformer:
+            InputPathsMap:
+              jobName: $.detail.jobName
+              jobId: $.detail.jobId
+              reason: $.detail.statusReason
+              logStream: $.detail.container.logStreamName
+            InputTemplate: !Sub |
+              "The usage data job <jobName> (<jobId>) failed: <reason>"
+              "Log group /aws/batch/job/report-service-usage-data, stream <logStream>, in ${AWS::Region}"
+
+Outputs:
+  JobQueue:
+    Value: !Ref BatchJobQueue
+  JobDefinition:
+    Value: !Ref BatchJobDefinition
+  JobSecurityGroup:
+    Value: !Ref JobSecurityGroup
+  HmacKeySecretArn:
+    Value: !Ref HmacKeySecret
+  FailureTopicArn:
+    Value: !Ref FailureTopic

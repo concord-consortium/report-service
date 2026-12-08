@@ -10,7 +10,7 @@ A new top-level directory, `usage-data/`, beside `partitioner/`:
 
 ```
 usage-data/
-  Dockerfile               Debian bookworm-slim, DuckDB CLI 1.5.5 (pinned), AWS CLI v2, mariadb client, pigz, python3
+  Dockerfile               Debian trixie-slim, DuckDB CLI 1.5.5 (pinned), AWS CLI v2, mariadb client, pigz, python3
   template.yml             the stack: Batch, IAM, security group and DB ingress, schedule, SNS failure alert, HMAC secret
   README.md                build, push, deploy, run by hand, first-run verification
   src/
@@ -259,9 +259,9 @@ Tests (`test_package.py`): rendering with a fixture manifest leaves no `$` place
 
 **Estimated diff size**: ~200 lines
 
-Dockerfile: `debian:bookworm-slim` (the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server); `apt-get install` `ca-certificates curl unzip python3 mariadb-client pigz`; DuckDB CLI pinned to `v1.5.5` by release URL with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
+Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `bullseye-slim` is past end of life and needs the archive mirror, as commit 89afcca did for the server; trixie's mariadb 11.8 client authenticates against MySQL 8.4's `caching_sha2_password` over verified TLS and refuses a wrong host name, and the DuckDB 1.5.5 binary runs on it, checked 2026-12-06); `apt-get install` `ca-certificates curl unzip python3 mariadb-client pigz`; DuckDB CLI pinned to `v1.5.5` by release URL with its sha256 checked (the partitioner uses `latest`, which would change the file format users must open); AWS CLI v2; Amazon's RDS CA bundle fetched at build from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into `/app/rds-ca.pem`, the build failing unless `openssl storeutl -noout -certs` reads at least one certificate from it; `ARG IMAGE_TAG` into `ENV IMAGE_TAG`; `CMD ["python3", "/app/usage_data.py"]`.
 
-`usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload and the delete, for the first run by hand.
+`usage_data.py`: reads `LAST_MONTH`, `HMAC_KEY`, `PORTAL_DB_HOST`, `PORTAL_DB_USER`, `PORTAL_DB_PASSWORD`, `LARA_DB_HOST`, `LARA_DB_USER`, `LARA_DB_PASSWORD`, `OUTPUT_PREFIX` (default `s3://cc-alldata/usage-data`), `ACCESS_CONTACT`; refuses to start if any is missing; logs one line per step with seconds and counts, never a value from the data or the environment; exits 1 on any exception with the step name. A `DRY_RUN=1` mode skips the upload and the delete, for the first run by hand. `MODE=smoke` (default `full`) proves the deployed job's access without building an archive: the injected secrets, verified TLS with a non-empty `Ssl_cipher` and a read-only snapshot `count(*)` on `portal_schools` and `lightweight_activities`, one Parquet file from the log window read with DuckDB, and a put and delete under the output prefix plus a small JSON of those counts (names from `SMOKE_RESULT_NAME` and `SMOKE_PROBE_NAME`); `FORCE_FAIL=1` then exits 1 to test the failure email. It is built and deployed first, before the export and log steps, so the stack and its permissions are proven before the heavy work.
 
 ---
 
