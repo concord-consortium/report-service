@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -7,7 +8,7 @@ from unittest import mock
 
 from helpers import (FIXTURE_KEY, StorageAssertions, FIXTURE_UUID, MUST_NOT_LEAK, TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log)
 
-from lib import duck, gen_sql, mysql_export, portal_lara
+from lib import checks, duck, gen_sql, keys, mysql_export, portal_lara
 
 
 def output_values(db_path):
@@ -164,6 +165,32 @@ class AllowlistGuardsThePrivacyTest(unittest.TestCase):
             portal_lara.build({"lara": conns["lara"]}, out, os.path.join(d, "s.duckdb"), d, TEST_HMAC_KEY,
                               quiet_log, allowlist=lara_only)
             self.assertTrue(any(MUST_NOT_LEAK in v for v in output_values(out)))
+            with self.assertRaisesRegex(checks.CheckFailed, "notes"):
+                checks.exact_columns(out, {k: v for k, v in gen_sql.load_allowlist().items() if v["db"] == "lara"})
+
+
+class LoadErrorTest(unittest.TestCase):
+    def test_a_row_that_fails_to_load_never_reaches_the_error(self):
+        entry = gen_sql.load_allowlist()["portal_learners"]
+        key64 = base64.b64encode(FIXTURE_KEY.encode()).decode()
+        with TempDir() as d:
+            tsv = os.path.join(d, "portal_learners.tsv")
+            values = {c["name"]: "1" for c in entry["columns"]}
+            values.update({c["name"]: key64 for c in entry["columns"] if c.get("transform") == "hmac"})
+            values.update({c["name"]: "0000-00-00 00:00:00" for c in entry["columns"] if c["type"] == "TIMESTAMP"})
+            with open(tsv, "w") as fh:
+                fh.write("\t".join(values) + "\n" + "\t".join(values.values()) + "\n")
+            db = os.path.join(d, "o.duckdb")
+            duck.create(db)
+            with self.assertRaises(portal_lara.LoadError) as ctx:
+                portal_lara.run_on_exports(db, keys.HMAC_MACRO + "\n" + gen_sql.load_sql("portal_learners", entry, tsv),
+                                           env_extra=keys.pad_env(TEST_HMAC_KEY))
+            self.assertIn("portal_learners.tsv", str(ctx.exception))
+            self.assertNotIn(key64, str(ctx.exception))
+            self.assertNotIn("0000-00-00", str(ctx.exception))
+            with self.assertRaises(duck.DuckError) as raw:
+                duck.run(db, f"SELECT * FROM {gen_sql.read_tsv(entry, tsv)};")
+            self.assertNotIn(key64, str(raw.exception))
 
 
 class WrongCertificateNameTest(unittest.TestCase):

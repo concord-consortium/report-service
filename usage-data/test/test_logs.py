@@ -64,7 +64,7 @@ class LoadTest(StorageAssertions, unittest.TestCase):
                          ["id", "session", "application", "activity", "event", "event_value", "parameters", "extras",
                           "timestamp", "learner_host", "learner_key_hash", "source_month", "source_file"])
 
-    def test_hash_is_python_hmac_and_matches_the_portal_side(self):
+    def test_hash_is_python_hmac(self):
         expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
         self.assertEqual(self.q("SELECT learner_key_hash FROM events WHERE session = 's-ap';"), [[expected]])
 

@@ -139,7 +139,7 @@ def export_table(conn, select_sql, tsv_path):
     # "n\n<count>\n<header>\n<rows>". Returns the count; writes the rest to tsv_path.
 ```
 
-The count and the rows come from one snapshot (verified on MySQL 5.7, 8.0 and 8.4, see requirements Background). The TLS flags come from one function, `client_args(host, port, user)`, used for every connection, with the CA path from `DB_CA_FILE` (default `/app/rds-ca.pem`). Before the first export on each database, the job runs `SHOW SESSION STATUS LIKE 'Ssl_cipher'` and fails if it is empty, then logs the cipher. Checked end to end with throwaway code against the local dev portal database: the wrapper's output split into a count of 35 and a 35-row TSV, `secure_key` traveled base64 and loaded through `hmac(decode(from_base64(x)))` into 35 hex hashes, and the `urls` transform turned `{"url":"https:\/\/a.org\/x?y=1","prompt":"Write about your day"}` into `['https://a.org/x?y=1']`. The check that rows written to DuckDB equal that count runs in `checks.py`. TSVs are deleted once loaded; `portal_learners`' TSV holds raw keys for the length of the build only, on the task's own ephemeral disk.
+The count and the rows come from one snapshot (verified on MySQL 5.7, 8.0 and 8.4, see requirements Background). The TLS flags come from one function, `client_args(host, port, user)`, used for every connection, with the CA path from `DB_CA_FILE` (default `/app/rds-ca.pem`). Before the first export on each database, the job runs `SHOW SESSION STATUS LIKE 'Ssl_cipher'` and fails if it is empty, then logs the cipher. Checked end to end with throwaway code against the local dev portal database: the wrapper's output split into a count of 35 and a 35-row TSV, `secure_key` traveled base64 and loaded through `hmac(decode(from_base64(x)))` into 35 hex hashes, and the `urls` transform turned `{"url":"https:\/\/a.org\/x?y=1","prompt":"Write about your day"}` into `['https://a.org/x?y=1']`. The check that rows written to DuckDB equal that count runs in `checks.py`. TSVs are deleted once loaded; `portal_learners`' TSV holds raw keys for the length of the build only, on the task's own ephemeral disk. DuckDB's errors quote the values they fail on, and a CSV error repeats the whole row, so an error reading the TSVs is reported as its kind and the file it names only (`portal_lara.run_on_exports`), and `duck.run` drops the repeated row from every error, so no key reaches the job's log.
 
 Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a container started by the workflow in CI, `docker run mysql:8.0` or `mysql:8.4` locally):
 
@@ -168,7 +168,7 @@ Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a containe
 
 `logs.py`, per month, oldest first:
 
-1. `aws s3 ls s3://log-ingester-production/processed_logs_with_id/YYYY/MM/ --recursive --summarize` gives the expected file count and bytes.
+1. `aws s3api list-objects-v2` over `processed_logs_with_id/YYYY/MM/`, keeping only `.parquet` keys, gives the expected file count and bytes.
 2. `aws s3 sync` that prefix to `/tmp/usage-data/raw/YYYY/MM/ --only-show-errors`; recount files and bytes; one retry on mismatch, then fail.
 3. Fill the template (refusing any unfilled `__X__`), run `duckdb -bail logs-24mo.duckdb < load.sql` with `HMAC_IPAD`/`HMAC_OPAD` in that child's environment only; record seconds.
 4. Delete the month's raw directory.
@@ -215,7 +215,7 @@ Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB 
   WHERE lower(u) IN (SELECT k FROM scratch.raw_keys);
   ```
 
-  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, an ordinary table in `scratch.duckdb`, attached `(READ_WRITE)` and deleted after the check. Must be 0 for every table.
+  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, an ordinary table in `scratch.duckdb`, written when `portal-lara.duckdb` is built, attached `(READ_ONLY)` by the check, and deleted after it. Must be 0 for every table.
 
 Tests (`test_checks.py`): each check against a fixture built to fail it (a month missing a file, a month whose `contributing_files` falls short of `files`, an extra column, a planted UUID in `extras` and another in an `authored_urls` element, a non-hex hash) raises, and a clean fixture passes. Every test asserts the specific exception, so a check that silently returns can't pass.
 

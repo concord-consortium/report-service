@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts a throwaway MySQL with a test CA and a server certificate for the
-# name usage-data-mysql, loads the fixture, and prints the variables the tests
+# Starts a throwaway MySQL with a test CA and a server certificate naming
+# usage-data-mysql and localhost, loads the fixture, and prints the variables the tests
 # read. Usage: test/start-mysql.sh [8.0|8.4] ; stop with test/stop-mysql.sh
 set -euo pipefail
 VERSION=${1:-8.4}

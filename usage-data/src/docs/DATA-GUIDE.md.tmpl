@@ -30,10 +30,10 @@ SET temp_directory = 'duckdb-tmp';   -- spill space for big queries on events
 
 Use these, or say plainly when an answer departs from them.
 
-- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. The HBS usage figures published in December 2026 used US Eastern months, so they differ slightly.
+- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. The HBS usage figures published in December 2026 used US Eastern months, so they differ slightly. A month's folder can hold events stamped up to about a minute into the next month (a few hundred rows over 24 months), so `source_month` and a `month` taken from `timestamp` can disagree at the edges.
 - **Last 12 months.** There is no separate 12-month file. Filter with `source_month >= last12_month()` on `events`, or `month >= last12_date()` on derived tables (both macros are in "Helper macros").
-- **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty `session` can't be counted as sessions. The `sessions` table holds one row per session, built by the monthly job.
-- **Product.** The `product` column of `sessions`, derived from `application`: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard.
+- **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty or missing `session` can't be counted as sessions. The `sessions` table holds one row per session, built by the monthly job.
+- **Product.** The `product` column of `sessions`, derived from `application`: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `CLUE`, `CLUE Basic` and `MothEd` are CLUE; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard; a missing or empty `application` is `none (no application name)`; any other application is its own name.
 - **Teacher sessions** (Activity Player Teacher Edition, CLUE teachers) are usually left out of session counts.
 - **Interacted** (CODAP only): the session has at least one event beyond loading.
 - **Session length:** first to last of the session's own events, with idle gaps over 30 minutes removed (`active_ms`). No product logs a session end, so this is approximate.
@@ -58,8 +58,8 @@ portal_runs ──> portal_learners ──> portal_offerings ──> portal_claz
 When a student launches an activity from the portal, the Activity Player and the products inside it log the learner's run endpoint. Its last path segment, the learner key, is replaced in the logs by `learner_key_hash`, a keyed hash (HMAC-SHA256, lowercase hex). The portal side holds the same hash of the same key in `portal_learners.learner_key_hash`, so the two join without either file holding the key. The hash key is secret and stays the same from month to month, so hashes also match across snapshots.
 
 - Join only on `learner_host = 'learn.concord.org'`: other hosts are staging and development portals, whose learners are not in this copy.
-- Old learners with no secure key log an endpoint ending in their numeric id. Those rows carry a hash too, but it matches nothing in `portal_learners`.
-- Where a row repeated its own learner key inside `activity`, `event_value`, `parameters` or `extras`, that copy was replaced by the same hash.
+- Old learners with no secure key log an endpoint ending in their numeric id. Those rows carry a hash too, but it matches nothing in `portal_learners`, and the numeric id is left as logged wherever else it appears in the row.
+- Where a row repeated its own secure key (a UUID) inside `activity`, `event_value`, `parameters` or `extras`, that copy was replaced by the same hash.
 
 ## Tables
 
@@ -93,7 +93,7 @@ The logs carry whatever text the products logged: document names, URLs, typed va
 |---|---|---|
 ${log_months_table}
 
-**`sessions`**: one row per session, ${session_rows} rows, built each month from `events` with the definitions above. Sessions with an empty `session` id are not included. Times are epoch milliseconds, like `timestamp`.
+**`sessions`**: one row per session, ${session_rows} rows, built each month from `events` with the definitions above. Sessions with an empty or missing `session` id are not included. Times are epoch milliseconds, like `timestamp`.
 
 | Column | Meaning |
 |---|---|

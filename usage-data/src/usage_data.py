@@ -213,6 +213,7 @@ def main():
         log("duckdb", f"memory_limit {memory_limit}, container {duck.container_memory() / 2**30:.1f} GiB")
         check_env()
         if mode == "smoke":
+            current[0] = "smoke"
             smoke()
         elif mode == "full":
             full(current)

@@ -81,7 +81,9 @@ def run(db_path, sql, env_extra=None, readonly=False, cwd=None):
     sql = session_settings + sql
     proc = subprocess.run(args, input=sql, capture_output=True, text=True, env=env, cwd=cwd)
     if proc.returncode != 0:
-        raise DuckError(f"duckdb exited {proc.returncode}: {proc.stderr.strip()[:1000]}")
+        # A CSV conversion error repeats the whole input row, which can hold a learner key.
+        err = "\n".join(line for line in proc.stderr.strip().splitlines() if not line.startswith("Original Line:"))
+        raise DuckError(f"duckdb exited {proc.returncode}: {err[:1000]}")
     return [row if row else [""] for row in csv.reader(io.StringIO(proc.stdout))]
 
 

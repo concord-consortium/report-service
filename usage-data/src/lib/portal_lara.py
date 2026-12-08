@@ -2,11 +2,29 @@
 the scratch table of raw learner keys the leak check matches against."""
 
 import os
+import re
 import time
 
 from lib import duck, gen_sql, keys, mysql_export
 
 RAW_KEYS_SOURCE = ("portal_learners", "learner_key_hash")
+
+
+class LoadError(Exception):
+    pass
+
+
+def run_on_exports(db_path, sql, **kw):
+    """duck.run for SQL that reads the export TSVs. DuckDB's errors quote the
+    values they fail on, and those can be raw keys or private text, so the
+    error is reduced to its kind and the file it names."""
+    try:
+        return duck.run(db_path, sql, **kw)
+    except duck.DuckError as e:
+        kind = re.search(r": ([A-Za-z ]+ Error):", str(e))
+        file = re.search(r"^\s*file = (\S+)", str(e), re.M)
+        raise LoadError(f"DuckDB failed reading the exports ({kind.group(1) if kind else 'error'}"
+                        f"{', in ' + os.path.basename(file.group(1)) if file else ''})") from None
 
 
 def build(conns, out_path, scratch_path, work_dir, hmac_key, log, allowlist=None):
@@ -30,7 +48,7 @@ def build(conns, out_path, scratch_path, work_dir, hmac_key, log, allowlist=None
         statements.append(gen_sql.load_sql(table, entry, os.path.join(tsv_dir, f"{table}.tsv")))
     statements.append("CHECKPOINT;")
     duck.create(out_path)
-    duck.run(out_path, "\n".join(statements) + "\n", env_extra=keys.pad_env(hmac_key))
+    run_on_exports(out_path, "\n".join(statements) + "\n", env_extra=keys.pad_env(hmac_key))
     log("load:portal-lara", f"{len(allowlist)} tables, {time.monotonic() - started:.1f}s")
 
     if RAW_KEYS_SOURCE[0] in allowlist:
@@ -47,6 +65,6 @@ def save_raw_keys(allowlist, tsv_dir, scratch_path):
     entry = allowlist[table]
     col = next(c for c in entry["columns"] if c["name"] == column)
     tsv = os.path.join(tsv_dir, f"{table}.tsv")
-    duck.run(scratch_path,
+    run_on_exports(scratch_path,
              f"CREATE OR REPLACE TABLE raw_keys AS SELECT DISTINCT lower(decode(from_base64(\"{col['name']}\"))) AS k "
              f"FROM {gen_sql.read_tsv(entry, tsv)} WHERE \"{col['name']}\" IS NOT NULL;\n")

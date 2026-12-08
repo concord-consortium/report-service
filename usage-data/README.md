@@ -71,7 +71,7 @@ Add `{"name": "FORCE_FAIL", "value": "1"}` to the environment to fail the run on
 
 ## When a run fails
 
-A run that fails before `publish` uploads nothing, so last month's files stay in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `setup` (the environment and DuckDB settings), `portal-lara` (a database export), `logs` (a month's copy or load), `sessions` (building the sessions table), `check:<name>` (one of the checks `log-counts`, `sessions`, `table-counts`, `columns`, `hash-shape` and `leaks`), `package` (building or verifying the files) or `publish` (the upload).
+A run that fails before `publish` uploads nothing, so last month's files stay in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `setup` (the environment and DuckDB settings), `smoke` (any check of a `MODE=smoke` run), `portal-lara` (a database export), `logs` (a month's copy or load), `sessions` (building the sessions table), `check:<name>` (one of the checks `log-counts`, `sessions`, `table-counts`, `columns`, `hash-shape` and `leaks`), `package` (building or verifying the files) or `publish` (the upload).
 
 The files upload in the order `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each tried twice. A failure partway leaves the earlier files from the new snapshot and the later ones from the old: the two databases' `snapshot_info` rows then differ, and the guide's opening block stops on that. Rerun the job; versions replaced in the last 7 days can also be restored from the bucket's version history.
 
