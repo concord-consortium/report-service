@@ -45,9 +45,19 @@ def storage_format(db_path):
                       readonly=True)
     tables = [r[0] for r in duck.run(db_path, "SELECT table_name FROM duckdb_tables() WHERE NOT internal;",
                                      readonly=True)]
-    sql = " UNION ".join(f"SELECT compression FROM pragma_storage_info('{t}') WHERE segment_type = 'VARCHAR'"
+    sql = " UNION ".join(f"SELECT DISTINCT compression FROM pragma_storage_info('{t}') WHERE segment_type = 'VARCHAR'"
                          for t in tables)
     return tag, sorted(r[0] for r in duck.run(db_path, sql + ";", readonly=True))
+
+
+class StorageAssertions:
+    def assert_zstd_format(self, db_path):
+        """The file is in the v1.5.0 format and its strings use zstd, or no
+        compression where a fixture's segment is too small for zstd to win."""
+        tag, comps = storage_format(db_path)
+        self.assertEqual(tag, "v1.5.0+", db_path)
+        self.assertIn("ZSTD", comps, db_path)
+        self.assertLessEqual(set(comps), {"ZSTD", "Uncompressed"}, db_path)
 
 
 def quiet_log(step, message):

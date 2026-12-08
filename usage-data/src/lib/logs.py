@@ -121,6 +121,6 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
         shutil.rmtree(dest)
         listed[mk] = (files, size)
         log(f"logs:{mk}", f"{files} files, {size / 1e9:.2f} GB, copy {copied - started:.0f}s, "
-                          f"load {time.monotonic() - copied:.0f}s")
+                          f"load {time.monotonic() - copied:.0f}s, database {os.path.getsize(db_path) / 1e9:.2f} GB")
     duck.run(db_path, "CHECKPOINT;")
     return listed

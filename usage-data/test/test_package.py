@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from helpers import TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log, storage_format
+from helpers import TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log, StorageAssertions
 from test_logs import MONTHS, local_lister, local_syncer
 
 from fixtures import make_parquet
@@ -42,7 +42,7 @@ class Recorder:
         self.calls.append(("put", uri, content_type))
 
 
-class PackageTest(unittest.TestCase):
+class PackageTest(StorageAssertions, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TempDir()
@@ -77,7 +77,7 @@ class PackageTest(unittest.TestCase):
 
     def test_files_stay_in_the_zstd_format_after_packaging(self):
         for f in (package.LOGS_FILE, package.PORTAL_LARA_FILE):
-            self.assertEqual(storage_format(self.path(f)), ("v1.5.0+", ["ZSTD"]), f)
+            self.assert_zstd_format(self.path(f))
 
     def test_rendered_docs_have_no_placeholder_and_show_the_counts(self):
         readme, guide = self.text["README.md"], self.text["DATA-GUIDE.md"]

@@ -291,7 +291,7 @@ The files are built for people who are not engineers. Each month comes with step
 - B) The same format, five files under dated folder names, no tarball.
 - C) The same format, five files under constant names, each database holding a `snapshot_info` table.
 
-**Decision**: Doug, 2026-12-06: C. Measured on 2025/02, the zstd format is 6.94 GB (0.99 times the Parquet), loads faster (104 s against 145 s), and a group-by query takes 1.4 s against 0.6 s. Forcing zstd on the default format stores strings uncompressed and is larger, so both files are created in the `v1.5.0` format, which needs DuckDB 1.5 or later to read. Constant names let scripts attach the files in place from S3 and read `snapshot_info` to see what they hold; a tarball would need about 400 GB of disk to pack and verify and about 270 GB on a user's machine.
+**Decision**: Doug, 2026-12-06: C. Measured on 2025/02, the zstd format is 6.94 GB (0.99 times the Parquet), loads faster (104 s against 145 s), and a group-by query takes 1.4 s against 0.6 s. Forcing zstd on the default format stores strings uncompressed and is larger, so both files are created in the `v1.5.0` format, which needs DuckDB 1.5 or later to read. `force_compression` is a debug setting, so writes use two supported ones instead, `disabled_compression_methods = 'dict_fsst,fsst,dictionary'` and `zstd_min_string_length = 1`, which leave zstd as DuckDB's own choice and gave a byte-identical file on test data. DuckDB 2.0 (2026-10-21) lists no new string compression in its release notes. Constant names let scripts attach the files in place from S3 and read `snapshot_info` to see what they hold; a tarball would need about 400 GB of disk to pack and verify and about 270 GB on a user's machine.
 
 ## Self-Review
 

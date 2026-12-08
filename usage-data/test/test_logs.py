@@ -5,7 +5,7 @@ import os
 import shutil
 import unittest
 
-from helpers import storage_format, FIXTURE_KEY, TEST_HMAC_KEY, TempDir, quiet_log
+from helpers import FIXTURE_KEY, StorageAssertions, TEST_HMAC_KEY, TempDir, quiet_log
 
 from fixtures import make_parquet
 from lib import duck, logs
@@ -36,7 +36,7 @@ class WindowTest(unittest.TestCase):
             logs.fill("SELECT '__MONTH__', __NFILES__", {"MONTH": "2025/01"})
 
 
-class LoadTest(unittest.TestCase):
+class LoadTest(StorageAssertions, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TempDir()
@@ -53,7 +53,7 @@ class LoadTest(unittest.TestCase):
         cls.tmp.__exit__(None, None, None)
 
     def test_strings_are_stored_with_zstd(self):
-        self.assertEqual(storage_format(self.db), ("v1.5.0+", ["ZSTD"]))
+        self.assert_zstd_format(self.db)
 
     def q(self, sql):
         return duck.run(self.db, sql, readonly=True)
