@@ -1,0 +1,136 @@
+import datetime
+import os
+import unittest
+
+from helpers import FIXTURE_KEY, TempDir
+
+from lib import checks, duck
+
+MONTHS = [datetime.date(2025, 1, 1), datetime.date(2025, 2, 1)]
+HASH = "a" * 64
+
+
+def make_logs(path, load_log_rows, events_per_month=None):
+    duck.run(path, "CREATE TABLE events (source_month VARCHAR, learner_key_hash VARCHAR, extras VARCHAR);"
+                   "CREATE TABLE load_log (source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, "
+                   "parquet_rows BIGINT, loaded_at TIMESTAMP);")
+    for month, rows, files, contributing, parquet_rows in load_log_rows:
+        n = (events_per_month or {}).get(month, rows)
+        duck.run(path, f"INSERT INTO load_log VALUES ('{month}', {rows}, {files}, {contributing}, {parquet_rows}, now());"
+                       f"INSERT INTO events SELECT '{month}', '{HASH}', '{{}}' FROM range({n});")
+
+
+CLEAN = [("2025/01", 3, 2, 2, 3), ("2025/02", 1, 1, 1, 1)]
+
+
+class LogCountsTest(unittest.TestCase):
+    def check(self, rows, **kw):
+        with TempDir() as d:
+            p = os.path.join(d, "l.duckdb")
+            make_logs(p, rows, **kw)
+            checks.log_counts(p, MONTHS)
+
+    def test_clean_passes(self):
+        self.check(CLEAN)
+
+    def test_missing_month_fails(self):
+        with self.assertRaisesRegex(checks.CheckFailed, "not the window"):
+            self.check(CLEAN[:1])
+
+    def test_rows_short_of_parquet_fail(self):
+        with self.assertRaisesRegex(checks.CheckFailed, "2025/02: 1 events loaded but the Parquet holds 2"):
+            self.check([CLEAN[0], ("2025/02", 1, 1, 1, 2)])
+
+    def test_file_that_contributed_nothing_fails(self):
+        with self.assertRaisesRegex(checks.CheckFailed, "2025/01: 1 files contributed rows but 2"):
+            self.check([("2025/01", 3, 2, 1, 3), CLEAN[1]])
+
+    def test_events_differing_from_load_log_fail(self):
+        with self.assertRaisesRegex(checks.CheckFailed, "events holds 2 rows but load_log says 3"):
+            self.check(CLEAN, events_per_month={"2025/01": 2})
+
+
+class PortalChecksTest(unittest.TestCase):
+    ALLOWLIST = {"t": {"db": "portal", "source": "t", "columns": [{"name": "id", "type": "BIGINT"},
+                                                                  {"name": "name", "type": "VARCHAR"}]}}
+
+    def db(self, d, sql):
+        p = os.path.join(d, "p.duckdb")
+        duck.run(p, sql)
+        return p
+
+    def test_exact_columns_clean_passes(self):
+        with TempDir() as d:
+            checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR);"), self.ALLOWLIST)
+
+    def test_extra_column_fails(self):
+        with TempDir() as d, self.assertRaisesRegex(checks.CheckFailed, r"extra \[\('t', 'notes'\)\]"):
+            checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR, notes VARCHAR);"), self.ALLOWLIST)
+
+    def test_extra_table_fails(self):
+        with TempDir() as d, self.assertRaisesRegex(checks.CheckFailed, "extra"):
+            checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR); CREATE TABLE u (x INT);"),
+                                 self.ALLOWLIST)
+
+    def test_view_or_macro_fails(self):
+        with TempDir() as d, self.assertRaisesRegex(checks.CheckFailed, "unexpected objects"):
+            checks.exact_columns(self.db(d, "CREATE TABLE t (id BIGINT, name VARCHAR); "
+                                            "CREATE MACRO leaky(x) AS x;"), self.ALLOWLIST)
+
+    def test_table_count_mismatch_fails(self):
+        with TempDir() as d:
+            p = self.db(d, "CREATE TABLE t AS SELECT range AS id, 'x' AS name FROM range(3);")
+            checks.table_counts(p, {"t": 3})
+            with self.assertRaisesRegex(checks.CheckFailed, "t: 3 rows written but 4 were read"):
+                checks.table_counts(p, {"t": 4})
+
+
+class HashAndLeakTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TempDir()
+        d = self.tmp.__enter__()
+        self.logs = os.path.join(d, "l.duckdb")
+        self.pl = os.path.join(d, "p.duckdb")
+        self.scratch = os.path.join(d, "s.duckdb")
+        make_logs(self.logs, CLEAN)
+        duck.run(self.pl, f"CREATE TABLE portal_learners (id BIGINT, learner_key_hash VARCHAR);"
+                          f"INSERT INTO portal_learners VALUES (1, '{HASH}'), (2, NULL);"
+                          f"CREATE TABLE lara_managed_interactives (id BIGINT, authored_urls VARCHAR[]);"
+                          f"INSERT INTO lara_managed_interactives VALUES (1, ['https://a.org/x']);")
+        duck.run(self.scratch, f"CREATE TABLE raw_keys AS SELECT '{FIXTURE_KEY}' AS k;")
+
+    def tearDown(self):
+        self.tmp.__exit__(None, None, None)
+
+    def test_clean_passes(self):
+        checks.hash_shape(self.logs, self.pl)
+        checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_non_hex_hash_fails(self):
+        duck.run(self.pl, "INSERT INTO portal_learners VALUES (3, 'NOT-A-HASH');")
+        with self.assertRaisesRegex(checks.CheckFailed, "portal_learners: 1 learner_key_hash"):
+            checks.hash_shape(self.logs, self.pl)
+
+    def test_uppercase_hash_fails(self):
+        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', '{'A' * 64}', '{{}}');")
+        with self.assertRaisesRegex(checks.CheckFailed, "events: 1 learner_key_hash"):
+            checks.hash_shape(self.logs, self.pl)
+
+    def test_key_planted_in_a_text_column_fails(self):
+        duck.run(self.logs, f"INSERT INTO events VALUES ('2025/01', NULL, "
+                            f"'{{\"url\": \"https://x.org/d/{FIXTURE_KEY.upper()}\"}}');")
+        with self.assertRaisesRegex(checks.CheckFailed, "events: 1 values contain a raw learner key"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_key_planted_in_a_list_element_fails(self):
+        duck.run(self.pl, f"INSERT INTO lara_managed_interactives VALUES (2, ['https://a.org', 'https://b.org/{FIXTURE_KEY}']);")
+        with self.assertRaisesRegex(checks.CheckFailed, "lara_managed_interactives: 1 values"):
+            checks.leaks([self.logs, self.pl], self.scratch)
+
+    def test_other_uuids_pass(self):
+        duck.run(self.logs, "INSERT INTO events VALUES ('2025/01', NULL, 'session 11111111-2222-4333-8444-555555555555');")
+        checks.leaks([self.logs, self.pl], self.scratch)
+
+
+if __name__ == "__main__":
+    unittest.main()

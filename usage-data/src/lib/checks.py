@@ -1,0 +1,95 @@
+"""The checks that must all pass before anything is uploaded. Each raises
+CheckFailed naming the month or table that failed."""
+
+from lib import duck, gen_sql, logs
+
+UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+HASH_RE = "^[0-9a-f]{64}$"
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def log_counts(logs_db, months):
+    """Each month's events equal its Parquet row count, every listed file
+    contributed rows, and the months are exactly the window."""
+    rows = duck.run(logs_db, "SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "
+                             "ORDER BY source_month;", readonly=True)
+    got = [r[0] for r in rows]
+    want = [logs.month_key(m) for m in months]
+    if got != want:
+        raise CheckFailed(f"load_log months {got} are not the window {want}")
+    for month, *counts in rows:
+        n, files, contributing, parquet_rows = (int(c) for c in counts)
+        if n != parquet_rows:
+            raise CheckFailed(f"{month}: {n} events loaded but the Parquet holds {parquet_rows} rows")
+        if contributing != files:
+            raise CheckFailed(f"{month}: {contributing} files contributed rows but {files} were listed")
+        actual = int(duck.scalar(logs_db, f"SELECT count(*) FROM events WHERE source_month = '{month}';",
+                                 readonly=True))
+        if actual != n:
+            raise CheckFailed(f"{month}: events holds {actual} rows but load_log says {n}")
+
+
+def table_counts(portal_lara_db, export_counts):
+    for table, n in export_counts.items():
+        got = int(duck.scalar(portal_lara_db, f'SELECT count(*) FROM "{table}";', readonly=True))
+        if got != n:
+            raise CheckFailed(f"{table}: {got} rows written but {n} were read")
+
+
+def exact_columns(portal_lara_db, allowlist, extra=None):
+    """Tables and columns equal the allowlist (plus extra), with no views,
+    macros or other objects."""
+    want = gen_sql.expected_columns(allowlist)
+    want.update(extra or {})
+    got = {(t, c): ty for t, c, ty in duck.run(
+        portal_lara_db, "SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE NOT internal;",
+        readonly=True)}
+    if got != want:
+        added = sorted(set(got) - set(want))
+        missing = sorted(set(want) - set(got))
+        changed = sorted(k for k in set(got) & set(want) if got[k] != want[k])
+        raise CheckFailed(f"columns differ from the allowlist: extra {added}, missing {missing}, retyped {changed}")
+    others = duck.run(portal_lara_db,
+                      "SELECT 'view ' || view_name FROM duckdb_views() WHERE NOT internal "
+                      "UNION ALL SELECT 'function ' || function_name FROM duckdb_functions() "
+                      "WHERE NOT internal AND function_type IN ('macro', 'table_macro') "
+                      "UNION ALL SELECT 'sequence ' || sequence_name FROM duckdb_sequences();", readonly=True)
+    if others:
+        raise CheckFailed(f"unexpected objects: {[r[0] for r in others]}")
+
+
+def hash_shape(logs_db, portal_lara_db):
+    for db, table in ((logs_db, "events"), (portal_lara_db, "portal_learners")):
+        bad = int(duck.scalar(db, f"SELECT count(*) FROM {table} WHERE learner_key_hash IS NOT NULL "
+                                  f"AND NOT regexp_matches(learner_key_hash, '{HASH_RE}');", readonly=True))
+        if bad:
+            raise CheckFailed(f"{table}: {bad} learner_key_hash values are not 64 lowercase hex characters")
+
+
+def leak_sql(table, columns, scratch_alias="scratch"):
+    """Counts UUID-shaped substrings of the table's text that are raw keys."""
+    parts = []
+    for name, dtype in columns:
+        parts.append(f'"{name}"' if dtype == "VARCHAR" else f'array_to_string("{name}", chr(31))')
+    return (f"SELECT count(*) FROM (SELECT unnest(regexp_extract_all(concat_ws(chr(31), {', '.join(parts)}), "
+            f"'{UUID_RE}')) AS u FROM \"{table}\") x WHERE lower(u) IN (SELECT k FROM {scratch_alias}.raw_keys);")
+
+
+def leaks(db_paths, scratch_path):
+    """No text value, list elements included, in any table of any file holds a raw secure key."""
+    scratch = scratch_path.replace("'", "''")
+    for db in db_paths:
+        cols = duck.run(db, "SELECT table_name, column_name, data_type FROM duckdb_columns() "
+                            "WHERE NOT internal AND data_type IN ('VARCHAR', 'VARCHAR[]') ORDER BY table_name, column_index;",
+                        readonly=True)
+        by_table = {}
+        for table, column, dtype in cols:
+            by_table.setdefault(table, []).append((column, dtype))
+        for table, columns in by_table.items():
+            n = int(duck.scalar(db, f"ATTACH '{scratch}' AS scratch (READ_ONLY);\n{leak_sql(table, columns)}",
+                                readonly=True))
+            if n:
+                raise CheckFailed(f"{table}: {n} values contain a raw learner key")
