@@ -37,6 +37,21 @@ After creating the stack, confirm the SNS subscription email sent to `FailureEma
 
 ## Run by hand
 
+The schedule runs `MODE=full` at 06:00 UTC on the 1st, for the previous month. To run it by hand, for a chosen last month and without uploading:
+
+```bash
+aws batch submit-job --job-name usage-data-dry-run \
+  --job-queue report-service-usage-data-queue \
+  --job-definition report-service-usage-data-job \
+  --container-overrides '{
+    "environment": [
+      {"name": "LAST_MONTH", "value": "2026-11"},
+      {"name": "DRY_RUN", "value": "1"}
+    ]}'
+```
+
+`DRY_RUN=1` runs every step through the archive's verification and stops before the upload and the delete. Leave it out to publish. A run on the same UTC day as an earlier one overwrites that day's archive.
+
 `MODE=smoke` proves the job's access without building an archive: the injected secrets, verified TLS and a read-only snapshot count on each database, one log file read, and a put and delete under `usage-data/` plus a small JSON result.
 
 ```bash
@@ -53,3 +68,40 @@ aws batch submit-job --job-name usage-data-smoke \
 ```
 
 Add `{"name": "FORCE_FAIL", "value": "1"}` to the environment to fail the run on purpose and check that the failure email arrives. Logs are in the `/aws/batch/job/report-service-usage-data` log group.
+
+## When a run fails
+
+A failed run uploads nothing and deletes nothing, so the previous archive stays in place. The failure email gives the job id and Batch's status reason. The log's last line is `[failed] <step>: <error>`, naming the step: `portal-lara` (a database export), `logs` (a month's copy or load), `checks` (a count, column, hash or leak check), `package` (building or verifying the archive) or `publish` (the upload).
+
+## Access
+
+People read the archive through the `usage-data` IAM group, whose policy `AllowReadCcAlldataUsageData` allows listing `cc-alldata/usage-data/` and reading the objects under it, as `AllowReadCcAlldataHbsUsageData` does for the HBS data. Create the `report-service-usage-data-access` stack from `access.yml` once (it has no parameters, and needs `CAPABILITY_NAMED_IAM`), then add people to the group in IAM. A user already in IAM's limit of 10 groups gets the policy attached directly.
+
+## Retention
+
+The job deletes the previous archive after each upload. `cc-alldata` is versioned, so this lifecycle rule removes the deleted copies, and any incomplete multipart upload, after 7 days:
+
+```json
+{
+  "ID": "usage-data noncurrent versions after 7 days",
+  "Filter": {"Prefix": "usage-data/"},
+  "Status": "Enabled",
+  "NoncurrentVersionExpiration": {"NoncurrentDays": 7},
+  "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+}
+```
+
+`put-bucket-lifecycle-configuration` replaces the bucket's whole configuration, so read it with `aws s3api get-bucket-lifecycle-configuration --bucket cc-alldata`, add this rule beside the existing ones, write the result back, and read it again to confirm every rule is there.
+
+## Tests
+
+The tests drive the real code against fixtures: a MySQL 8 container with TLS for the exports, and small Parquet months for the logs. They need the DuckDB CLI (the version the Dockerfile pins), the `mysql` client, Docker and Python 3.
+
+```bash
+cd test
+eval "$(./start-mysql.sh)"
+python3 -m unittest discover -s . -t .
+./stop-mysql.sh
+```
+
+Without `MYSQL_TEST_HOST` set, the database tests are skipped locally; in CI they fail instead.
