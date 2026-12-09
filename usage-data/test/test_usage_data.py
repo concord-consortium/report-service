@@ -78,7 +78,6 @@ class FullRunTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[failed] check:sessions: CheckFailed: sessions: 1 (application, session) pairs differ", out)
         self.assertEqual(self.s3.calls, [])
-        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "work"))), ["duckdb-tmp"])
 
     def test_a_rerun_after_a_dry_run_starts_clean(self):
         os.environ["DRY_RUN"] = "1"

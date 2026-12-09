@@ -178,11 +178,7 @@ def full(current):
     pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
     out = os.path.join(WORK_DIR, "out")
     discard(logs_db, pl_db, out)
-    try:
-        build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db)
-    except BaseException:
-        discard(logs_db, pl_db, out, os.path.join(WORK_DIR, "raw"), os.path.join(WORK_DIR, "tsv"))
-        raise
+    build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db)
 
 
 def build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db):
@@ -220,8 +216,7 @@ def main():
     log("start", f"mode {mode}, image {os.environ.get('IMAGE_TAG', 'unknown')}")
     current = ["setup"]
     try:
-        os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
-        os.chmod(WORK_DIR, 0o700)
+        os.makedirs(WORK_DIR, exist_ok=True)
         memory_limit = duck.configure(os.path.join(WORK_DIR, "duckdb-tmp"), os.environ.get("DUCKDB_MEMORY_LIMIT"))
         log("duckdb", f"memory_limit {memory_limit}, container {duck.container_memory() / 2**30:.1f} GiB")
         check_env()
