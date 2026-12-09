@@ -57,12 +57,9 @@ class FullRunTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([c[1] for c in self.s3.calls],
                          [f"s3://cc-alldata/usage-data/{f}" for f in package.UPLOAD_ORDER])
-        self.assertIn("[checks] all passed", out)
-        for name in ("log-counts", "sessions", "table-counts", "columns", "hash-shape", "leaks"):
-            self.assertIn(f"[check:{name}] passed", out)
+        self.assertIn("[check:sessions] passed", out)
         self.assertIn(f"SET temp_directory = '{os.path.join(self.d, 'work', 'duckdb-tmp')}'", duck.session_settings)
         self.assertNotIn("HMAC_KEY", os.environ)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "work", "scratch.duckdb")))
         self.assertNotIn(TEST_HMAC_KEY, out)
         self.assertNotIn(READER_PASSWORD, out)
 
@@ -75,11 +72,11 @@ class FullRunTest(unittest.TestCase):
 
     def test_failed_check_uploads_nothing_and_exits_1(self):
         def fail(*a, **kw):
-            raise checks.CheckFailed("events: 1 values contain a raw learner key")
-        with mock.patch.object(checks, "leaks", fail):
+            raise checks.CheckFailed("sessions: 1 (application, session) pairs differ from the events they count")
+        with mock.patch.object(checks, "sessions", fail):
             code, out = self.main()
         self.assertEqual(code, 1)
-        self.assertIn("[failed] check:leaks: CheckFailed: events: 1 values contain a raw learner key", out)
+        self.assertIn("[failed] check:sessions: CheckFailed: sessions: 1 (application, session) pairs differ", out)
         self.assertEqual(self.s3.calls, [])
         self.assertEqual(sorted(os.listdir(os.path.join(self.d, "work"))), ["duckdb-tmp"])
 

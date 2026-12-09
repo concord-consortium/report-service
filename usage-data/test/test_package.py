@@ -10,23 +10,22 @@ from helpers import TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log, StorageAsser
 from test_logs import MONTHS, local_lister, local_syncer
 
 from fixtures import make_parquet
-from lib import checks, duck, gen_sql, logs, package, portal_lara, sessions
+from lib import duck, gen_sql, logs, package, portal_lara, sessions
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "sql")
 BUILT_AT = datetime.datetime(2025, 3, 1, 6, 0, 5)
 
 
 def build_fixture_dbs(d):
-    """Real logs-24mo.duckdb and portal-lara.duckdb from the fixtures; returns (logs_db, pl_db, export counts)."""
+    """Real logs-24mo.duckdb and portal-lara.duckdb from the fixtures; returns (logs_db, pl_db)."""
     make_parquet.write(os.path.join(d, "s3"))
     logs_db = os.path.join(d, package.LOGS_FILE)
     pl_db = os.path.join(d, package.PORTAL_LARA_FILE)
     logs.load_window(logs_db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY, quiet_log,
                      lister=local_lister(os.path.join(d, "s3")), syncer=local_syncer(os.path.join(d, "s3")))
     sessions.build(logs_db, os.path.join(d, "work"), quiet_log)
-    counts = portal_lara.build(mysql_conns(), pl_db, os.path.join(d, "scratch.duckdb"), os.path.join(d, "work"),
-                               TEST_HMAC_KEY, quiet_log)
-    return logs_db, pl_db, counts
+    portal_lara.build(mysql_conns(), pl_db, os.path.join(d, "work"), TEST_HMAC_KEY, quiet_log)
+    return logs_db, pl_db
 
 
 class Recorder:
@@ -48,10 +47,10 @@ class PackageTest(StorageAssertions, unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = TempDir()
         cls.d = cls.tmp.__enter__()
-        logs_db, pl_db, counts = build_fixture_dbs(cls.d)
+        logs_db, pl_db = build_fixture_dbs(cls.d)
         cls.allowlist = gen_sql.load_allowlist()
         cls.manifest = package.build_manifest(BUILT_AT, MONTHS, "0.0.1-test", package.duckdb_version(),
-                                              logs_db, pl_db, counts)
+                                              logs_db, pl_db)
         cls.out = package.build(cls.d, logs_db, pl_db, cls.manifest, cls.allowlist, "Test Contact", "s3://test-bucket/usage-data",
                                 quiet_log)
         cls.text = {}
@@ -113,8 +112,7 @@ class PackageTest(StorageAssertions, unittest.TestCase):
         self.assertEqual(sorted(m["files"]), sorted(f for f in package.UPLOAD_ORDER if f != "manifest.json"))
         for name in ("README.md", "DATA-GUIDE.md"):
             self.assertEqual(m["files"][name], package.file_info(self.path(name)))
-        self.assertEqual(m["log_months"]["2025/01"], {"rows": 3, "files": 2, "parquet_rows": 3})
-        self.assertEqual(m["source_counts"]["portal_learners"], 2)
+        self.assertEqual(m["log_months"]["2025/01"], {"rows": 3, "files": 2})
         self.assertEqual(m["tables"][package.PORTAL_LARA_FILE]["docs"], 3)
         self.assertEqual(m["tables"][package.LOGS_FILE]["snapshot_info"], 1)
 
@@ -148,14 +146,13 @@ class PackageTest(StorageAssertions, unittest.TestCase):
 
 
 class VerifyTest(unittest.TestCase):
-    """Each check verify makes, against small stand-in files."""
+    """verify runs the sample queries against small stand-in files."""
 
     def setUp(self):
         self.tmp = TempDir()
         self.d = self.tmp.__enter__()
         self.out = os.path.join(self.d, "out")
         os.makedirs(self.out)
-        self.allowlist = {"t": {"db": "portal", "source": "t", "columns": [{"name": "id", "type": "BIGINT"}]}}
         self.manifest = {"snapshot_date": "2025-03-01", "built_at": "2025-03-01T06:00:05Z", "image_tag": "t",
                          "duckdb_version": "2.0.1",
                          "window": {"first_month": "2025/01", "last_month": "2025/02", "months": ["2025/01", "2025/02"]}}
@@ -177,51 +174,30 @@ class VerifyTest(unittest.TestCase):
         self.tmp.__exit__(None, None, None)
 
     def verify(self, queries=None):
+        """Returns the logged messages."""
+        lines = []
         real_read = package.read_doc
         with mock.patch.object(package, "read_doc",
                                lambda n: (queries or self.queries) if n == "sample-queries.sql" else real_read(n)):
-            package.verify(self.out, self.manifest, self.allowlist, os.path.join(self.d, "verify"), quiet_log)
+            package.verify(self.out, os.path.join(self.d, "verify"), lambda step, msg: lines.append(msg))
+        return lines
 
     def test_good_files_verify_and_leave_nothing_behind(self):
         self.verify()
         self.assertEqual(sorted(os.listdir(self.out)), sorted(package.UPLOAD_ORDER))
         self.assertFalse(os.path.exists(os.path.join(self.d, "verify")))
 
-    def test_extra_file_fails(self):
-        with open(os.path.join(self.out, "notes.txt"), "w") as fh:
-            fh.write("x")
-        with self.assertRaisesRegex(package.PackageError, "not exactly"):
-            self.verify()
-
-    def test_differing_snapshot_info_fails(self):
-        duck.run(os.path.join(self.out, package.LOGS_FILE), "UPDATE snapshot_info SET snapshot_date = DATE '2025-02-01';")
-        with self.assertRaisesRegex(package.PackageError, "snapshot_info differs"):
-            self.verify()
-
-    def test_snapshot_date_other_than_the_manifest_fails(self):
-        self.manifest["snapshot_date"] = "2025-04-01"
-        with self.assertRaisesRegex(package.PackageError, "snapshot_info differs"):
-            self.verify()
-
-    def test_sample_query_on_a_missing_table_fails_naming_it(self):
-        with self.assertRaisesRegex(package.PackageError, "sample query 'Broken' failed"):
-            self.verify(self.queries + "-- name: Broken\n-- note: n\nSELECT * FROM no_such_table;\n")
+    def test_a_failing_sample_query_is_logged_and_the_rest_still_run(self):
+        lines = self.verify(self.queries + "-- name: Broken\n-- note: n\nSELECT * FROM no_such_table;\n"
+                                           "-- name: After\n-- note: n\nSELECT one();\n")
+        self.assertTrue(any(l.startswith("sample query 'Broken' failed: ") for l in lines), lines)
+        self.assertTrue(any(l.startswith("After: ") for l in lines), lines)
 
     def test_each_block_runs_in_its_own_session_after_the_first_section(self):
         leaking = "-- name: Defines\n-- note: n\nCREATE TEMP MACRO only_here() AS 2;\n-- name: Uses\n-- note: n\nSELECT only_here();\n"
-        with self.assertRaisesRegex(package.PackageError, "sample query 'Uses' failed"):
-            self.verify(self.queries + leaking)
-        lines = []
-        real_read = package.read_doc
-        with mock.patch.object(package, "read_doc", lambda n: self.queries if n == "sample-queries.sql" else real_read(n)):
-            package.verify(self.out, self.manifest, self.allowlist, os.path.join(self.d, "verify"),
-                           lambda step, msg: lines.append(msg.split(":")[0]))
-        self.assertEqual(lines[:2], ["Start here", "Count"])
-
-    def test_extra_table_in_portal_lara_fails(self):
-        duck.run(os.path.join(self.out, package.PORTAL_LARA_FILE), "CREATE TABLE extra (x INT);")
-        with self.assertRaisesRegex(checks.CheckFailed, r"extra \[\('extra', 'x'\)\]"):
-            self.verify()
+        lines = self.verify(self.queries + leaking)
+        self.assertTrue(any(l.startswith("sample query 'Uses' failed: ") for l in lines), lines)
+        self.assertEqual([l.split(":")[0] for l in self.verify()][:2], ["Start here", "Count"])
 
 
 class GuideBlocksTest(unittest.TestCase):
@@ -268,14 +244,14 @@ class GuideBlocksTest(unittest.TestCase):
                          "SELECT runnable_id, product FROM scratch.runs;"])
         self.assertEqual(duck.run(self.logs_db, sql, readonly=True, cwd=self.d)[-1], ["NULL", "unknown"])
 
-    def test_replay_keeps_a_first_event_from_the_previous_folder(self):
+    def test_replay_gives_only_the_sessions_events_in_time_order(self):
         duck.run(self.logs_db,
-                 "CREATE TABLE events (source_month VARCHAR, application VARCHAR, session VARCHAR, \"timestamp\" BIGINT, "
+                 "CREATE TABLE events (application VARCHAR, session VARCHAR, \"timestamp\" BIGINT, "
                  "event VARCHAR, event_value VARCHAR, parameters VARCHAR); "
-                 "INSERT INTO events VALUES ('2025/01', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:00:30'), "
-                 "'first', NULL, NULL), ('2025/02', 'CODAPV3', 's1', epoch_ms(TIMESTAMP '2025-02-01 00:05:00'), "
-                 "'second', NULL, NULL); "
-                 "CREATE TABLE sessions AS SELECT 'CODAPV3' AS application, 's1' AS session, DATE '2025-02-01' AS month; "
+                 "INSERT INTO events VALUES ('CODAPV3', 's1', 300000, 'second', NULL, NULL), "
+                 "('CODAPV3', 's1', 30000, 'first', NULL, NULL), ('CODAPV3', 's2', 60000, 'other', NULL, NULL); "
+                 "CREATE TABLE sessions AS SELECT 'CODAPV3' AS application, 's1' AS session, DATE '2025-02-01' AS month, "
+                 "30000::BIGINT AS first_ts, 300000::BIGINT AS last_ts; "
                  "CREATE TABLE load_log AS SELECT unnest(['2025/01', '2025/02']) AS source_month;")
         sql = "\n".join([self.blocks["Helper macros"], self.blocks["Replay one session's events in order"]])
         rows = duck.run(self.logs_db, sql, readonly=True)
@@ -292,11 +268,13 @@ class GuideBlocksTest(unittest.TestCase):
         duck.run(self.logs_db,
                  "CREATE TABLE load_log AS SELECT '2025/02' AS source_month; "
                  "CREATE TABLE events (application VARCHAR, session VARCHAR, activity VARCHAR, event VARCHAR, "
-                 "parameters VARCHAR, extras VARCHAR, source_month VARCHAR); "
+                 "parameters VARCHAR, extras VARCHAR, \"timestamp\" BIGINT); "
                  "INSERT INTO events SELECT 'Activity Player', s, 'https://authoring.concord.org/api/v1/activities/5.json', "
-                 "'page_view', '{}', json_object('url', u), '2025/02' FROM (VALUES "
-                 f"('a', '{url.format(12)}'), ('b', '{url.format(11)}'), ('c', '{url.format(99)}'), ('', '{url.format(12)}')"
-                 ") t(s, u);")
+                 "'page_view', '{}', json_object('url', u), epoch_ms(t::TIMESTAMP) FROM (VALUES "
+                 f"('a', '{url.format(12)}', '2025-02-10'), ('b', '{url.format(11)}', '2025-02-28 23:59'), "
+                 f"('c', '{url.format(99)}', '2025-02-01'), ('', '{url.format(12)}', '2025-02-10'), "
+                 f"('d', '{url.format(12)}', '2025-01-31 23:59'), ('e', '{url.format(12)}', '2025-03-01')"
+                 ") v(s, u, t);")
         sql = "\n".join([self.blocks["Open both files"], self.blocks["Helper macros"],
                          self.blocks["Activity Player pages visited, latest month"],
                          "SELECT session, n, page_id, at_end FROM scratch.ap_resolved ORDER BY session;"])

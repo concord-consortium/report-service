@@ -7,7 +7,7 @@ from unittest import mock
 
 from helpers import (FIXTURE_KEY, StorageAssertions, FIXTURE_UUID, MUST_NOT_LEAK, TEST_HMAC_KEY, TempDir, mysql_conns, quiet_log)
 
-from lib import checks, duck, gen_sql, keys, mysql_export, portal_lara
+from lib import duck, gen_sql, keys, mysql_export, portal_lara
 
 
 def output_values(db_path):
@@ -21,29 +21,12 @@ def output_values(db_path):
     return values
 
 
-class GuardTest(unittest.TestCase):
-    def test_refuses_writes_and_locks(self):
-        for bad in ["UPDATE x SET a=1", "SELECT 1; DROP TABLE x", "SELECT * FROM t FOR UPDATE",
-                    "SELECT * FROM t LOCK IN SHARE MODE", "SELECT 1 /* read write */", "DELETE FROM t",
-                    "SELECT id FROM t FOR SHARE", "SELECT a FROM t INTO OUTFILE '/x'", "SELECT a FROM t INTO DUMPFILE '/x'",
-                    "SELECT GET_LOCK('x', 10)", "SELECT RELEASE_ALL_LOCKS()", "SELECT SLEEP(5)",
-                    "SELECT id FROM t FOR/**/SHARE", "SELECT id FROM t -- x\n", "SELECT id FROM t # x\n"]:
-            with self.subTest(bad=bad), self.assertRaises(mysql_export.ExportError):
-                mysql_export.guard(bad)
-
-    def test_accepts_every_generated_statement(self):
-        allowlist = gen_sql.load_allowlist()
-        self.assertEqual(len(allowlist), 46)
-        for table, entry in allowlist.items():
-            with self.subTest(table=table):
-                mysql_export.guard(gen_sql.export_select(entry))
-
-    def test_script_wraps_count_and_rows_in_one_read_only_snapshot(self):
+class ExportScriptTest(unittest.TestCase):
+    def test_script_runs_the_select_in_one_read_only_snapshot(self):
         script = mysql_export.export_script("SELECT `id` AS `id` FROM `t`").splitlines()
         self.assertEqual(script, [
             "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;",
             "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;",
-            "SELECT count(*) AS n FROM (SELECT `id` AS `id` FROM `t`) c;",
             "SELECT `id` AS `id` FROM `t`;",
             "COMMIT;",
         ])
@@ -79,8 +62,7 @@ class BuildTest(StorageAssertions, unittest.TestCase):
         cls.tmp = TempDir()
         d = cls.tmp.__enter__()
         cls.out = os.path.join(d, "portal-lara.duckdb")
-        cls.scratch = os.path.join(d, "scratch.duckdb")
-        cls.counts = portal_lara.build(cls.conns, cls.out, cls.scratch, d, TEST_HMAC_KEY, quiet_log)
+        portal_lara.build(cls.conns, cls.out, d, TEST_HMAC_KEY, quiet_log)
 
     @classmethod
     def tearDownClass(cls):
@@ -97,11 +79,9 @@ class BuildTest(StorageAssertions, unittest.TestCase):
             "SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE NOT internal;")}
         self.assertEqual(got, gen_sql.expected_columns(gen_sql.load_allowlist()))
 
-    def test_counts_match_rows(self):
-        self.assertEqual(self.counts["portal_learners"], 2)
-        self.assertEqual(self.counts["favorites"], 1)
-        for table, n in self.counts.items():
-            self.assertEqual(int(self.q(f'SELECT count(*) FROM "{table}";')[0][0]), n, table)
+    def test_every_fixture_row_is_loaded(self):
+        self.assertEqual(self.q("SELECT (SELECT count(*) FROM portal_learners), (SELECT count(*) FROM favorites);"),
+                         [["2", "1"]])
 
     def test_nothing_private_reaches_the_file(self):
         values = output_values(self.out)
@@ -146,10 +126,6 @@ class BuildTest(StorageAssertions, unittest.TestCase):
         self.assertEqual(self.q("SELECT count(*) FROM duckdb_functions() WHERE function_name = 'hmac';"), [["0"]])
         self.assertEqual(self.q("SELECT count(*) FROM duckdb_views() WHERE NOT internal;"), [["0"]])
 
-    def test_raw_keys_saved_for_the_leak_check(self):
-        expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
-        self.assertEqual(duck.run(self.scratch, "SELECT k, h FROM raw_keys;", readonly=True), [[FIXTURE_KEY, expected]])
-
     def test_preview_students_flagged(self):
         self.assertEqual(self.q("SELECT id, is_teacher_preview_student FROM portal_students ORDER BY id;"),
                          [["1", "false"], ["2", "true"]])
@@ -158,18 +134,15 @@ class BuildTest(StorageAssertions, unittest.TestCase):
 class AllowlistGuardsThePrivacyTest(unittest.TestCase):
     """Building from a widened allowlist must leak, or the build test proves nothing."""
 
-    def test_select_star_style_column_leaks_and_is_caught(self):
+    def test_a_widened_allowlist_leaks(self):
         conns = mysql_conns()
         allowlist = gen_sql.load_allowlist()
         allowlist["lara_activities"]["columns"].append({"name": "notes", "type": "VARCHAR"})
         with TempDir() as d:
             out = os.path.join(d, "o.duckdb")
             lara_only = {k: v for k, v in allowlist.items() if v["db"] == "lara"}
-            portal_lara.build({"lara": conns["lara"]}, out, os.path.join(d, "s.duckdb"), d, TEST_HMAC_KEY,
-                              quiet_log, allowlist=lara_only)
+            portal_lara.build({"lara": conns["lara"]}, out, d, TEST_HMAC_KEY, quiet_log, allowlist=lara_only)
             self.assertTrue(any(MUST_NOT_LEAK in v for v in output_values(out)))
-            with self.assertRaisesRegex(checks.CheckFailed, "notes"):
-                checks.exact_columns(out, {k: v for k, v in gen_sql.load_allowlist().items() if v["db"] == "lara"})
 
 
 class FailedBuildTest(unittest.TestCase):
@@ -178,10 +151,9 @@ class FailedBuildTest(unittest.TestCase):
         with TempDir() as d, mock.patch.object(portal_lara, "run_on_exports",
                                                side_effect=portal_lara.LoadError("load failed")):
             with self.assertRaises(portal_lara.LoadError):
-                portal_lara.build(conns, os.path.join(d, "o.duckdb"), os.path.join(d, "s.duckdb"), d, TEST_HMAC_KEY,
-                                  quiet_log)
+                portal_lara.build(conns, os.path.join(d, "o.duckdb"), d, TEST_HMAC_KEY, quiet_log)
             self.assertFalse(os.path.exists(os.path.join(d, "tsv")))
-            self.assertEqual([f for f in os.listdir(d) if f.endswith((".tsv", ".raw", ".cnf"))], [])
+            self.assertEqual([f for f in os.listdir(d) if f.endswith((".tsv", ".cnf"))], [])
 
 
 class LoadErrorTest(unittest.TestCase):

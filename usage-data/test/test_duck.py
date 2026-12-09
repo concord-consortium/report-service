@@ -85,9 +85,9 @@ class ErrorTextTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": d}):
                 self.assertEqual(duck.run(":memory:", "SELECT 42;"), [["42"]])
 
-    def test_the_jobs_own_messages_survive(self):
-        self.assertEqual(duck.loggable("Invalid Input Error: file count mismatch 2025/02\n"),
-                         "Invalid Input Error: file count mismatch 2025/02")
+    def test_a_message_without_values_survives(self):
+        self.assertEqual(duck.loggable("Out of Memory Error: could not allocate block of size 256.0 KiB\n"),
+                         "Out of Memory Error: could not allocate block of size 256.0 KiB")
 
 
 if __name__ == "__main__":

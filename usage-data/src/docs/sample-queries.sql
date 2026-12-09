@@ -21,6 +21,8 @@ CREATE OR REPLACE TEMP MACRO last12_date() AS strptime(last12_month() || '/01', 
 -- latest_month() is the latest log folder, which can also hold the next month's first minute of events.
 CREATE OR REPLACE TEMP MACRO latest_month() AS (SELECT max(source_month) FROM load_log);
 CREATE OR REPLACE TEMP MACRO latest_date() AS strptime(latest_month() || '/01', '%Y/%m/%d')::DATE;
+CREATE OR REPLACE TEMP MACRO ms(d) AS epoch_ms(d::TIMESTAMP);
+CREATE OR REPLACE TEMP MACRO in_month(ts, d) AS ts >= ms(d) AND ts < ms(d + INTERVAL 1 MONTH);
 CREATE OR REPLACE TEMP MACRO school_year(t) AS
   CASE WHEN month(t) >= 8 THEN year(t) || '-' || right((year(t) + 1)::VARCHAR, 2)
        ELSE (year(t) - 1) || '-' || right(year(t)::VARCHAR, 2) END;
@@ -160,14 +162,14 @@ SELECT DISTINCT page_id, embeddable_type, embeddable_id, via, embed_key(u) AS ke
 FROM u WHERE embed_key(u) IS NOT NULL AND embed_key(u) <> '' AND (via = 'direct' OR is_product_key(embed_key(u)));
 
 -- name: Activity Player pages visited, latest month
--- note: Each distinct activity and page an Activity Player session logged in the latest log folder, resolved to a LARA
+-- note: Each distinct activity and page an Activity Player session logged in the latest month, resolved to a LARA
 --   activity and visible page, with at_end true on the activity's end page. A hidden page, or a page id the activity
---   doesn't have, stays unresolved. Change latest_month() to a range to widen it; a whole year takes minutes.
+--   doesn't have, stays unresolved. Change the in_month() filter to a range to widen it; a whole year takes minutes.
 CREATE OR REPLACE TABLE scratch.ap_resolved AS
 WITH e AS (
   SELECT session, activity, event_key(event) AS k, parameters, extras,
     replace(replace(coalesce(jx(extras, '$.url'), ''), 'amp%3B', ''), '&amp;', '&') AS ap_url
-  FROM events WHERE application = 'Activity Player' AND session <> '' AND source_month = latest_month()
+  FROM events WHERE application = 'Activity Player' AND session <> '' AND in_month("timestamp", latest_date())
 ), i AS (
   SELECT DISTINCT session,
     regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(activities|sequences)/\d+\.json$', 1) AS kind,
@@ -257,7 +259,7 @@ SELECT application,
        ELSE nullif(regexp_extract(event_value, 'name:\s*"?([^",}]+)', 1), '') END AS plugin,
   count(DISTINCT nullif(session, '')) AS sessions
 FROM events
-WHERE source_month = latest_month()
+WHERE in_month("timestamp", latest_date())
   AND ((application = 'CODAPV3' AND event_key(event) = 'Add Plugin') OR (application = 'CODAP' AND event_key(event) = 'addGame'))
 GROUP BY 1, 2 ORDER BY sessions DESC;
 
@@ -269,7 +271,7 @@ SELECT application,
              ELSE regexp_extract(event, '^Create (\w+) component', 1) END) AS component,
   count(*) AS creates, count(DISTINCT nullif(session, '')) AS sessions
 FROM events
-WHERE source_month = latest_month()
+WHERE in_month("timestamp", latest_date())
   AND ((application = 'CODAPV3' AND event_key(event) = 'Create component')
     OR (application = 'CODAP' AND regexp_matches(event, '^Create \w+ component')))
 GROUP BY 1, 2 ORDER BY creates DESC;
@@ -296,13 +298,12 @@ GROUP BY 1 ORDER BY 2 DESC;
 
 -- name: Replay one session's events in order
 -- note: Put an application and session id in place of the one picked here. Order by timestamp, never by row order.
---   Reading from the month before the session's first month on keeps it from searching all of events, and still
---   finds a first event that arrived in the previous month's folder.
+--   Limiting timestamp to the session's first and last events keeps it from searching all of events.
 WITH pick AS (
-  SELECT application, session, strftime(month - INTERVAL 1 MONTH, '%Y/%m') AS from_month
+  SELECT application, session, first_ts, last_ts
   FROM sessions WHERE application = 'CODAPV3' AND month = latest_date() LIMIT 1
 )
 SELECT epoch_ms(e."timestamp") AS utc_time, e.event, e.event_value, e.parameters
 FROM events e JOIN pick p ON e.application = p.application AND e.session = p.session
-WHERE e.source_month >= (SELECT from_month FROM pick)
+WHERE e."timestamp" BETWEEN (SELECT first_ts FROM pick) AND (SELECT last_ts FROM pick)
 ORDER BY e."timestamp";

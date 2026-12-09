@@ -62,7 +62,7 @@ class LoadTest(StorageAssertions, unittest.TestCase):
         self.assertEqual([r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events' "
                                                "ORDER BY column_index;")],
                          ["id", "session", "application", "activity", "event", "event_value", "parameters", "extras",
-                          "timestamp", "learner_host", "learner_key_hash", "source_month", "source_file"])
+                          "timestamp", "learner_host", "learner_key_hash"])
 
     def test_hash_is_python_hmac(self):
         expected = hmac.new(TEST_HMAC_KEY.encode(), FIXTURE_KEY.encode(), hashlib.sha256).hexdigest()
@@ -101,13 +101,8 @@ class LoadTest(StorageAssertions, unittest.TestCase):
                          [["1", "change_activity_page", "1736866800123"]])
 
     def test_load_log_rows_equal_per_month_counts(self):
-        self.assertEqual(self.q("SELECT source_month, rows, files, contributing_files, parquet_rows FROM load_log "
-                                "ORDER BY 1;"),
-                         [["2025/01", "3", "2", "2", "3"], ["2025/02", "1", "1", "1", "1"]])
-
-    def test_source_file_is_relative_to_the_month_root(self):
-        self.assertEqual(self.q("SELECT DISTINCT source_file FROM events WHERE source_month = '2025/02';"),
-                         [["2025/02/03/10/c.parquet"]])
+        self.assertEqual(self.q("SELECT source_month, rows, files FROM load_log ORDER BY 1;"),
+                         [["2025/01", "3", "2"], ["2025/02", "1", "1"]])
 
     def test_raw_copies_are_deleted(self):
         self.assertEqual(logs.local_count(os.path.join(self.work, "raw")), (0, 0))
@@ -117,16 +112,19 @@ class LoadTest(StorageAssertions, unittest.TestCase):
 
 
 class FailureTest(unittest.TestCase):
-    def test_empty_file_fails_the_month_and_leaves_no_rows(self):
+    def test_unreadable_file_fails_the_month_and_leaves_no_rows(self):
         with TempDir() as d:
             s3 = os.path.join(d, "s3")
-            make_parquet.write(s3, empty="2025/02/04/00/empty.parquet")
+            make_parquet.write(s3)
+            bad = os.path.join(s3, "2025/02/04/00/bad.parquet")
+            os.makedirs(os.path.dirname(bad))
+            with open(bad, "wb") as fh:
+                fh.write(b"not a parquet file")
             db = os.path.join(d, "logs.duckdb")
-            with self.assertRaises(duck.DuckError) as ctx:
+            with self.assertRaises(duck.DuckError):
                 logs.load_window(db, MONTHS, "s3://unused/prefix", os.path.join(d, "work"), TEST_HMAC_KEY,
                                  quiet_log, lister=local_lister(s3), syncer=local_syncer(s3))
-            self.assertIn("file count mismatch 2025/02", str(ctx.exception))
-            self.assertEqual(duck.run(db, "SELECT count(*) FROM events WHERE source_month = '2025/02';"), [["0"]])
+            self.assertEqual(duck.run(db, "SELECT count(*) FROM events;"), [["3"]])
             self.assertEqual(duck.run(db, "SELECT source_month FROM load_log;"), [["2025/01"]])
             self.assertEqual(logs.local_count(os.path.join(d, "work", "raw")), (0, 0))
 

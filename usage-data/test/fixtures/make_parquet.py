@@ -50,13 +50,11 @@ MONTHS = {
 }
 
 
-def write(root, months=MONTHS, empty=None):
-    """Writes the months under root/YYYY/MM/...; empty names a relative path to write with no rows."""
+def write(root, months=MONTHS):
+    """Writes the months under root/YYYY/MM/..."""
     for month, files in months.items():
         for rel, rows in files.items():
             write_file(os.path.join(root, month, rel), rows)
-    if empty:
-        write_file(os.path.join(root, empty), [])
 
 
 def write_file(path, rows):

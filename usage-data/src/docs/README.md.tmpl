@@ -13,7 +13,7 @@ ${checksums_block}The data is for Concord staff answering questions about how ou
 | `logs-24mo.duckdb` | ${logs_size} | ${event_rows} logged events from Concord's browser products (CODAP, SageModeler, the Activity Player, CLUE, Geniventure, the Class Dashboard and others), as the log ingester collected them, less usernames, the client clock and learner keys, and a `sessions` table with one row per session | How many sessions each product had, what people did in them, how long they lasted |
 | `portal-lara.duckdb` | about ${portal_lara_size} | A copy of the Learn Portal and LARA authoring databases with no student or teacher names, emails, logins or free text | How many students, classes, teachers and schools used an activity, where, and in which school year |
 | `DATA-GUIDE.md` | | How the tables fit together, definitions, and tested sample queries | Read this before writing a query, or give it to Claude |
-| `manifest.json` | | Row counts the monthly job verified, and each file's size and sha256 | |
+| `manifest.json` | | Each table's row count, and each file's size and sha256 | |
 | `README.md` | | This file | |
 
 Both database files hold a `snapshot_info` table with the snapshot date and months they cover, so you can always tell which month's files you have. The two files together take ${total_size}; make sure you have that much free disk space before downloading.

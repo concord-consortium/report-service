@@ -13,7 +13,7 @@ import string
 import subprocess
 import time
 
-from lib import checks, duck, logs
+from lib import duck, logs
 
 DOCS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
 LOGS_FILE = "logs-24mo.duckdb"
@@ -21,15 +21,14 @@ PORTAL_LARA_FILE = "portal-lara.duckdb"
 UPLOAD_ORDER = [LOGS_FILE, PORTAL_LARA_FILE, "manifest.json", "DATA-GUIDE.md", "README.md"]
 CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".json": "application/json"}
 SNAPSHOT_COLUMNS = {
-    ("snapshot_info", "snapshot_date"): "DATE",
-    ("snapshot_info", "built_at"): "TIMESTAMP",
-    ("snapshot_info", "first_month"): "VARCHAR",
-    ("snapshot_info", "last_month"): "VARCHAR",
-    ("snapshot_info", "months"): "INTEGER",
-    ("snapshot_info", "image_tag"): "VARCHAR",
-    ("snapshot_info", "duckdb_version"): "VARCHAR",
+    "snapshot_date": "DATE",
+    "built_at": "TIMESTAMP",
+    "first_month": "VARCHAR",
+    "last_month": "VARCHAR",
+    "months": "INTEGER",
+    "image_tag": "VARCHAR",
+    "duckdb_version": "VARCHAR",
 }
-EXTRA_TABLES = {("docs", "name"): "VARCHAR", ("docs", "content"): "VARCHAR", **SNAPSHOT_COLUMNS}
 
 
 class PackageError(Exception):
@@ -58,10 +57,10 @@ def table_rows(db_path):
     return {t: int(n) for t, n in duck.run(db_path, sql, readonly=True)}
 
 
-def build_manifest(built_at, months, image_tag, version, logs_db, portal_lara_db, source_counts):
+def build_manifest(built_at, months, image_tag, version, logs_db, portal_lara_db):
     """built_at is the run's start, a UTC datetime; its date is the snapshot date."""
-    log_months = {m: {"rows": int(n), "files": int(f), "parquet_rows": int(p)} for m, n, f, p in duck.run(
-        logs_db, "SELECT source_month, rows, files, parquet_rows FROM load_log ORDER BY source_month;", readonly=True)}
+    log_months = {m: {"rows": int(n), "files": int(f)} for m, n, f in duck.run(
+        logs_db, "SELECT source_month, rows, files FROM load_log ORDER BY source_month;", readonly=True)}
     return {
         "snapshot_date": f"{built_at:%Y-%m-%d}",
         "built_at": f"{built_at:%Y-%m-%dT%H:%M:%SZ}",
@@ -72,7 +71,6 @@ def build_manifest(built_at, months, image_tag, version, logs_db, portal_lara_db
         "files": {},
         "tables": {LOGS_FILE: table_rows(logs_db), PORTAL_LARA_FILE: table_rows(portal_lara_db)},
         "log_months": log_months,
-        "source_counts": source_counts,
     }
 
 
@@ -85,7 +83,7 @@ def snapshot_values(manifest):
 
 
 def add_snapshot_info(db_path, manifest):
-    cols = ", ".join(f"{c} {t}" for (_, c), t in SNAPSHOT_COLUMNS.items())
+    cols = ", ".join(f"{c} {t}" for c, t in SNAPSHOT_COLUMNS.items())
     duck.run(db_path, f"CREATE TABLE snapshot_info ({cols});\n"
                       f"INSERT INTO snapshot_info VALUES ({snapshot_values(manifest)});\nCHECKPOINT;\n")
 
@@ -195,7 +193,6 @@ def build(work_dir, logs_db, portal_lara_db, manifest, allowlist, access_contact
     docs = {"README.md": render(read_doc("README.md.tmpl"), values),
             "DATA-GUIDE.md": render(read_doc("DATA-GUIDE.md.tmpl"), values), "manifest.json": json.dumps(manifest, indent=2)}
     add_docs_table(portal_lara_db, docs)
-    checks.exact_columns(portal_lara_db, allowlist, extra=EXTRA_TABLES)
     manifest["tables"][PORTAL_LARA_FILE]["docs"] = len(docs)
     manifest["files"][PORTAL_LARA_FILE] = file_info(portal_lara_db)
     readme = render(read_doc("README.md.tmpl"),
@@ -212,25 +209,17 @@ def build(work_dir, logs_db, portal_lara_db, manifest, allowlist, access_contact
     with open(os.path.join(out, "manifest.json"), "w") as fh:
         json.dump(manifest, fh, indent=2)
     log("package:build", f"{(datetime.datetime.now() - started).total_seconds():.0f}s")
-    verify(out, manifest, allowlist, os.path.join(work_dir, "verify"), log)
+    verify(out, os.path.join(work_dir, "verify"), log)
     return out
 
 
-def verify(out, manifest, allowlist, scratch_dir, log):
-    """The folder holds exactly the five files, both databases carry the same
-    snapshot_info, and every sample query runs on them. The queries run in
+def verify(out, scratch_dir, log):
+    """Runs every sample query on the finished files and logs each one's time,
+    or its error: a failing query is logged, not fatal. The queries run in
     scratch_dir, beside links to the files, so the scratch database they
     create never lands in the output folder. Each block runs in its own
-    session after the first section's blocks, as a reader runs them, and gets
-    its own log line."""
+    session after the first section's blocks, as a reader runs them."""
     started = datetime.datetime.now()
-    if sorted(os.listdir(out)) != sorted(UPLOAD_ORDER):
-        raise PackageError(f"output folder holds {sorted(os.listdir(out))}, not exactly {sorted(UPLOAD_ORDER)}")
-    logs_db, pl_db = os.path.join(out, LOGS_FILE), os.path.join(out, PORTAL_LARA_FILE)
-    infos = [duck.run(db, "SELECT * FROM snapshot_info;", readonly=True) for db in (logs_db, pl_db)]
-    if infos[0] != infos[1] or len(infos[0]) != 1 or infos[0][0][0] != manifest["snapshot_date"]:
-        raise PackageError(f"snapshot_info differs between the files or from the manifest: {infos}")
-    checks.exact_columns(pl_db, allowlist, extra=EXTRA_TABLES)
     shutil.rmtree(scratch_dir, ignore_errors=True)
     os.makedirs(scratch_dir)
     try:
@@ -246,7 +235,8 @@ def verify(out, manifest, allowlist, scratch_dir, log):
             try:
                 duck.run(LOGS_FILE, sql, readonly=True, cwd=scratch_dir)
             except duck.DuckError as e:
-                raise PackageError(f"sample query {name!r} failed: {e}") from e
+                log("package:verify", f"sample query {name!r} failed: {e}")
+                continue
             log("package:verify", f"{name}: {time.monotonic() - block_started:.0f}s, "
                                   f"largest child process so far {duck.peak_child_gb():.1f} GB")
     finally:

@@ -111,7 +111,7 @@ def load_window(db_path, months, log_prefix, work_dir, hmac_key, log, lister=lis
             copied = time.monotonic()
             sql = fill(template, {
                 "MONTH": mk, "NFILES": str(files), "UUID": keys.UUID_RE,
-                "GLOB": os.path.join(dest, "**", "*.parquet"), "RAWDIR": raw_root,
+                "GLOB": os.path.join(dest, "**", "*.parquet"),
             })
             duck.run(db_path, keys.HMAC_MACRO + "\n" + sql, env_extra=env)
         finally:

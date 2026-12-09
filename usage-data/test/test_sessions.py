@@ -12,7 +12,7 @@ SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "
 # a quarter of the rows.
 EVENTS = """
 INSERT INTO events (id, session, application, activity, event, event_value, parameters, extras, "timestamp",
-                    learner_host, learner_key_hash, source_month, source_file)
+                    learner_host, learner_key_hash)
 SELECT i::VARCHAR,
   CASE WHEN i % 37 = 0 THEN '' ELSE 's' || (i % 300)::VARCHAR END,
   ['CODAP', 'CODAPV3', 'Activity Player', 'CLUE', 'GeniStarDev', 'portal-report', NULL, ''][1 + (i % 300) % 8],
@@ -25,8 +25,7 @@ SELECT i::VARCHAR,
        WHEN 2 THEN '{"interactive_url":"https://codap.concord.org/x"}' WHEN 3 THEN 'not json' ELSE '{}' END,
   1700000000000 + (i % 300) * 100000000 + (i // 300) * (CASE WHEN i % 3 = 0 THEN 2400000 ELSE 60000 END),
   CASE WHEN i % 4 = 0 THEN 'learn.concord.org' END,
-  CASE WHEN i % 4 = 0 THEN md5(i::VARCHAR) || md5(i::VARCHAR) END,
-  '2025/01', 'f'
+  CASE WHEN i % 4 = 0 THEN md5(i::VARCHAR) || md5(i::VARCHAR) END
 FROM range(6000) r(i);
 """
 
@@ -75,34 +74,34 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(nulls[:4], ["0", "0", "0", "0"])
 
     def test_idle_gaps_over_30_minutes_are_dropped(self):
-        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
-                          "VALUES ('x', 'CODAPV3', 'a', 0, '2025/01'), ('x', 'CODAPV3', 'b', 60000, '2025/01'), "
-                          "('x', 'CODAPV3', 'c', 60000 + 31 * 60000, '2025/01'), ('x', 'CODAPV3', 'd', 60000 + 33 * 60000, '2025/01');")
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\") "
+                          "VALUES ('x', 'CODAPV3', 'a', 0), ('x', 'CODAPV3', 'b', 60000), "
+                          "('x', 'CODAPV3', 'c', 60000 + 31 * 60000), ('x', 'CODAPV3', 'd', 60000 + 33 * 60000);")
         sessions.build(self.db, self.work, quiet_log)
         self.assertEqual(duck.run(self.db, "SELECT raw_ms, active_ms FROM sessions;", readonly=True),
                          [[str(34 * 60000), str(3 * 60000)]])
 
     def test_a_session_of_only_forwarded_events_has_zero_lengths(self):
-        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
-                          "VALUES ('x', 'Activity Player', 'interactive event: a', 0, '2025/01'), "
-                          "('x', 'Activity Player', 'interactive event: b', 60000, '2025/01');")
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\") "
+                          "VALUES ('x', 'Activity Player', 'interactive event: a', 0), "
+                          "('x', 'Activity Player', 'interactive event: b', 60000);")
         sessions.build(self.db, self.work, quiet_log)
         self.assertEqual(duck.run(self.db, "SELECT n_events, own_events, raw_ms, active_ms FROM sessions;", readonly=True),
                          [["2", "0", "0", "0"]])
 
     def test_a_session_with_no_application_keeps_its_active_time(self):
-        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\", source_month) "
-                          "VALUES ('x', NULL, 'a', 0, '2025/01'), ('x', NULL, 'b', 60000, '2025/01');")
+        duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, event, \"timestamp\") "
+                          "VALUES ('x', NULL, 'a', 0), ('x', NULL, 'b', 60000);")
         sessions.build(self.db, self.work, quiet_log)
         self.assertEqual(duck.run(self.db, "SELECT product, own_events, raw_ms, active_ms FROM sessions;", readonly=True),
                          [["none (no application name)", "2", "60000", "60000"]])
 
     def test_a_production_hash_and_host_come_from_the_same_event(self):
         duck.run(self.db, "DELETE FROM events; INSERT INTO events (session, application, \"timestamp\", learner_host, "
-                          "learner_key_hash, source_month, source_file) VALUES "
-                          "('x', 'CODAPV3', 0, 'learn.concord.org', 'aaaa', '2025/01', 'f'), "
-                          "('x', 'CODAPV3', 1, 'learn.staging.concord.org', 'ffff', '2025/01', 'f'), "
-                          "('y', 'CODAPV3', 0, 'learn.staging.concord.org', 'ffff', '2025/01', 'f');")
+                          "learner_key_hash) VALUES "
+                          "('x', 'CODAPV3', 0, 'learn.concord.org', 'aaaa'), "
+                          "('x', 'CODAPV3', 1, 'learn.staging.concord.org', 'ffff'), "
+                          "('y', 'CODAPV3', 0, 'learn.staging.concord.org', 'ffff');")
         sessions.build(self.db, self.work, quiet_log)
         self.assertEqual(duck.run(self.db, "SELECT session, learner_host, learner_key_hash, portal FROM sessions "
                                            "ORDER BY session;", readonly=True),

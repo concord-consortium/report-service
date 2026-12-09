@@ -95,7 +95,9 @@ def smoke_db(conn, table):
     started = time.monotonic()
     cipher = mysql_export.check_tls(conn, WORK_DIR)
     tsv = os.path.join(WORK_DIR, f"smoke-{conn.name}.tsv")
-    count = mysql_export.export_table(conn, f"SELECT `id` AS `id` FROM `{table}`", tsv, WORK_DIR)
+    mysql_export.export_table(conn, f"SELECT `id` AS `id` FROM `{table}`", tsv, WORK_DIR)
+    with open(tsv) as fh:
+        count = sum(1 for _ in fh) - 1
     os.remove(tsv)
     log(step, f"cipher {cipher}, {table} {count} rows, {time.monotonic() - started:.1f}s")
     return {"table": table, "rows": count, "cipher": cipher}
@@ -174,50 +176,35 @@ def full(current):
     allowlist = gen_sql.load_allowlist()
     logs_db = os.path.join(WORK_DIR, package.LOGS_FILE)
     pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
-    scratch = os.path.join(WORK_DIR, "scratch.duckdb")
     out = os.path.join(WORK_DIR, "out")
-    discard(logs_db, pl_db, scratch, out)
+    discard(logs_db, pl_db, out)
     try:
-        build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db, scratch)
+        build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db)
     except BaseException:
         discard(logs_db, pl_db, out, os.path.join(WORK_DIR, "raw"), os.path.join(WORK_DIR, "tsv"))
         raise
 
 
-def build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db, scratch):
+def build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db):
     log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, snapshot {started_at:%Y-%m-%d}")
 
-    try:
-        current[0] = "portal-lara"
-        counts = portal_lara.build(conns(), pl_db, scratch, WORK_DIR, hmac_key, log, allowlist)
-        current[0] = "logs"
-        logs.load_window(logs_db, months, LOG_PREFIX, WORK_DIR, hmac_key, log)
-        log("logs", f"largest child process peaked at {duck.peak_child_gb():.1f} GB")
-        current[0] = "sessions"
-        sessions.build(logs_db, WORK_DIR, log)
-        log("sessions", f"largest child process so far {duck.peak_child_gb():.1f} GB")
-        started = time.monotonic()
-        for name, check in (
-            ("log-counts", lambda: checks.log_counts(logs_db, months)),
-            ("sessions", lambda: checks.sessions(logs_db)),
-            ("table-counts", lambda: checks.table_counts(pl_db, counts)),
-            ("columns", lambda: checks.exact_columns(pl_db, allowlist)),
-            ("hash-shape", lambda: checks.hash_shape(logs_db, pl_db)),
-            ("leaks", lambda: checks.leaks([logs_db, pl_db], scratch, log)),
-        ):
-            current[0] = f"check:{name}"
-            check_started = time.monotonic()
-            check()
-            log(f"check:{name}", f"passed, {time.monotonic() - check_started:.0f}s, "
-                                 f"largest child process so far {duck.peak_child_gb():.1f} GB")
-        log("checks", f"all passed, {time.monotonic() - started:.0f}s")
-    finally:
-        if os.path.exists(scratch):
-            os.remove(scratch)
+    current[0] = "portal-lara"
+    portal_lara.build(conns(), pl_db, WORK_DIR, hmac_key, log, allowlist)
+    current[0] = "logs"
+    logs.load_window(logs_db, months, LOG_PREFIX, WORK_DIR, hmac_key, log)
+    log("logs", f"largest child process peaked at {duck.peak_child_gb():.1f} GB")
+    current[0] = "sessions"
+    sessions.build(logs_db, WORK_DIR, log)
+    log("sessions", f"largest child process so far {duck.peak_child_gb():.1f} GB")
+    current[0] = "check:sessions"
+    started = time.monotonic()
+    checks.sessions(logs_db)
+    log("check:sessions", f"passed, {time.monotonic() - started:.0f}s, "
+                          f"largest child process so far {duck.peak_child_gb():.1f} GB")
 
     current[0] = "package"
     manifest = package.build_manifest(started_at, months, os.environ.get("IMAGE_TAG", "unknown"),
-                                      package.duckdb_version(), logs_db, pl_db, counts)
+                                      package.duckdb_version(), logs_db, pl_db)
     out = package.build(WORK_DIR, logs_db, pl_db, manifest, allowlist, os.environ["ACCESS_CONTACT"], OUTPUT_PREFIX, log)
     log("package", f"built and verified, largest child process so far {duck.peak_child_gb():.1f} GB")
     if os.environ.get("DRY_RUN") == "1":

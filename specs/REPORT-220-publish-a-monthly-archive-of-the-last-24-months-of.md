@@ -22,8 +22,8 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 ### Log files
 
-- `logs-24mo.duckdb` holds an `events` table that is the raw log (Doug, 2026-12-06: the point is to give Concord staff the raw logs, not REPORT-209's extracted HBS fields): every column of `processed_logs_with_id` as stored (`id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras`, `timestamp`) except `username`, which is dropped, `time`, the client's clock (the ingester's `timestamp`, server receipt in milliseconds, is kept), and `run_remote_endpoint`, which becomes `learner_host` and `learner_key_hash`. It is loaded one month per transaction from the month's Parquet, and a `load_log` row per month (month, rows, files, contributing_files, parquet_rows, loaded_at), where `files` is the listing's count, `contributing_files` is `count(DISTINCT source_file)` over the loaded rows, and `parquet_rows` is the independent `count(*)` over the month's Parquet that the count check compares with. A failed month leaves no partial rows.
-- `learner_key_hash` is the HMAC-SHA256 of the last path segment of `run_remote_endpoint`, as lowercase hex, and `learner_host` its host. Where a row repeats its own UUID key inside `activity`, `event_value`, `parameters` or `extras`, that copy is replaced by the same hash; any other raw key fails the leak check. No raw key is written anywhere, including temp files that survive the run.
+- `logs-24mo.duckdb` holds an `events` table that is the raw log (Doug, 2026-12-06: the point is to give Concord staff the raw logs, not REPORT-209's extracted HBS fields): every column of `processed_logs_with_id` as stored (`id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras`, `timestamp`) except `username`, which is dropped, `time`, the client's clock (the ingester's `timestamp`, server receipt in milliseconds, is kept), and `run_remote_endpoint`, which becomes `learner_host` and `learner_key_hash`. It is loaded one month per transaction from the month's Parquet, and a `load_log` row per month (`source_month`, `rows`, `files`, `loaded_at`), where `files` is the listing's count. `events` has no column naming the month or file a row came from (Doug, 2026-12-08: a dump adds no columns); month filters use `timestamp`. A failed month leaves no partial rows.
+- `learner_key_hash` is the HMAC-SHA256 of the last path segment of `run_remote_endpoint`, as lowercase hex, and `learner_host` its host. Where a row repeats its own UUID key inside `activity`, `event_value`, `parameters` or `extras`, that copy is replaced by the same hash. No raw key is written anywhere, including temp files that survive the run.
 - `username` and `time` are not loaded.
 - Each month is copied with `aws s3 sync`, checked against the listing's file count and bytes, loaded, and deleted before the next month, so at most one month of raw Parquet is ever on disk.
 - The free-text columns (`activity`, which for CODAP is the document title, `event_value`, `parameters`, `extras`) are kept as logged, so the archive holds whatever text apps log; it is internal data for Concord staff.
@@ -35,7 +35,7 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 - URLs (`external_activities.url`, library interactives' `base_url`, MW interactives' `url`, managed interactives' `url_fragment`) are exported as stored, as REPORT-209 did: they are authored content, not student data, and the archive stays inside Concord (Doug, 2026-12-05). `external_activities` also carries the parsed `lara_activity_id` and `lara_sequence_id`. `authored_state` never reaches the file; the URLs embedded in it arrive as `authored_urls`.
 - Portal tables: the 34 tables of `portal-dump`'s `2-remove-pii.sql`, with its column lists, minus `users.current_sign_in_at` and `users.last_sign_in_at`, plus `external_activities`' link to LARA, `portal_schools.is_internal`, `portal_clazzes.logging`, `portal_learners.learner_key_hash`, and the teacher preview student columns `portal_students.is_teacher_preview_student` and `portal_teachers.teacher_preview_student_id` (portal v2.32.0; Doug, 2026-12-05), and `external_activities.name`, masked like LARA names: kept when `publication_status = 'published'` or `is_official = 1`, otherwise `External Activity <id>` (Doug, 2026-12-05), and the role tables `roles` (`id`, `title`, `position`) and `roles_users` (`role_id`, `user_id`), so the guide can exclude staff accounts directly (Doug, 2026-12-05; a staff email-domain flag was rejected as a new derived field from a dropped column). Its name masking (non-public project, cohort and collection names replaced by `<kind> <id>`) is kept, done in MySQL syntax. Every portal table is all-time, `portal_runs` included (Doug, 2026-12-04), not cut to the log window. LARA tables: REPORT-209's 10 exports (which include `lightweight_activities_sequences`). Which name, URL and text columns are allowed is set by the open question on free text.
 - `portal_learners` carries `learner_key_hash` (the same HMAC of `secure_key`) and never `secure_key`.
-- Every database session is read-only: the export SQL starts with `SET SESSION TRANSACTION READ ONLY;`, each table is read in one `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction that also returns its `count(*)`, and a check like REPORT-209's `ro()` refuses to run any export file containing a write, DDL or `READ WRITE`.
+- Every database session is read-only: the export SQL starts with `SET SESSION TRANSACTION READ ONLY;`, and each table is read in one `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction. The job sends only the SELECTs it generates from the allowlist.
 - The job reads as `learn_read` on the portal database and `lara_read` on LARA, each with `SELECT ON portal.*` (both databases name their schema `portal`) and nothing else, and each password in a new secret of the job's own. Neither user has a known consumer (see the credentials decision), so they stay general-purpose read-only users rather than job-specific ones; what the job reads is limited by `allowlist.json`, the exact-columns check and the leak scan, not by grants. The admin user is never used.
 - No LARA runs or answers.
 
@@ -49,10 +49,13 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 ### Checks before upload (any failure uploads nothing)
 
-- For each month, the rows in `events` equal `count(*)` over that month's Parquet, and the files that contributed rows equal the files listed.
-- For each portal and LARA table, the rows written equal the `count(*)` read in the same transaction.
-- `portal-lara.duckdb`'s tables and columns are exactly the allowlist, no more and no fewer.
-- Every non-null `learner_key_hash` (in `events` and `portal_learners`) is 64 lowercase hex characters, and no text value (including list elements) in any column of either file contains a portal `secure_key`: every UUID-shaped substring is extracted and matched against the keys read during the run, which are then discarded. A shape test alone won't do: Activity Player session ids are UUIDs too (`activity-player/src/lib/logger.ts:162`).
+The checks are on the job's own copy and build, not on the data's content (Doug, 2026-12-08; see the resolved question on checks):
+
+- Each MySQL session reports an `Ssl_cipher`, besides the client's certificate verification.
+- Each month's local copy has the S3 listing's file count and total bytes (one retry), and the listing is not empty.
+- Every `(application, session)` in `events` is one `sessions` row whose `n_events` matches, with no other rows.
+- The README and DATA-GUIDE templates leave no placeholder unfilled.
+- Every sample query in the guide is run on the finished files; a failing query is logged, not fatal.
 - Both databases carry the same `snapshot_info` row, `portal-lara.duckdb` holds exactly the allowlisted tables plus `docs` and `snapshot_info`, and DuckDB opens `logs-24mo.duckdb` read-only, with `portal-lara.duckdb` attached read-only, and runs every sample query in `DATA-GUIDE.md` without error, each block in its own session after the "Start here" blocks, as a reader runs them.
 - The `sessions` table accounts for every event with a session id exactly once (its `n_events` sum to that count), and no (application, session) appears twice.
 - Any failed check exits non-zero, so the job ends `FAILED` and the failure email fires.
@@ -64,8 +67,8 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 - The uploaded `README.md` gives both database files' size and sha256; the copy in the `docs` table omits that table, which `portal-lara.duckdb` can't hold for itself.
 - Upload order: `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each with an S3 SHA-256 checksum and tried twice. A run that fails before the upload changes nothing. A failure on `portal-lara.duckdb` leaves the two databases' `snapshot_info` rows different, which the guide's opening block checks and stops on; a failure on a later file leaves last month's docs, whose checksums name the old databases; the bucket's 7-day version history allows a restore.
 - A rerun replaces the five files. The bucket's versioning keeps the replaced copies until the noncurrent-version rule clears them, 7 days later (see Prerequisites).
-- No 12-month file (Doug, 2026-12-04): everyone downloads the whole archive, so a second file of 42% of the rows would only add size. The DATA-GUIDE shows how to restrict to the last 12 months with a `source_month` filter.
-- `manifest.json` holds the window, the run time and snapshot date, the image tag, row counts per table and per log month, the source counts they were checked against, and each other file's size and sha256.
+- No 12-month file (Doug, 2026-12-04): everyone downloads the whole archive, so a second file of 42% of the rows would only add size. The DATA-GUIDE shows how to restrict to the last 12 months with a `timestamp` filter.
+- `manifest.json` holds the window, the run time and snapshot date, the image tag, row counts per table and per log month (rows and files listed), and each other file's size and sha256.
 - `README.md` and `DATA-GUIDE.md` are generated from templates filled from the manifest (window, file names, sizes, row counts), so no number in them is typed by hand.
 - `portal-lara.duckdb` contains a `docs` table (`name`, `content`) holding `README.md`, `DATA-GUIDE.md` and `manifest.json`. The sha256 values of that file itself can't be inside it, so the embedded manifest omits `portal-lara.duckdb`'s own hash.
 - `README.md` follows the story's outline for a non-engineer on a Mac or Windows laptop: what the two files hold and which questions each answers, their sizes and the months they cover; downloading with Cyberduck (connect with an access key, then *Go > Go to Folder...* to `cc-alldata/usage-data/`, since the bucket root isn't listable) and with the AWS CLI; checking each database file's sha256 against the README (`shasum -a 256` on a Mac, `certutil -hashfile` on Windows); the disk space needed; installing DuckDB and opening a file read-only, with one example query; using Claude Desktop or Claude Code with `DATA-GUIDE.md`, with two or three example questions; who to ask for access (Doug), and that the data stays on Concord machines.
@@ -94,7 +97,7 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 ### First production run (2026-12-08)
 
-- Batch job `3d5ca9a7-e33a-4323-9b67-e9dde9a99c2e`, image 0.0.5, 8 vCPU and 60 GB, window 2024/12 to 2026/11, run by hand on Doug's go. 2 hours 32 minutes in all: portal and LARA export and load 47 seconds, logs 1 hour 54 minutes, sessions table 12 minutes, checks 12 minutes (the leak scan 11 of them), packaging 6 minutes, sample-query verification 22 seconds, upload 6 minutes. The largest child process peaked at 9.9 GB during the loads and 41.2 GB in the sessions build.
+- Batch job `3d5ca9a7-e33a-4323-9b67-e9dde9a99c2e`, image 0.0.5, 8 vCPU and 60 GB, window 2024/12 to 2026/11, run by hand on Doug's go. 2 hours 32 minutes in all: portal and LARA export and load 47 seconds, logs 1 hour 54 minutes, sessions table 12 minutes, checks 12 minutes (the leak scan, since removed, 11 of them), packaging 6 minutes, sample-query verification 22 seconds, upload 6 minutes. The largest child process peaked at 9.9 GB during the loads and 41.2 GB in the sessions build.
 - Every check passed, and all 19 sample-query blocks ran. `events` holds 863,014,502 rows from 819,147 files, every month equal to its Parquet count and the total equal to REPORT-209's `load_log`; `sessions` holds 9,769,887 rows. `logs-24mo.duckdb` is 100.68 GB and `portal-lara.duckdb` 0.45 GB.
 - Attached in place from S3 with DuckDB 2.0.1 and the reader policy's permissions: both files attached in about 4 seconds, their `snapshot_info` rows matched, and the counts above read back.
 - Afterwards the job timeout was set to 5 hours (a new job definition revision, which the schedule rule now targets for 06:00 UTC on 2027-01-01), the lifecycle rule and the access stack were added (see Prerequisites and Access), and the smoke run's `smoke-test.json` was removed from `usage-data/`.
@@ -182,7 +185,7 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 **Recommendation**: A, and update the story's AI notes and the fixture test wording.
 
-**Decision**: A. REPORT-209's `schema.sql` never had the column, so the shape the story says to use already drops it. The fixture test asserts that no username value reaches either file (the column is never selected, so there is nothing for the run's leak check to match). The story's AI notes and fixture-test wording were updated (2026-12-04).
+**Decision**: A. REPORT-209's `schema.sql` never had the column, so the shape the story says to use already drops it. The fixture test asserts that no username value reaches either file (the column is never selected). The story's AI notes and fixture-test wording were updated (2026-12-04).
 
 ---
 
@@ -256,7 +259,7 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 #### Judgment call: folder-based UTC months
 **Options considered**: filtering by server timestamp.
-**Decision**: Folders, so a month's check is "rows from these files equal `count(*)` over these files", exactly as REPORT-209's `load_log` recorded it. The 420-row difference over 24 months goes in the DATA-GUIDE.
+**Decision**: Folders, loaded one month per transaction exactly as REPORT-209's `load_log` recorded them. The 420-row difference over 24 months goes in the DATA-GUIDE.
 
 ---
 
@@ -304,8 +307,18 @@ A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the
 
 ---
 
+#### Doug, 2026-12-08: which checks does a dump job need?
+**Context**: The job ran row counts per month and per table, an exact-columns comparison, a hash-shape check, a scan of every text value for raw learner keys, an export statement guard, and checks of the packaged files. None is in the story, and each compares the job with itself: a count from the same transaction, columns the job itself selected, hashes it computed, statements it generated. A failure they could catch would already fail the export or the load.
+**Options considered**:
+- A) Keep them all.
+- B) Keep only checks of things that can go wrong silently: the S3 copy (a short `aws s3 sync` exits 0), TLS, and the derived `sessions` table; run the sample queries, logging a failure rather than stopping the upload.
+
+**Decision**: B. The leak scan went too ("nobody logs that"), along with `source_month` and `source_file` on `events`, which existed for the count checks.
+
+---
+
 #### The leak check would fail on every Activity Player session
-The draft checked for "UUID-shaped" values. Activity Player session ids are UUIDs (`activity-player/src/lib/logger.ts:162`), so a shape test fails every run. The check is now an exact match of every `events` text column against the portal keys read during the run.
+The draft checked for "UUID-shaped" values, which Activity Player session ids also are (`activity-player/src/lib/logger.ts:162`). The check became an exact match against the portal keys read during the run, and was later removed with the other content checks (see the resolved question on checks).
 
 ---
 
@@ -342,7 +355,7 @@ REPORT-209 suppressed counts under 10 before anything left Concord (`suppress.py
 
 #### Judgment call: one allowlist file generating both export and load SQL
 **Options considered**: hand-written `portal-*.sql` and `portal-load.sql` as in REPORT-209, with a separate expected-columns list for the check.
-**Decision**: One `allowlist.json`. Hand-written files would put each column in three places (export, load, check list), and a check against a list derived from the same SQL can't fail. The exact-columns check compares the built file to the allowlist, which still catches a generator bug or a stray table.
+**Decision**: One `allowlist.json`, so each column is named once for both the export and the load. The fixture test compares the built file's columns with the allowlist, which catches a generator bug or a stray table.
 
 ---
 
@@ -369,16 +382,6 @@ The workflow was in the template step. It now lands with the first step, and the
 
 #### The snapshot-interleave test can't be written
 A second writer can't be slotted between two statements of one `mysql` client invocation deterministically. Replaced with an assertion on the generated script's transaction structure.
-
----
-
-#### The guard's test list was ambiguous
-Rewritten as five concrete statements, and the regex was run against REPORT-209's 24 real export statements (all accepted) and those five (all refused).
-
----
-
-#### The exact-columns check ran before the `docs` table existed
-As written it would either fail every run once `docs` was added or be loosened to ignore extra tables. Now the pre-package check compares with the allowlist alone, and packaging repeats it with `docs` included.
 
 ---
 

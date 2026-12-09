@@ -30,8 +30,8 @@ SET temp_directory = 'duckdb-tmp';   -- spill space for big queries on events
 
 Use these, or say plainly when an answer departs from them.
 
-- **Months are UTC.** Log months are the ingester's UTC folders (`source_month`, such as `2026/10`), and the derived `month` columns are UTC calendar months. The HBS usage figures published in December 2026 used US Eastern months, so they differ slightly. A month's folder can hold events stamped up to about a minute into the next month (a few hundred rows over 24 months), so `source_month` and a `month` taken from `timestamp` can disagree at the edges.
-- **Last 12 months.** There is no separate 12-month file. Filter with `source_month >= last12_month()` on `events`, or `month BETWEEN last12_date() AND latest_date()` on derived tables (the macros are in "Helper macros"). The upper bound matters: a session that starts in the last folder's minute of next-month events gets the next month, and portal tables run up to the export, so the month after the window is partial.
+- **Months are UTC.** The `month` columns and the month filters below are UTC calendar months of `timestamp`. The HBS usage figures published in December 2026 used US Eastern months, so they differ slightly. The logs are loaded from the ingester's UTC month folders (`load_log.source_month`), and a folder can hold events stamped up to about a minute into the next month (a few hundred rows over 24 months), so the last month of the window can have a minute of the following month's events.
+- **Last 12 months.** There is no separate 12-month file. Filter with `"timestamp" BETWEEN ms(last12_date()) AND ms(latest_date() + INTERVAL 1 MONTH) - 1` on `events`, or `month BETWEEN last12_date() AND latest_date()` on derived tables (the macros are in "Helper macros"). The upper bound matters: a session that starts in the last folder's minute of next-month events gets the next month, and portal tables run up to the export, so the month after the window is partial.
 - **Session.** One page load of a product: one `(application, session)` pair in `events`. It belongs to the month of its first event. Rows with an empty or missing `session` can't be counted as sessions. The `sessions` table holds one row per session, built by the monthly job.
 - **Product.** The `product` column of `sessions`, derived from `application`: `CODAP` is `CODAP v2`, or `SageModeler (CODAP v2)` when the session used SageModeler's plugin or events; `CODAPV3` is `CODAP v3`; `CLUE`, `CLUE Basic` and `MothEd` are CLUE; `GeniStarDev` is Geniventure; `portal-report` is the Class Dashboard; a missing or empty `application` is `none (no application name)`; any other application is its own name.
 - **Teacher sessions** (Activity Player Teacher Edition, CLUE teachers) are usually left out of session counts.
@@ -80,14 +80,12 @@ When a student launches an activity from the portal, the Activity Player and the
 | `timestamp` | Server receipt time, epoch **milliseconds**, set by the ingester. Use `epoch_ms("timestamp")` for a UTC timestamp, and order events by it |
 | `learner_host` | Host of the portal that launched the session, such as `learn.concord.org`; NULL for anonymous use |
 | `learner_key_hash` | Keyed hash of the learner key; NULL for anonymous use |
-| `source_month` | The month folder the row was loaded from, such as `2026/10` |
-| `source_file` | The Parquet file the row was loaded from |
 
 The logs carry whatever text the products logged: document names, URLs, typed values. Treat a result that shows raw `event_value`, `parameters` or `extras` as sensitive.
 
 **`snapshot_info`**, in both files: one row giving the `snapshot_date`, when it was `built_at` (UTC), the `first_month` and `last_month` of the logs and the number of `months`, the job's `image_tag`, and the `duckdb_version` that wrote it. Both files of one snapshot hold the same row.
 
-**`load_log`**: one row per month: `source_month`, `rows` loaded, `files` listed in S3, `contributing_files`, `parquet_rows` counted in the source files, and `loaded_at`.
+**`load_log`**: one row per month folder: `source_month`, `rows` loaded, `files` listed in S3, and `loaded_at`.
 
 | Month | Events | Files |
 |---|---|---|
@@ -135,7 +133,7 @@ Things to know about these tables:
 
 ## Things that trip people up
 
-- **Scanning all of `events` takes minutes.** Limit by `source_month` where you can, and start from `sessions` rather than deriving sessions from `events`.
+- **Scanning all of `events` takes minutes.** Limit by `timestamp` where you can (`in_month("timestamp", latest_date())`, say), and start from `sessions` rather than deriving sessions from `events`.
 - **`timestamp` is milliseconds.** `to_timestamp("timestamp")` without dividing by 1000 gives a year near 57,000. Use `epoch_ms("timestamp")`. Quote the column name, since `timestamp` is also a type.
 - **Rows can't be added across products.** One Activity Player session that shows CODAP counts as an Activity Player session and as an embedded CODAP session.
 - **Portal tables are all-time; the logs are ${months} months.** Restrict portal counts to the window when comparing them with the logs.

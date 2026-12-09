@@ -5,9 +5,8 @@ CREATE TABLE IF NOT EXISTS events (
   id VARCHAR, session VARCHAR, application VARCHAR, activity VARCHAR,
   event VARCHAR, event_value VARCHAR, parameters VARCHAR, extras VARCHAR,
   "timestamp" BIGINT,
-  learner_host VARCHAR, learner_key_hash VARCHAR,
-  source_month VARCHAR, source_file VARCHAR
+  learner_host VARCHAR, learner_key_hash VARCHAR
 );
 CREATE TABLE IF NOT EXISTS load_log (
-  source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, parquet_rows BIGINT, loaded_at TIMESTAMP
+  source_month VARCHAR, rows BIGINT, files BIGINT, loaded_at TIMESTAMP
 );

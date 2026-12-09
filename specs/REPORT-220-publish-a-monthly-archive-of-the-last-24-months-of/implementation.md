@@ -15,12 +15,12 @@ usage-data/
   README.md                build, push, deploy, run by hand
   src/
     usage_data.py          entrypoint: window, steps, exit codes
-    lib/allowlist.json     portal and LARA tables and columns: the one source for export SQL, load SQL and the exact-columns check
+    lib/allowlist.json     portal and LARA tables and columns: the one source for export SQL and load SQL
     lib/gen_sql.py         allowlist.json -> MySQL export SELECTs and DuckDB load statements
-    lib/mysql_export.py    read-only guard, one consistent-snapshot transaction per table, count + rows
+    lib/mysql_export.py    one consistent-snapshot transaction per table, TLS check
     lib/logs.py            per-month sync, load, load_log
     lib/sessions.py        the sessions table, built in slices from a narrow working table
-    lib/checks.py          every pre-upload check
+    lib/checks.py          the sessions table's check
     lib/package.py         manifest, snapshot_info, docs rendering, docs table, verify, upload
     sql/schema.sql         events (the raw log less username and time, learner_key_hash in place of the endpoint) and load_log
     sql/load-month.sql     one month's load transaction, from REPORT-209's load-unit.sql.tmpl
@@ -28,7 +28,7 @@ usage-data/
     sql/sessions-slice.sql   one slice of the sessions table
     docs/README.md.tmpl    for people
     docs/DATA-GUIDE.md.tmpl  for Claude and SQL writers
-    docs/sample-queries.sql  named sample queries: rendered into the guide and run by the checks
+    docs/sample-queries.sql  named sample queries: rendered into the guide and run on the finished files
   test/
     fixtures/              tiny Parquet builder, MySQL fixture schema with columns outside the allowlist
     test_*.py              unittest, driving the real code against fixtures
@@ -41,9 +41,9 @@ Run order (`usage_data.py`):
 
 1. Resolve the window: `LAST_MONTH=YYYY-MM` if set, else the previous UTC month. 24 months end there. The snapshot date is the run's UTC date.
 2. Compute the HMAC pads from `HMAC_KEY` and drop `HMAC_KEY` from the environment passed to children.
-3. Portal and LARA exports (first, so they finish around 06:05 UTC), then build `portal-lara.duckdb`, keeping the raw `secure_key` set in an ordinary table of a scratch database file (`/tmp/usage-data/scratch.duckdb`, not a `TEMP` table, which would not outlive the build's `duckdb` process), deleted as soon as the leak check finishes.
+3. Portal and LARA exports (first, so they finish around 06:05 UTC), then build `portal-lara.duckdb`.
 4. Logs, month by month, into `logs-24mo.duckdb`.
-5. Checks. Any failure raises, the process exits 1, Batch marks the job `FAILED`, and the failure email fires.
+5. The `sessions` table and its check. A failure raises, the process exits 1, Batch marks the job `FAILED`, and the failure email fires.
 6. `snapshot_info` in both databases, manifest, docs, verify, then upload the five files in order under constant names.
 
 ## Implementation Plan
@@ -124,32 +124,22 @@ For the job itself, `gen_sql.py` produces, per table:
 READ_ONLY_SESSION = "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;"
 HEAD = [READ_ONLY_SESSION,
         "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;"]
-FORBIDDEN = re.compile(r"\b(insert|update|delete|replace\s+into|create|drop|alter|truncate|rename|grant|revoke|"
-                       r"lock|call|load|handler|set|start|begin|commit|rollback|for\s+share|into\s+(outfile|dumpfile)|"
-                       r"sleep)\b|\w*_locks?\s*\(|read\s+write|;|/\*|--|#", re.I)
 
-def guard(select_sql):
-    # Only one statement, a SELECT, with no write, lock or session keyword and no comment. REPLACE( is allowed.
-    if not re.match(r"^\s*SELECT\s", select_sql, re.I) or FORBIDDEN.search(select_sql.replace("REPLACE(", "")):
-        raise RuntimeError("refusing a non read-only export statement")
-
-def export_table(conn, select_sql, tsv_path):
-    guard(select_sql)
-    script = "\n".join(HEAD + [f"SELECT count(*) AS n FROM ({select_sql}) c;", select_sql + ";", "COMMIT;"])
+def export_table(conn, select_sql, tsv_path, work_dir):
+    script = "\n".join(HEAD + [select_sql + ";", "COMMIT;"])
     # mysql --defaults-file=<temporary file holding only the password, deleted after the call>
-    # --batch --skip-reconnect -D portal --ssl --ssl-ca=/app/rds-ca.pem --ssl-verify-server-cert; stdout is
-    # "n\n<count>\n<header>\n<rows>". Returns the count; writes the rest to tsv_path.
+    # --batch --skip-reconnect -D portal --ssl --ssl-ca=/app/rds-ca.pem --ssl-verify-server-cert;
+    # stdout, the header and rows, goes to tsv_path.
 ```
 
-The count and the rows come from one snapshot (verified on MySQL 5.7, 8.0 and 8.4, see requirements Background). The TLS flags come from one function, `client_args(host, port, user)`, used for every connection, with the CA path from `DB_CA_FILE` (default `/app/rds-ca.pem`). Before the first export on each database, the job runs `SHOW SESSION STATUS LIKE 'Ssl_cipher'` in a read-only session and fails if it is empty, then logs the cipher. `--defaults-file` keeps a local option file from adding settings, and `--skip-reconnect` makes a dropped connection fail the export instead of carrying on in a new session outside the snapshot. Checked end to end with throwaway code against the local dev portal database: the wrapper's output split into a count of 35 and a 35-row TSV, `secure_key` traveled base64 and loaded through `hmac(decode(from_base64(x)))` into 35 hex hashes, and the `urls` transform turned `{"url":"https:\/\/a.org\/x?y=1","prompt":"Write about your day"}` into `['https://a.org/x?y=1']`. The check that rows written to DuckDB equal that count runs in `checks.py`. The TSV folder, and each `.raw` file the export writes first, is deleted whether the build succeeds or fails; `portal_learners`' TSV holds raw keys for the length of the build only, on the task's own ephemeral disk. DuckDB's errors quote the values they fail on, and a CSV error repeats the whole row, so an error reading the TSVs is reported as its kind and the file it names only (`portal_lara.run_on_exports`), and every DuckDB and MySQL client error is logged as its first line cut at its first quote, with any UUID removed (`duck.loggable`); DuckDB's full text stays on the exception for code that parses it. So no key or student text reaches the job's log.
+The SELECTs are the generator's own, built from `allowlist.json`; there is no statement guard (Doug, 2026-12-08). The TLS flags come from one function, `client_args(host, port, user)`, used for every connection, with the CA path from `DB_CA_FILE` (default `/app/rds-ca.pem`). Before the first export on each database, the job runs `SHOW SESSION STATUS LIKE 'Ssl_cipher'` in a read-only session and fails if it is empty, then logs the cipher. `--defaults-file` keeps a local option file from adding settings, and `--skip-reconnect` makes a dropped connection fail the export instead of carrying on in a new session outside the snapshot. Checked end to end with throwaway code against the local dev portal database: the wrapper wrote a 35-row TSV, `secure_key` traveled base64 and loaded through `hmac(decode(from_base64(x)))` into 35 hex hashes, and the `urls` transform turned `{"url":"https:\/\/a.org\/x?y=1","prompt":"Write about your day"}` into `['https://a.org/x?y=1']`. The TSV folder is deleted whether the build succeeds or fails; `portal_learners`' TSV holds raw keys for the length of the build only, on the task's own ephemeral disk. DuckDB's errors quote the values they fail on, and a CSV error repeats the whole row, so an error reading the TSVs is reported as its kind and the file it names only (`portal_lara.run_on_exports`), and every DuckDB and MySQL client error is logged as its first line cut at its first quote, with any UUID removed (`duck.loggable`); DuckDB's full text stays on the exception for code that parses it. So no key or student text reaches the job's log.
 
 Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a container started by the workflow in CI, `docker run mysql:8.0` or `mysql:8.4` locally):
 
 - The fixture schema gives `portal_learners`, `portal_schools`, `managed_interactives` extra columns (`secure_key`, a `notes` text column, a school `name` containing a person's name) and a learner with a known UUID key. A private LARA activity's name and a public activity's name are in the fixture, and likewise a private and a published portal external activity: each private name must not reach the output, and each public name must. An `authored_state` holding prose and an embedded URL yields that URL in `authored_urls` and none of the prose. After a build, `duckdb_columns()` of the output equals `allowlist.json` exactly, and no output value contains the fixture's `notes` text, school name, `authored_state` prose, or the UUID. Removing a column from the allowlist, or switching the generator to `SELECT *`, fails it.
 - `learner_key_hash` for the fixture learner equals Python's `hmac.new(key, uuid, sha256).hexdigest()`.
 - `client_args` always includes `--ssl`, `--ssl-verify-server-cert` and `--ssl-ca`, and the cipher check raises on an empty `Ssl_cipher`. The MySQL-backed tests connect through `client_args` with `DB_CA_FILE` pointing at the test server's own CA (CI generates a CA and a server certificate for the container's hostname with `openssl` and starts MySQL with `--ssl-ca`, `--ssl-cert` and `--ssl-key`; checked with throwaway code on 8.4: the right name connected over TLS 1.3, the container's IP failed with ERROR 2026), so verified TLS is exercised end to end, and a run against a certificate for another name fails.
-- `guard` refuses `UPDATE x SET a=1`, `SELECT 1; DROP TABLE x`, `SELECT * FROM t FOR UPDATE`, `SELECT * FROM t LOCK IN SHARE MODE`, `SELECT id FROM t FOR SHARE`, `INTO OUTFILE` and `INTO DUMPFILE`, lock functions such as `GET_LOCK(...)`, `SLEEP(...)` and `SELECT 1 /* read write */`, and accepts every statement the generator produces from `allowlist.json`. (A throwaway run of the first version of the regex accepted all 24 of REPORT-209's export statements and refused the first five statements listed. It also refuses a string literal `'set'`, an acceptable false positive.)
-- The export count equals the fixture row count, and the generated script puts the count and the rows between `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` and `COMMIT`. (Interleaving a second writer between the two statements can't be done deterministically from outside one client invocation, so the snapshot itself is MySQL's guarantee, not a test.)
+- Every fixture row is loaded, and the generated script puts the SELECT between `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` and `COMMIT`. (Interleaving a second writer between the two statements can't be done deterministically from outside one client invocation, so the snapshot itself is MySQL's guarantee, not a test.)
 
 ---
 
@@ -164,9 +154,9 @@ Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a containe
 
 **Estimated diff size**: ~400 lines
 
-`schema.sql`: `events` is the raw log (Doug, 2026-12-06): `id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras` and `timestamp` as stored, `learner_host` and `learner_key_hash` in place of `run_remote_endpoint`, and `source_month` and `source_file`; no `username`, and no `time` (the client's clock; `timestamp` is the ingester's server-receipt time, `cloud-formation/log-ingester.json`). `load_log (source_month VARCHAR, rows BIGINT, files BIGINT, contributing_files BIGINT, parquet_rows BIGINT, loaded_at TIMESTAMP)`.
+`schema.sql`: `events` is the raw log (Doug, 2026-12-06): `id`, `session`, `application`, `activity`, `event`, `event_value`, `parameters`, `extras` and `timestamp` as stored, `learner_host` and `learner_key_hash` in place of `run_remote_endpoint`, and nothing else: no column naming the source month or file (Doug, 2026-12-08); no `username`, and no `time` (the client's clock; `timestamp` is the ingester's server-receipt time, `cloud-formation/log-ingester.json`). `load_log (source_month VARCHAR, rows BIGINT, files BIGINT, loaded_at TIMESTAMP)`, one row per month folder: `rows` is the events the month added, `files` the listing's count.
 
-`load-month.sql` keeps REPORT-209's transaction shape (placeholders `__GLOB__`, `__MONTH__`, `__NFILES__`, `__RAWDIR__`, and `__UUID__`, filled from `keys.UUID_RE`, the pattern the leak check searches for too): delete the month, insert it, fail unless every file contributed rows, and write `load_log` with an independent `count(*)` over the Parquet. `logs.py` prepends `keys.HMAC_MACRO`, so nothing key-related is stored in the file. The key is `nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '')`; `learner_key_hash` is its `hmac()`, and when the key is UUID-shaped every copy of it inside `activity`, `event_value`, `parameters` and `extras` is replaced by the hash too (numeric endpoint ids are not, since replacing them would rewrite unrelated numbers). `source_file` is stored relative to the raw root (`YYYY/MM/DD/HH/name.parquet`).
+`load-month.sql` keeps REPORT-209's transaction shape (placeholders `__GLOB__`, `__MONTH__`, `__NFILES__` and `__UUID__`, filled from `keys.UUID_RE`): insert the month and write its `load_log` row in one transaction, so an unreadable file leaves neither. `logs.py` prepends `keys.HMAC_MACRO`, so nothing key-related is stored in the file. The key is `nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '')`; `learner_key_hash` is its `hmac()`, and when the key is UUID-shaped every copy of it inside `activity`, `event_value`, `parameters` and `extras` is replaced by the hash too (numeric endpoint ids are not, since replacing them would rewrite unrelated numbers).
 
 `logs.py`, per month, oldest first:
 
@@ -177,49 +167,31 @@ Tests (`test_portal_lara.py`, against a MySQL from `MYSQL_TEST_HOST`, a containe
 
 Every DuckDB call goes through `duck.CLI`, which passes `-no-init`, so a local `~/.duckdbrc` can't run SQL or add output, and `-no-agent`: DuckDB 2.0's CLI changes its default output when it sees an AI agent's environment variable (`AI_AGENT`, `CLAUDECODE`), and the job's output should not depend on where it runs.
 
-Every DuckDB session, loads, checks and verification alike, starts with the settings `duck.configure` sets at startup: `temp_directory` at `/tmp/usage-data/duckdb-tmp`, and `memory_limit` from `DUCKDB_MEMORY_LIMIT`, or else 60% of the container's cgroup limit (`/sys/fs/cgroup/memory.max`, then the cgroup v1 file, capped at physical memory), so it follows `TaskSize`. DuckDB's own default, 80%, is too high: the first full dry run on 0.0.3 was killed for memory in the checks, whose read-only sessions had no limit or spill directory, because memory DuckDB does not count (strings decompressed from zstd, regular expression results) carried it past the 32 GB container. Loads also set `preserve_insertion_order = false`, as REPORT-209 did. Threads default to the vCPU count. The job logs the largest child process's peak memory (`getrusage(RUSAGE_CHILDREN)`) after the load, after each check and after packaging.
+Every DuckDB session, loads, checks and verification alike, starts with the settings `duck.configure` sets at startup: `temp_directory` at `/tmp/usage-data/duckdb-tmp`, and `memory_limit` from `DUCKDB_MEMORY_LIMIT`, or else 60% of the container's cgroup limit (`/sys/fs/cgroup/memory.max`, then the cgroup v1 file, capped at physical memory), so it follows `TaskSize`. DuckDB's own default, 80%, is too high: the first full dry run on 0.0.3 was killed for memory in the checks, whose read-only sessions had no limit or spill directory, because memory DuckDB does not count (strings decompressed from zstd, regular expression results) carried it past the 32 GB container. Loads also set `preserve_insertion_order = false`, as REPORT-209 did. Threads default to the vCPU count. The job logs the largest child process's peak memory (`getrusage(RUSAGE_CHILDREN)`) after the load, after the check and after packaging.
 
 After the last month, `CHECKPOINT`.
 
-Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB (`COPY ... TO`), including an AP row with a UUID endpoint that its `extras` repeats, a `username` of a full name, a CODAP row with a numeric-id endpoint and the same number in its `event_value`, and a row with no endpoint. With the S3 list and sync replaced by local copies, the loader produces: exactly the raw columns less `username` and `time`; hashes equal to Python's `hmac`; the repeated key replaced by its hash and the number left alone; no full name or raw key anywhere; `load_log` rows equal per-month counts; an empty file failing its month without leaving rows; a short copy failing after one retry. `duckdb_functions()` of the output has no `hmac`.
+Tests (`test_logs.py`): `make_parquet.py` writes two fixture months with DuckDB (`COPY ... TO`), including an AP row with a UUID endpoint that its `extras` repeats, a `username` of a full name, a CODAP row with a numeric-id endpoint and the same number in its `event_value`, and a row with no endpoint. With the S3 list and sync replaced by local copies, the loader produces: exactly the raw columns less `username` and `time`; hashes equal to Python's `hmac`; the repeated key replaced by its hash and the number left alone; no full name or raw key anywhere; `load_log` rows equal per-month counts; an unreadable file failing its month without leaving rows; a short copy failing after one retry. `duckdb_functions()` of the output has no `hmac`.
 
 ---
 
 ### Sessions table
 
-`sessions.build` runs after the load and before the checks, so the leak scan covers the table. It prepends the guide's "Helper macros" block, read from `sample-queries.sql`, so the table follows the definitions the guide gives, and runs `sessions-events.sql` into `sessions-work.duckdb`, a working database beside the logs file that is deleted afterwards: one row per event with a session id, holding `application`, `session`, the timestamp, the learner columns, the per-event `forwarded`, `teacher`, `sage`, `forwarded_codap` and `action` flags, and `slice`, `hash(application, session) % 16`. Then `sessions-slice.sql` runs once per slice (the first `CREATE OR REPLACE TABLE sessions AS`, the rest `INSERT INTO sessions`), computing the idle-gap window and the aggregates for that slice only. Each step logs its time; the end logs the row count and the database size. A NULL `application` is a real value here (the guide counts it as "none (no application name)"), so every comparison that could see one is NULL-safe: `forwarded` is false outside the Activity Player rather than NULL, the gap totals join back with `IS NOT DISTINCT FROM`, and the `teacher`, `sage` and `forwarded_codap` flags are coalesced to false, so a reader's `NOT sage` keeps every session. A session made only of forwarded events has `raw_ms` and `active_ms` of 0, as the guide says. A session's `learner_key_hash` and `learner_host` come from one event: a `learn.concord.org` event's hash when there is one, else the greatest hash and that event's host. Tests (`test_sessions.py`): on varied synthetic events, 1 slice and 7 give the same table, every flag is exercised and none is NULL, a 31-minute gap is dropped from `active_ms`, a session with no application name keeps its own events, `raw_ms` and `active_ms`, a session of only forwarded events has both lengths 0, a session with a production and a staging key takes the production pair, and the check below fails on a deleted, a renamed and a duplicated session and passes when no event has a session.
+`sessions.build` runs after the load. It prepends the guide's "Helper macros" block, read from `sample-queries.sql`, so the table follows the definitions the guide gives, and runs `sessions-events.sql` into `sessions-work.duckdb`, a working database beside the logs file that is deleted afterwards: one row per event with a session id, holding `application`, `session`, the timestamp, the learner columns, the per-event `forwarded`, `teacher`, `sage`, `forwarded_codap` and `action` flags, and `slice`, `hash(application, session) % 16`. Then `sessions-slice.sql` runs once per slice (the first `CREATE OR REPLACE TABLE sessions AS`, the rest `INSERT INTO sessions`), computing the idle-gap window and the aggregates for that slice only. Each step logs its time; the end logs the row count and the database size. A NULL `application` is a real value here (the guide counts it as "none (no application name)"), so every comparison that could see one is NULL-safe: `forwarded` is false outside the Activity Player rather than NULL, the gap totals join back with `IS NOT DISTINCT FROM`, and the `teacher`, `sage` and `forwarded_codap` flags are coalesced to false, so a reader's `NOT sage` keeps every session. A session made only of forwarded events has `raw_ms` and `active_ms` of 0, as the guide says. A session's `learner_key_hash` and `learner_host` come from one event: a `learn.concord.org` event's hash when there is one, else the greatest hash and that event's host. Tests (`test_sessions.py`): on varied synthetic events, 1 slice and 7 give the same table, every flag is exercised and none is NULL, a 31-minute gap is dropped from `active_ms`, a session with no application name keeps its own events, `raw_ms` and `active_ms`, a session of only forwarded events has both lengths 0, a session with a production and a staging key takes the production pair, and its check fails on a deleted, a renamed and a duplicated session and passes when no event has a session.
 
 ---
 
-### Pre-upload checks
+### Pre-upload check
 
-**Summary**: Every check the story lists, each raising with the month or table that failed.
+**Summary**: The one check on the job's own derived table, run before anything is packaged.
 
 **Files affected**:
 - `usage-data/src/lib/checks.py`: new
-- `usage-data/test/test_checks.py`: new
+- `usage-data/test/test_sessions.py`: its check tests
 
-**Estimated diff size**: ~300 lines
+`checks.sessions`: `(application, session)` is unique in `sessions`, and a NULL-safe full join of the events with a session id, grouped by `(application, session)`, against `sessions` finds no pair whose count differs from `n_events` (or that is on one side only). It raises `CheckFailed` naming how many pairs differ.
 
-- **Log counts.** For each month, `load_log.rows = parquet_rows`, and `contributing_files` equals `files`, the listing's count. (`files` alone can't fail: the template's in-transaction check and `load_log.files` both come from `__NFILES__`.) The month list equals the window's 24 months exactly, and so does the set of `events.source_month` values (a NULL month fails), with each month's events and distinct `source_file` count equal to `rows` and `contributing_files`.
-- **Portal and LARA counts.** Each table's `count(*)` in `portal-lara.duckdb` equals the export count.
-- **Exact columns.** `SELECT table_name, column_name, data_type FROM duckdb_columns()` of `portal-lara.duckdb` of the main schema equals the set from `allowlist.json`; no other schema, view, index, macro or sequence. (The `docs` table is added at packaging, which repeats this check with `docs` included.)
-- **Sessions.** `(application, session)` is unique, and a NULL-safe full join of the events with a session id, grouped by `(application, session)`, against `sessions` finds no pair whose count differs from `n_events` (or that is on one side only).
-- **Hash shape.** `learner_key_hash` in `events` and `portal_learners` is NULL or matches `^[0-9a-f]{64}$`.
-- **Leaks.** Generated from `duckdb_columns()` over every `VARCHAR` column, and every `VARCHAR[]` column as `array_to_string(col, chr(31))`, of each table in both files. Each column is searched on its own rather than joined into one string per row, since a logged document can run to megabytes, and `events` is searched one `source_month` at a time, with a log line per month (shown for `events`):
-
-  ```sql
-  SELECT count(*) FROM (
-    SELECT unnest(regexp_extract_all("id", '<UUID pattern>')) AS u FROM "events" WHERE source_month = '2026/11'
-    UNION ALL SELECT unnest(regexp_extract_all("session", '<UUID pattern>')) AS u FROM "events" WHERE source_month = '2026/11'
-    UNION ALL ...
-  ) x
-  WHERE lower(u) IN (SELECT lower(k) FROM scratch.raw_keys);
-  ```
-
-  `scratch.raw_keys` is the decoded `secure_key` column of the `portal_learners` TSV, distinct as stored, with each key's `hmac()` beside it, an ordinary table in `scratch.duckdb`, written when `portal-lara.duckdb` is built, attached `(READ_ONLY)` by the check, and deleted after it. Must be 0 for every table. Before scanning, the check fails unless `raw_keys` is non-empty and its hashes and `portal_learners`' non-NULL hashes are the same set, so an empty or wrong key table can't make the scan pass. The scan covers UUID-shaped keys of the current portal snapshot; other encodings and deleted learners' keys are out of its reach.
-
-Tests (`test_checks.py`): each check against a fixture built to fail it (a month missing a file, a month whose `contributing_files` falls short of `files`, an extra column, a planted UUID in `extras` and another in an `authored_urls` element, a non-hex hash) raises, and a clean fixture passes. Every test asserts the specific exception, so a check that silently returns can't pass.
+The other safeguards live where the work happens: the TLS check before each database's first export, the copy check after each month's sync, and the template rendering. Row counts, an exact-columns comparison, a hash-shape check, a raw-key scan and an export statement guard were built and then removed (Doug, 2026-12-08): each compared the job with itself, so any failure it could catch would already fail the export or the load.
 
 ---
 
@@ -234,20 +206,20 @@ Tests (`test_checks.py`): each check against a fixture built to fail it (a month
 
 **Estimated diff size**: ~500 lines (about half is the two templates)
 
-- `manifest.json`: `{"snapshot_date": "YYYY-MM-DD", "window": {"first_month", "last_month", "months": [...]}, "built_at", "image_tag", "duckdb_version", "files": {name: {"bytes", "sha256"}}, "tables": {file: {table: rows}}, "log_months": {month: {"rows", "files", "parquet_rows"}}, "source_counts": {table: n}}`. `IMAGE_TAG` comes from the image's build argument, and `duckdb_version` from `duckdb --version`. The README's minimum version is derived from `duck.STORAGE_VERSION`, since the storage format, not the writing version, decides which DuckDB can read the files.
+- `manifest.json`: `{"snapshot_date": "YYYY-MM-DD", "window": {"first_month", "last_month", "months": [...]}, "built_at", "image_tag", "duckdb_version", "files": {name: {"bytes", "sha256"}}, "tables": {file: {table: rows}}, "log_months": {month: {"rows", "files"}}}`. `IMAGE_TAG` comes from the image's build argument, and `duckdb_version` from `duckdb --version`. The README's minimum version is derived from `duck.STORAGE_VERSION`, since the storage format, not the writing version, decides which DuckDB can read the files.
 - Templates use `string.Template` (`${first_month}`, `${files_table}`, `${sample_queries}` and so on); rendering fails on any unfilled placeholder. Sizes are written in GB with one decimal. The README gives `portal-lara.duckdb`'s size as measured before the `docs` table is added, marked approximate. Its `${checksums_block}` (each database's size and sha256) is filled for the uploaded copy and empty for the copy in the `docs` table, since `portal-lara.duckdb` can't contain its own hash.
 - `sample-queries.sql` holds named blocks (`-- name: CODAP v3 sessions per month`), rendered into the guide with their expected-shape note and run by the verification below. Session questions read the shipped `sessions` table (see the Sessions table step), and the fields REPORT-209 extracted at load (CODAP plugins, tile types, Activity Player pages) are shown as SQL over `event`, `event_value`, `parameters` and `extras`, taken from its `load-unit.sql.tmpl`, and portal queries derive active students from `portal_runs` with `portal-model.sql`'s exclusions plus `NOT is_teacher_preview_student` and no `admin` row in `roles_users`, as CTEs. The run derivations, as `CREATE TABLE scratch.<name> AS ...` after `ATTACH 'scratch.duckdb' AS scratch (READ_WRITE)`, are named blocks in `sample-queries.sql` too, so the verification runs them; `(READ_WRITE)` is required because under `duckdb -readonly` a plain `ATTACH` opens read-only and fails on a new file (checked with throwaway code). The first sample counts the last 12 months' sessions from the table, since there is no 12-month file. REPORT-209's other derivations are named blocks too, so analysts copy tested SQL rather than rebuild it: `portal-model.sql`'s `m_runnables` (product and LARA activity per external activity), `m_class_school`, `m_class_teachers`, the internal-account exclusions, and `lara-model.sql`'s state cleanup, `m_ap_resolved` and `m_end_page` (Activity Player completion), and `m_embeds` / `m_embed_keys` (embedded products), the last rewritten to read `authored_urls` in place of `authored_state`.
 - Guide content beyond REPORT-209's: portal tables, `portal_runs` included, are all-time while the logs cover 24 months; `learner_key_hash` and the `ATTACH` of `portal-lara.duckdb`; months are UTC (REPORT-209 used Eastern months, so its published figures differ slightly); restricting to the last 12 months; numeric endpoint keys that don't join; join logs to the portal only on `learner_host = 'learn.concord.org'`; a table map of the tables REPORT-209 never exported, and which columns are polymorphic (their meaning set by a `*_type` column); `ncessch` joins to public NCES data (Title I, locale and so on); grant project names are mostly masked, so filter by project id; the internal-account exclusion is approximate; sign-in dates are not exported, and `users.created_at`, `sign_in_count` and `portal_runs.start_time` stand in for them; counts under 10 suppressed before sharing.
 - README content: the story's outline as amended in the requirements (the five files; Cyberduck to `cc-alldata/usage-data/`; each database's sha256 against the README; no unpacking). Access contact: a template variable filled from the stack parameter `AccessContact` (passed to the job as `ACCESS_CONTACT`), set to Doug.
 - `snapshot_info` (one row: `snapshot_date`, `built_at`, `first_month`, `last_month`, `months`, `image_tag`, `duckdb_version`) is added to both databases first. Then the `docs` table, `CREATE TABLE docs (name VARCHAR, content VARCHAR)` in `portal-lara.duckdb`, with `README.md` less its checksum table, `DATA-GUIDE.md`, and `manifest.json` (its `portal-lara.duckdb` entry carries rows but no size or sha256, since the file can't hold its own hash). Then `CHECKPOINT`, then both DuckDB files' sizes and sha256 go into the final `manifest.json` and the uploaded README's checksum table.
 - Output: the five files are moved or written into `/tmp/usage-data/out/` (moves, not copies, to save disk).
-- Verify (any failure raises before the upload): the folder holds exactly the five files; both databases hold the same single `snapshot_info` row, dated as the manifest says; `portal-lara.duckdb`'s tables are exactly the allowlist plus `docs` and `snapshot_info`; `duckdb -readonly logs-24mo.duckdb` runs every block in `docs/sample-queries.sql` from a scratch directory holding links to the two files, so the queries' `scratch.duckdb` never lands in the output folder. The "Start here" blocks run first, then each other block in its own session after them, with a log line naming it, its time and the peak child memory, and a failure naming the block.
+- Verify: `duckdb -readonly logs-24mo.duckdb` runs every block in `docs/sample-queries.sql` from a scratch directory holding links to the two files, so the queries' `scratch.duckdb` never lands in the output folder. The "Start here" blocks run first, then each other block in its own session after them, with a log line naming it, its time and the peak child memory. A failing block is logged with its name and the run goes on (Doug, 2026-12-08): a broken guide query shouldn't hold back the data.
 - Upload: `aws s3 cp --only-show-errors --checksum-algorithm SHA256` each file to `s3://cc-alldata/usage-data/<name>`, in the order `logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`, each tried twice.
 - Nothing is deleted: each upload replaces last month's object of the same name, and the noncurrent-version lifecycle rule removes the replaced versions after 7 days.
 
 Disk at the peak: `logs-24mo.duckdb` (99.93 GB measured on 2026-12-06, for 133.3 GB of Parquet) and `portal-lara.duckdb`, plus the sessions working table and one slice's spill during the build, or the verification queries' spill afterwards, inside 200 GiB.
 
-Tests (`test_package.py`): rendering leaves no `${` placeholder and shows the fixture's row counts and sizes; a missing value fails rendering; the uploaded README has both databases' sha256 and the `docs` copy doesn't; both files hold the same `snapshot_info` row and stay in the zstd format; verification fails on an extra file, differing `snapshot_info`, a snapshot date other than the manifest's, an extra table, or a sample query naming a missing table; with the S3 call replaced by a recorder, the five files upload in order with their content types, one failure is retried, and a second stops before the later files.
+Tests (`test_package.py`): rendering leaves no `${` placeholder and shows the fixture's row counts and sizes; a missing value fails rendering; the uploaded README has both databases' sha256 and the `docs` copy doesn't; both files hold the same `snapshot_info` row and stay in the zstd format; a failing sample query is logged by name and the blocks after it still run; with the S3 call replaced by a recorder, the five files upload in order with their content types, one failure is retried, and a second stops before the later files.
 
 ---
 
@@ -312,7 +284,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 
 How it went (2026-12-08; the requirements' "First production run" has the numbers):
 
-- Steps 1 to 4 ran from 2026-12-05 to 2026-12-07. Three full dry runs failed before one passed: one ran out of disk (fixed by the zstd format), one was killed for memory in the checks (fixed by the 60% memory limit and spill directory on every session, the per-column and per-month leak scan, and the 60 GB task), and one ran out of spill in the guide's Sessions block (fixed by the job building `sessions` in slices). The 0.0.5 dry run passed in 2.54 hours.
+- Steps 1 to 4 ran from 2026-12-05 to 2026-12-07. Three full dry runs failed before one passed: one ran out of disk (fixed by the zstd format), one was killed for memory in the checks (fixed by the 60% memory limit and spill directory on every session, a per-column and per-month leak scan, since removed, and the 60 GB task), and one ran out of spill in the guide's Sessions block (fixed by the job building `sessions` in slices). The 0.0.5 dry run passed in 2.54 hours.
 - Step 5 on 2026-12-08: the real run published the five files, its counts matched REPORT-209's exactly, and both files attached in place from S3 with matching `snapshot_info`. Doing that found the `ListBucket` requirement above.
 - Steps 6 and 7 on 2026-12-08: the rule `usage-data noncurrent versions after 7 days` sits beside the unchanged `archive after 1000 days`; the access stack holds the group and its policy, with `cdorsey` and Doug as members (each in 5 groups, under the limit). The smoke run's `smoke-test.json` was removed.
 - Step 8 on 2026-12-08, after the real run: a change set on `JobTimeoutSeconds` alone registered a new job definition revision with the 18,000-second timeout, and CloudFormation moved the schedule rule's target to it, so the 2027-01-01 06:00 UTC run uses it.
@@ -325,7 +297,7 @@ How it went (2026-12-08; the requirements' "First production run" has the number
 
 ### RESOLVED: Judgment call: one allowlist file generating both export and load SQL
 **Options considered**: hand-written `portal-*.sql` and `portal-load.sql` as in REPORT-209, with a separate expected-columns list for the check.
-**Decision**: One `allowlist.json`. Hand-written files would put each column in three places (export, load, check list), and a check against a list derived from the same SQL can't fail. The exact-columns check compares the built file to the allowlist, which still catches a generator bug or a stray table.
+**Decision**: One `allowlist.json`, so each column is named once for both the export and the load. The fixture test compares the built file's columns with the allowlist, which catches a generator bug or a stray table.
 
 ### RESOLVED: Judgment call: secrets injected by ECS, not fetched by the job
 **Options considered**: the job role calling `secretsmanager:GetSecretValue` at run time.
@@ -351,13 +323,6 @@ The workflow was in the template step. It now lands with the first step, and the
 #### RESOLVED: The snapshot-interleave test can't be written
 A second writer can't be slotted between two statements of one `mysql` client invocation deterministically. Replaced with an assertion on the generated script's transaction structure.
 
-#### RESOLVED: The guard's test list was ambiguous
-Rewritten as five concrete statements, and the regex was run against REPORT-209's 24 real export statements (all accepted) and those five (all refused).
-
-### Security Engineer
-
-#### RESOLVED: The exact-columns check ran before the `docs` table existed
-As written it would either fail every run once `docs` was added or be loosened to ignore extra tables. Now the pre-package check compares with the allowlist alone, and packaging repeats it with `docs` included.
 
 ### Operator
 

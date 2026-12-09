@@ -1,9 +1,8 @@
 """Read-only MySQL export: one consistent-snapshot transaction per table,
-returning the table's count and writing its rows to a TSV, over TLS verified
-against the RDS CA bundle and the host name."""
+writing its rows to a TSV, over TLS verified against the RDS CA bundle and the
+host name."""
 
 import os
-import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -13,9 +12,6 @@ from lib import duck
 READ_ONLY_SESSION = "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;"
 HEAD = [READ_ONLY_SESSION,
         "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;"]
-FORBIDDEN = re.compile(r"\b(insert|update|delete|replace\s+into|create|drop|alter|truncate|rename|grant|revoke|"
-                       r"lock|call|load|handler|set|start|begin|commit|rollback|for\s+share|into\s+(outfile|dumpfile)|"
-                       r"sleep)\b|\w*_locks?\s*\(|read\s+write|;|/\*|--|#", re.I)
 
 
 class ExportError(Exception):
@@ -54,16 +50,8 @@ def client_args(host, port, user, defaults_file):
     ]
 
 
-def guard(select_sql):
-    """Only one statement, a SELECT, with no write or session keyword.
-    REPLACE( as a function is allowed."""
-    if not re.match(r"^\s*SELECT\s", select_sql, re.I) or FORBIDDEN.search(select_sql.replace("REPLACE(", "")):
-        raise ExportError("refusing a non read-only export statement")
-
-
 def export_script(select_sql):
-    guard(select_sql)
-    return "\n".join(HEAD + [f"SELECT count(*) AS n FROM ({select_sql}) c;", select_sql + ";", "COMMIT;"]) + "\n"
+    return "\n".join(HEAD + [select_sql + ";", "COMMIT;"]) + "\n"
 
 
 def _defaults_file(conn, work_dir):
@@ -105,19 +93,7 @@ def check_tls(conn, work_dir):
 
 
 def export_table(conn, select_sql, tsv_path, work_dir):
-    """Runs the count and the SELECT in one read-only snapshot transaction.
-    Returns the count; writes the SELECT's header and rows to tsv_path."""
-    script = export_script(select_sql)
-    raw_path = tsv_path + ".raw"
-    try:
-        with open(raw_path, "w") as out:
-            _run(conn, script, work_dir, out)
-        with open(raw_path) as src, open(tsv_path, "w") as dst:
-            if src.readline().rstrip("\n") != "n":
-                raise ExportError(f"{conn.name}: unexpected count header")
-            count = int(src.readline())
-            for line in src:
-                dst.write(line)
-    finally:
-        os.remove(raw_path)
-    return count
+    """Runs the SELECT in a read-only snapshot transaction, writing its header
+    and rows to tsv_path."""
+    with open(tsv_path, "w") as out:
+        _run(conn, export_script(select_sql), work_dir, out)

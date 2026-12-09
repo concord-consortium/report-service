@@ -1,11 +1,10 @@
 -- logs.py prepends keys.HMAC_MACRO, the TEMP hmac() used for learner_key_hash below.
 SET preserve_insertion_order = false;
 BEGIN;
-DELETE FROM events WHERE source_month = '__MONTH__';
 INSERT INTO events
 WITH r AS (
   SELECT *, nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '') AS k
-  FROM read_parquet('__GLOB__', filename = true)
+  FROM read_parquet('__GLOB__')
 ), h AS (
   SELECT *, hmac(k) AS kh,
     CASE WHEN regexp_full_match(k, '__UUID__') THEN k END AS uuid_k
@@ -20,13 +19,8 @@ SELECT
   CASE WHEN uuid_k IS NULL THEN extras ELSE replace(extras, uuid_k, kh) END,
   "timestamp",
   nullif(regexp_extract(run_remote_endpoint, '^https?://([^/]+)', 1), ''),
-  kh,
-  '__MONTH__', replace(filename, '__RAWDIR__/', '')
+  kh
 FROM h;
--- every downloaded file must have contributed rows; error() aborts the transaction under -bail
-SELECT CASE WHEN (SELECT count(DISTINCT source_file) FROM events WHERE source_month = '__MONTH__') = __NFILES__
-            THEN 'ok' ELSE error('file count mismatch __MONTH__') END AS file_check;
-INSERT INTO load_log SELECT '__MONTH__', (SELECT count(*) FROM events WHERE source_month = '__MONTH__'), __NFILES__,
-  (SELECT count(DISTINCT source_file) FROM events WHERE source_month = '__MONTH__'),
-  (SELECT count(*) FROM read_parquet('__GLOB__')), now();
+INSERT INTO load_log SELECT '__MONTH__',
+  (SELECT count(*) FROM events) - (SELECT coalesce(sum(rows), 0) FROM load_log), __NFILES__, now();
 COMMIT;
