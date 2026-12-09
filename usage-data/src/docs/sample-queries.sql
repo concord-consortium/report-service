@@ -172,8 +172,8 @@ WITH e AS (
   FROM events WHERE application = 'Activity Player' AND session <> '' AND in_month("timestamp", latest_date())
 ), i AS (
   SELECT DISTINCT session,
-    regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(activities|sequences)/\d+\.json$', 1) AS kind,
-    TRY_CAST(regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(?:activities|sequences)/(\d+)\.json$', 1) AS BIGINT) AS top_id,
+    regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(activities|sequences)/\d+\.json([?#].*)?$', 1) AS kind,
+    TRY_CAST(regexp_extract(activity, '^https://authoring\.concord\.org/api/v\d+/(?:activities|sequences)/(\d+)\.json(?:[?#].*)?$', 1) AS BIGINT) AS top_id,
     TRY_CAST(regexp_extract(regexp_extract(ap_url, '[?&]sequenceActivity=([^&#]+)', 1), '^activity_(\d+)$', 1) AS BIGINT) AS sa_id,
     TRY_CAST(regexp_extract(ap_url, '[?&]sequenceActivity=([^&#]+)', 1) AS INTEGER) AS sa_pos,
     TRY_CAST(jx(extras, '$.sequenceActivityIndex') AS INTEGER) AS seq_idx,

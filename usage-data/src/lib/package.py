@@ -224,7 +224,7 @@ def verify(out, scratch_dir, log):
     os.makedirs(scratch_dir)
     try:
         for name in (LOGS_FILE, PORTAL_LARA_FILE):
-            os.symlink(os.path.join(out, name), os.path.join(scratch_dir, name))
+            os.symlink(os.path.abspath(os.path.join(out, name)), os.path.join(scratch_dir, name))
         blocks = parse_sample_queries(read_doc("sample-queries.sql"))
         first = [b for b in blocks if b["section"] == blocks[0]["section"]]
         preamble = "\n".join(b["sql"] for b in first)

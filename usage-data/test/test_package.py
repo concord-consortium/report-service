@@ -274,13 +274,17 @@ class GuideBlocksTest(unittest.TestCase):
                  f"('a', '{url.format(12)}', '2025-02-10'), ('b', '{url.format(11)}', '2025-02-28 23:59'), "
                  f"('c', '{url.format(99)}', '2025-02-01'), ('', '{url.format(12)}', '2025-02-10'), "
                  f"('d', '{url.format(12)}', '2025-01-31 23:59'), ('e', '{url.format(12)}', '2025-03-01')"
-                 ") v(s, u, t);")
+                 ") v(s, u, t); "
+                 "INSERT INTO events VALUES ('Activity Player', 'f', "
+                 "'https://authoring.concord.org/api/v1/activities/5.json?learner=k', 'page_view', '{}', "
+                 f"json_object('url', '{url.format(12)}'), epoch_ms(TIMESTAMP '2025-02-10'));")
         sql = "\n".join([self.blocks["Open both files"], self.blocks["Helper macros"],
                          self.blocks["Activity Player pages visited, latest month"],
                          "SELECT session, n, page_id, at_end FROM scratch.ap_resolved ORDER BY session;"])
         rows = duck.run(self.logs_db, sql, cwd=self.d)
         self.assertEqual([r for r in rows if len(r) == 4],
-                         [["a", "2", "12", "true"], ["b", "NULL", "NULL", "NULL"], ["c", "NULL", "NULL", "NULL"]])
+                         [["a", "2", "12", "true"], ["b", "NULL", "NULL", "NULL"], ["c", "NULL", "NULL", "NULL"],
+                          ["f", "2", "12", "true"]])
 
     def test_last_12_months_stop_at_the_window(self):
         duck.run(self.logs_db,

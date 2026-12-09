@@ -30,4 +30,4 @@ CREATE USER 'reader'@'%' IDENTIFIED BY 'p"w\\x';
 GRANT SELECT ON portal.* TO 'reader'@'%';
 SQL
 UNNAMED=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
-echo "export MYSQL_TEST_HOST=localhost MYSQL_TEST_PORT=33306 MYSQL_TEST_CA=$CERTS/ca.pem MYSQL_TEST_UNNAMED_HOST=$UNNAMED"
+printf 'export MYSQL_TEST_HOST=localhost MYSQL_TEST_PORT=33306 MYSQL_TEST_CA=%q MYSQL_TEST_UNNAMED_HOST=%s\n' "$CERTS/ca.pem" "$UNNAMED"
