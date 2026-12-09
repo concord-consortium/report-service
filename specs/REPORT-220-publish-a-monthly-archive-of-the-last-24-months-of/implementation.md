@@ -12,7 +12,8 @@ A new top-level directory, `usage-data/`, beside `partitioner/`:
 usage-data/
   Dockerfile               Debian trixie-slim, DuckDB CLI 2.0.1 (pinned), AWS CLI v2, mariadb client, python3
   template.yml             the stack: Batch, IAM, security group and DB ingress, schedule, SNS failure alert, HMAC secret
-  README.md                build, push, deploy, run by hand
+  README.md                for people using the data: why it exists, what it holds, questions to ask Claude
+  OPERATIONS.md            build, push, deploy, run by hand
   src/
     usage_data.py          entrypoint: window, steps, exit codes
     lib/allowlist.json     portal and LARA tables and columns: the one source for export SQL and load SQL
@@ -244,7 +245,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 **Summary**: The stack and how to deploy and test it.
 
 **Files affected**:
-- `usage-data/template.yml`, `usage-data/access.yml`, `usage-data/README.md`: new
+- `usage-data/template.yml`, `usage-data/access.yml`, `usage-data/OPERATIONS.md`: new
 - `.github/workflows/usage-data.yml`: add the `cfn-lint` step
 - `README.md` (repo root): one line listing `usage-data/` beside `partitioner/`, if the root README lists components
 
@@ -263,7 +264,7 @@ Dockerfile: `debian:trixie-slim` (Debian 13, current stable; the partitioner's `
 
 `access.yml`: parameter-free; `AWS::IAM::Group` `usage-data` and `AWS::IAM::ManagedPolicy` `AllowReadCcAlldataUsageData` attached to it, with the two statements above. Deployed once as stack `report-service-usage-data-access`; members are added in IAM, not in the template. `cfn-lint` covers it too. The `ListBucket` statement is needed to read the files in place: DuckDB's `ATTACH` over S3 first looks for a `.wal` file, and without `ListBucket` S3 answers the missing key with 403, not 404, and the `ATTACH` fails. The README's Access section says so.
 
-`usage-data/README.md`: the retention rule's JSON and how to merge it; build and push (`public.ecr.aws/w4h7v9o3/concord-consortium/report-service-usage-data:TAG`, the partitioner's flow), create or update the stack, run by hand (`aws batch submit-job` with `LAST_MONTH` and `DRY_RUN` overrides), where logs are, and what a failure email means.
+`usage-data/OPERATIONS.md`: the retention rule's JSON and how to merge it; build and push (`public.ecr.aws/w4h7v9o3/concord-consortium/report-service-usage-data:TAG`, the partitioner's flow), create or update the stack, run by hand (`aws batch submit-job` with `LAST_MONTH` and `DRY_RUN` overrides), where logs are, and what a failure email means.
 
 `.github/workflows/usage-data.yml` (created in the first step, `cfn-lint` added here): on push to `usage-data/**` and the workflow file; a matrix over `mysql:8.0` and `mysql:8.4` (production's versions), started by `usage-data/test/start-mysql.sh` in a step (a `services:` container starts before any step can make the certificates): it generates a test CA and a server certificate naming `localhost`, runs the container with port 3306 published on `127.0.0.1:33306`, loads the fixture, and exports the `MYSQL_TEST_*` variables the tests read; install the DuckDB CLI at the version and sha256 the Dockerfile's `ARG` lines pin, read from the Dockerfile so the two can't drift; `python3 -m unittest discover usage-data/test`; `cfn-lint usage-data/template.yml usage-data/access.yml`. The test runner fails, rather than skips, when `MYSQL_TEST_HOST` is unset and `CI` is set, so the MySQL-backed tests can't silently drop out in CI.
 

@@ -102,15 +102,15 @@ SELECT * FROM logs.snapshot_info UNION ALL SELECT * FROM portal_lara.snapshot_in
 
 The last line should show the same row twice; if not, the monthly upload is under way or stopped partway, so try again later or ask ${access_contact}. Then paste the "Helper macros" block, and the queries in `DATA-GUIDE.md` work as they do on downloaded files.
 
-Claude can work this way too. Download only `DATA-GUIDE.md` and this README into a folder, open that folder in Claude as in step 5, and tell Claude to query the files in place on S3 with the block above rather than downloading the databases, and to keep `events` queries to a narrow `timestamp` range. For example: "Read `DATA-GUIDE.md`, then attach the usage data from S3 as the README's 'Or query the files where they are' section shows, and tell me how many CODAP v3 sessions there were each month."
+Claude can work this way too. Download only `DATA-GUIDE.md` and this README into a folder, open that folder in Claude as in step 5, and tell Claude to query the files in place on S3 with the block above rather than downloading the databases, and to query `events` only over a few days at most, filtered on `timestamp`. For example: "Read `DATA-GUIDE.md`, then attach the usage data from S3 as the README's 'Or query the files where they are' section shows, and tell me how many CODAP v3 sessions there were each month."
 
 Each query reads only the parts of the files it needs, so this suits:
 
 - First looks: `snapshot_info`, `load_log`, `DESCRIBE` of any table.
 - Questions answered from `sessions` (about 10 million rows) or the portal and LARA tables. A month of `sessions` by product took about 20 seconds in a test.
-- `events` over a narrow `timestamp` range, or a sample with `LIMIT`. A filter on `timestamp` lets DuckDB skip the rest of the file; an hour of events took about 6 seconds.
+- `events` over a few days at most, filtered on `timestamp`, or a sample with `LIMIT`. The filter lets DuckDB skip the rest of the file; an hour of events took about 6 seconds.
 
-Download the files instead for anything that reads all or most of `events`: counts across all 24 months, searching inside `parameters` or `extras`, or joining all of `events` to another table. Such a query pulls most of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for; a download moves it once. Download too for repeated heavy queries and for working offline.
+Download the files instead for anything that needs more of `events` than a few days: counts across months, searching inside `parameters` or `extras`, or joining `events` to another table. Such a query pulls a large part of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for; a download moves it once. Download too for repeated heavy queries and for working offline.
 
 The same rule applies: the results stay on Concord machines.
 

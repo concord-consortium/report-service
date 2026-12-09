@@ -7,13 +7,13 @@
 
 ## Overview
 
-A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks every count against its source, and uploads them with a manifest, a non-engineer's README and a query guide under constant names in a private S3 prefix, replacing the previous month's files. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
+A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks its copy of the logs and the sessions table, and uploads them with a manifest, a non-engineer's README and a query guide under constant names in a private S3 prefix, replacing the previous month's files. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
 
 ## Project Owner Overview
 
 Answering the HBS usage request took days of engineer time and a temporary server: logs were copied by hand, the portal and LARA databases were exported over personal SSH tunnels, and the result was packaged once. The next funder, grant or product question would need the same work again. This story makes it a job that runs by itself on the 1st of each month and leaves fresh files in Concord's private data bucket, replacing the previous month's.
 
-The files are built for people who are not engineers. Each month comes with step-by-step instructions (download with Cyberduck or the AWS CLI, install DuckDB, ask questions directly or through Claude) and a guide Claude can read to answer questions correctly. The logs are the raw logs less usernames and learner keys, so they hold whatever text apps log; the portal and LARA copy holds no student or teacher names, emails, logins or free text. Logs join to portal classes, schools and offerings through a keyed hash of the learner key. A run whose counts don't match the source uploads nothing, and a failed run sends an email. Access is granted per person through an IAM group, as with the HBS data.
+The files are built for people who are not engineers. Each month comes with step-by-step instructions (download with Cyberduck or the AWS CLI, install DuckDB, ask questions directly or through Claude) and a guide Claude can read to answer questions correctly. The logs are the raw logs less usernames and learner keys, so they hold whatever text apps log; the portal and LARA copy holds no student or teacher names, emails, logins or free text. Logs join to portal classes, schools and offerings through a keyed hash of the learner key. A run that fails a check uploads nothing, and a failed run sends an email. Access is granted per person through an IAM group, as with the HBS data.
 
 ## Background
 

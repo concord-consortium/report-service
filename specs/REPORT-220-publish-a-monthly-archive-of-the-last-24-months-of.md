@@ -8,7 +8,7 @@
 
 ## Overview
 
-A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks every count against its source, and uploads them with a manifest, a non-engineer's README and a query guide under constant names in a private S3 prefix, replacing the previous month's files. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
+A scheduled AWS Batch job builds two DuckDB files on the 1st of every month (the last 24 whole months of logs and an anonymized copy of the portal and LARA tables), checks its copy of the logs and the sessions table, and uploads them with a manifest, a non-engineer's README and a query guide under constant names in a private S3 prefix, replacing the previous month's files. It turns REPORT-209's one-off, hand-built HBS dataset into a monthly product.
 
 ## Requirements
 
