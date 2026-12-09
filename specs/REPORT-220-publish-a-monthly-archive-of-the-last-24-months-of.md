@@ -2,8 +2,6 @@
 
 **Jira**: https://concord-consortium.atlassian.net/browse/REPORT-220
 
-**Source Spec**: [specs/REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of/](REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of/)
-
 **Status**: **Closed**
 
 ## Overview

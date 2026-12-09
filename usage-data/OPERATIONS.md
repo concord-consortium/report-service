@@ -1,6 +1,6 @@
 # Usage data snapshot
 
-A monthly AWS Batch job that publishes the last 24 months of logs and an anonymized portal and LARA copy to `s3://cc-alldata/usage-data/` as five files under constant names (`logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`), replacing the previous month's. Both database files hold a `snapshot_info` table naming the snapshot date and window, so a script reading them in place can tell which month it has. The spec is in `specs/REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of/`.
+A monthly AWS Batch job that publishes the last 24 months of logs and an anonymized portal and LARA copy to `s3://cc-alldata/usage-data/` as five files under constant names (`logs-24mo.duckdb`, `portal-lara.duckdb`, `manifest.json`, `DATA-GUIDE.md`, `README.md`), replacing the previous month's. Both database files hold a `snapshot_info` table naming the snapshot date and window, so a script reading them in place can tell which month it has. The spec is `specs/REPORT-220-publish-a-monthly-archive-of-the-last-24-months-of.md`.
 
 ## Build and push
 
