@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Starts a throwaway MySQL with a test CA and a server certificate naming
 # usage-data-mysql and localhost, loads the fixture, and prints the variables the tests
-# read. Usage: test/start-mysql.sh [8.0|8.4] ; stop with test/stop-mysql.sh
+# read. MYSQL_TEST_UNNAMED_HOST is the container's own address, which the certificate
+# doesn't name; MariaDB 11 clients skip hostname checks for 127.0.0.1, so it can't be that.
+# Usage: test/start-mysql.sh [8.0|8.4] ; stop with test/stop-mysql.sh
 set -euo pipefail
 VERSION=${1:-8.4}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -27,4 +29,5 @@ docker exec -i "$NAME" mysql -uroot -proot 2>/dev/null <<'SQL'
 CREATE USER 'reader'@'%' IDENTIFIED BY 'p"w\\x';
 GRANT SELECT ON portal.* TO 'reader'@'%';
 SQL
-echo "export MYSQL_TEST_HOST=localhost MYSQL_TEST_PORT=33306 MYSQL_TEST_CA=$CERTS/ca.pem"
+UNNAMED=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
+echo "export MYSQL_TEST_HOST=localhost MYSQL_TEST_PORT=33306 MYSQL_TEST_CA=$CERTS/ca.pem MYSQL_TEST_UNNAMED_HOST=$UNNAMED"

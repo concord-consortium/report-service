@@ -184,7 +184,7 @@ class WrongCertificateNameTest(unittest.TestCase):
     def test_connection_by_an_unnamed_address_fails(self):
         conns = mysql_conns()
         conn = conns["portal"]
-        bad = mysql_export.DbConn("portal", "127.0.0.1", conn.port, conn.user, conn.password)
+        bad = mysql_export.DbConn("portal", os.environ["MYSQL_TEST_UNNAMED_HOST"], 3306, conn.user, conn.password)
         with TempDir() as d, self.assertRaises(mysql_export.ExportError) as ctx:
             mysql_export.check_tls(bad, d)
         self.assertIn("2026", str(ctx.exception))
