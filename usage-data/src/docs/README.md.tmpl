@@ -24,6 +24,8 @@ Ask ${access_contact} to add you to the `usage-data` group in AWS. You need an A
 
 ## 2. Download
 
+To query the files on S3 without downloading them, skip steps 2 and 3 and see [Or query the files where they are](#or-query-the-files-where-they-are).
+
 **With Cyberduck** (Mac or Windows, free from [cyberduck.io](https://cyberduck.io)):
 
 1. Click *Open Connection*, choose *Amazon S3*, and enter your access key ID and secret access key.
@@ -71,6 +73,33 @@ SELECT source_month, rows FROM load_log ORDER BY source_month;
 
 which shows the number of events in each month.
 
+## Or query the files where they are
+
+DuckDB can query the two database files on S3 without downloading them. This needs DuckDB ${min_duckdb_version} or later and your access key where DuckDB can find it: install the AWS CLI, run `aws configure` once, and enter the key from step 1. Start `duckdb` with no file, and run this in place of the "Open both files" block:
+
+```sql
+INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws;
+CREATE SECRET (TYPE s3, PROVIDER credential_chain, REGION 'us-east-1');
+ATTACH '${output_uri}logs-24mo.duckdb' AS logs (READ_ONLY);
+ATTACH '${output_uri}portal-lara.duckdb' AS portal_lara (READ_ONLY);
+USE logs;
+SET search_path = 'main,portal_lara.main';
+ATTACH 'scratch.duckdb' AS scratch (READ_WRITE);
+SELECT * FROM logs.snapshot_info UNION ALL SELECT * FROM portal_lara.snapshot_info;
+```
+
+The last line should show the same row twice; if not, the monthly upload is under way or stopped partway, so try again later or ask ${access_contact}. Then paste the "Helper macros" block, and the queries in `DATA-GUIDE.md` work as they do on downloaded files.
+
+Each query reads only the parts of the files it needs, so this suits:
+
+- First looks: `snapshot_info`, `load_log`, `DESCRIBE` of any table.
+- Questions answered from `sessions` (about 10 million rows) or the portal and LARA tables. A month of `sessions` by product took about 20 seconds in a test.
+- `events` over a narrow `timestamp` range, or a sample with `LIMIT`. A filter on `timestamp` lets DuckDB skip the rest of the file; an hour of events took about 6 seconds.
+
+Download the files instead for anything that reads all or most of `events`: counts across all 24 months, searching inside `parameters` or `extras`, or joining all of `events` to another table. Such a query pulls most of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for; a download moves it once. Download too for repeated heavy queries and for working offline.
+
+The same rules apply: the results stay on Concord machines, and counts under 10 are suppressed before any number leaves Concord.
+
 ## 6. Or ask Claude
 
 In Claude Desktop or Claude Code, open the folder holding the files and ask Claude to read `DATA-GUIDE.md` before answering. For example:
@@ -83,4 +112,4 @@ Ask Claude to show you the SQL it ran, and check its answer against the guide's 
 
 ## Where this comes from
 
-A monthly AWS Batch job (`report-service-usage-data`, in the report-service repository's `usage-data/` folder) builds the files. It checks every row count against its source before uploading, and uploads nothing if a check fails. Questions go to ${access_contact}.
+A monthly AWS Batch job (`report-service-usage-data`, in the report-service repository's `usage-data/` folder) builds the files. It checks its copy of the logs and the sessions table it builds before uploading, and uploads nothing if a check fails. Questions go to ${access_contact}.
