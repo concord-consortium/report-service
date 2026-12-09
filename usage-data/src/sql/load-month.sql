@@ -3,7 +3,7 @@ SET preserve_insertion_order = false;
 BEGIN;
 INSERT INTO events
 WITH r AS (
-  SELECT *, nullif(regexp_extract(run_remote_endpoint, '/([^/?#]+)/?$', 1), '') AS k
+  SELECT *, nullif(regexp_extract(regexp_replace(run_remote_endpoint, '[?#].*$', ''), '/([^/?#]+)/?$', 1), '') AS k
   FROM read_parquet('__GLOB__')
 ), h AS (
   SELECT *, hmac(k) AS kh,

@@ -28,7 +28,7 @@ MONTHS = {
                 extras=json.dumps({"url": "https://activity-player.concord.org/?page=page_3",
                                    "activityPage": 2, "appMode": "student",
                                    "runRemoteEndpoint": f"https://learn.concord.org/dataservice/external_activity_data/{LEARNER_KEY}"}),
-                run_remote_endpoint=f"https://learn.concord.org/dataservice/external_activity_data/{LEARNER_KEY}",
+                run_remote_endpoint=f"https://learn.concord.org/dataservice/external_activity_data/{LEARNER_KEY}?format=json",
                 time=1736866800, timestamp=1736866800123),
             row(id="2", session="s-codap", username="student 9", application="CODAP", event="addGame",
                 event_value='name: "Sampler", url: "https://codap.concord.org/plugins/sampler/index.html?x=42"',
