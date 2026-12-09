@@ -97,7 +97,7 @@ def smoke_db(conn, table):
     tsv = os.path.join(WORK_DIR, f"smoke-{conn.name}.tsv")
     mysql_export.export_table(conn, f"SELECT `id` AS `id` FROM `{table}`", tsv, WORK_DIR)
     with open(tsv) as fh:
-        count = sum(1 for _ in fh) - 1
+        count = max(0, sum(1 for _ in fh) - 1)
     os.remove(tsv)
     log(step, f"cipher {cipher}, {table} {count} rows, {time.monotonic() - started:.1f}s")
     return {"table": table, "rows": count, "cipher": cipher}

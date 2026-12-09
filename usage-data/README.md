@@ -10,7 +10,7 @@ The usage data turns that into something that runs by itself. On the 1st of ever
 
 ## What is in it
 
-- **What people did in our products.** Every event our browser products logged over the last 24 months: about 860 million of them, grouped into roughly 10 million sessions (one session is one page load of a product). This answers questions like how many sessions each product had, how long they lasted, and what people did in them.
+- **What people did in our products.** Every event our browser products logged over the last 24 months: hundreds of millions of them, grouped into millions of sessions (`manifest.json` beside the files has this month's exact counts) (one session is one page load of a product). This answers questions like how many sessions each product had, how long they lasted, and what people did in them.
 - **Who used it, and where.** A copy of the Learn Portal and LARA authoring databases: classes, schools, teachers, students, assignments and activities. This answers questions like how many students and classes used an activity, in which states and school years.
 
 The two are linked, so a session in the logs can be tied to the portal class and school it came from when the student launched it from the portal.
@@ -70,7 +70,7 @@ Ask Claude to show you the SQL it ran, and check its answer against the guide's 
 - **Most use has no location.** Anonymous use, outside a portal class, carries no school or state.
 - **Products can't simply be added up.** A CODAP document shown inside the Activity Player counts as an Activity Player session and as a CODAP session.
 - **The Class Dashboard only logs where logging is turned on,** so its numbers undercount.
-- **Some products are newer than the window.** CODAP v3, for example, first appears in May 2026.
+- **Some products are newer than the window,** so their early months are empty.
 
 ## For developers
 
