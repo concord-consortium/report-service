@@ -129,7 +129,7 @@ Things to know about these tables:
 - **Schools.** `portal_schools.ncessch` is the NCES school id, which joins to public NCES data (Title I status, locale and so on). State values are as entered, and many are blank.
 - **Sign-in dates are not exported.** `users.created_at`, `users.sign_in_count` and `portal_runs.start_time` stand in for them.
 - **`lara_managed_interactives.authored_urls` and `lara_mw_interactives.authored_urls`** are the URLs found in each interactive's authored state, as a list; the authored text itself is not exported.
-- **`external_activities.lara_activity_id` and `lara_sequence_id`** are parsed from the activity's URL, and join to `lara_activities.id` and `lara_sequences.id`.
+- **`external_activities.lara_activity_id` and `lara_sequence_id`** are parsed from the activity's URL when it points at `authoring.concord.org` (NULL for any other host), and join to `lara_activities.id` and `lara_sequences.id`.
 
 ## Things that trip people up
 

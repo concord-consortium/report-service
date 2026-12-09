@@ -95,7 +95,7 @@ def load_expr(col):
     if t and t.startswith("lara_id:"):
         kind = t.split(":", 1)[1]
         return (f"TRY_CAST(regexp_extract(coalesce(TRY(url_decode({decoded})), {decoded}), "
-                f"'/{kind}/(\\d+)', 1) AS BIGINT)")
+                f"'https?://authoring\\.concord\\.org/(?:api/v1/)?{kind}/(\\d+)', 1) AS BIGINT)")
     if col["type"] == "BOOLEAN":
         return f"{name}::INTEGER::BOOLEAN"
     return name

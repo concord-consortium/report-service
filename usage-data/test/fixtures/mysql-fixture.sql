@@ -21,7 +21,9 @@ INSERT INTO external_activities (id, name, user_id, url, teacher_guide_url, auth
   (2, 'Ms Lee private copy MUST-NOT-LEAK', 11, 'https://authoring.concord.org/sequences/45', '', NULL, 'private', 1, 0, 1, 0, 0, 0,
    NULL, 0, 0, 0, NULL, NULL, 0, 1, 'Sequence', 1, NULL, 0, NULL, '2025-02-01', '2025-02-01'),
   (3, 'Official Draft', 12, NULL, NULL, NULL, 'draft', 0, 1, 1, 0, 0, 0, NULL, 0, 0, 0, NULL, NULL, 0, 1, 'Activity', 1, NULL, 0, NULL,
-   '2025-03-01', '2025-03-01');
+   '2025-03-01', '2025-03-01'),
+  (4, 'Staging Copy', 12, 'https://authoring.staging.concord.org/activities/2', NULL, NULL, 'published', 0, 0, 1, 0, 0, 0, NULL, 0, 0, 0,
+   NULL, NULL, 0, 1, 'Activity', 1, NULL, 0, NULL, '2025-03-01', '2025-03-01');
 INSERT INTO favorites (id, user_id, favoritable_id, favoritable_type, created_at, updated_at) VALUES
   (1, 10, 1, 'ExternalActivity', '2025-01-01', '2025-01-01'), (2, 10, 7, 'Other', '2025-01-01', '2025-01-01');
 INSERT INTO portal_schools (id, name, district_id, state, zipcode, ncessch, country_id, description, created_at, updated_at) VALUES

@@ -93,7 +93,7 @@ class BuildTest(StorageAssertions, unittest.TestCase):
 
     def test_public_names_are_kept_and_private_ones_masked(self):
         names = dict(self.q("SELECT id, name FROM external_activities;"))
-        self.assertEqual(names, {"1": "Wildfire Explorer", "2": "External Activity 2", "3": "Official Draft"})
+        self.assertEqual(names, {"1": "Wildfire Explorer", "2": "External Activity 2", "3": "Official Draft", "4": "Staging Copy"})
         acts = dict(self.q("SELECT id, name FROM lara_activities;"))
         self.assertEqual(acts, {"1": "Activity 1", "2": "Ocean Currents", "3": "Official Hidden Activity"})
         self.assertEqual(dict(self.q("SELECT id, title FROM lara_projects;")),
@@ -109,9 +109,9 @@ class BuildTest(StorageAssertions, unittest.TestCase):
         self.assertEqual(dict(self.q("SELECT id, is_internal FROM portal_schools;")),
                          {"1": "false", "2": "false", "3": "true"})
 
-    def test_lara_ids_parsed_from_urls(self):
+    def test_lara_ids_parsed_from_production_urls_only(self):
         self.assertEqual(self.q("SELECT id, lara_activity_id, lara_sequence_id FROM external_activities ORDER BY id;"),
-                         [["1", "2", "NULL"], ["2", "NULL", "45"], ["3", "NULL", "NULL"]])
+                         [["1", "2", "NULL"], ["2", "NULL", "45"], ["3", "NULL", "NULL"], ["4", "NULL", "NULL"]])
 
     def test_authored_urls_keep_urls_and_drop_prose(self):
         self.assertEqual(self.q("SELECT authored_urls FROM lara_managed_interactives;"),
