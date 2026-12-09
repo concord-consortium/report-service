@@ -2,7 +2,7 @@
 
 This folder holds Concord Consortium product usage for the ${months} months from ${first_month} to ${last_month}, built on ${built_at}. A new snapshot replaces these files on the 1st of every month, under the same names.
 
-${checksums_block}The data is for Concord staff answering questions about how our products are used. It must stay on Concord machines. Before any number leaves Concord (in a report, a slide or an email to a funder), counts under 10 have to be suppressed: show them as "<10".
+${checksums_block}The data is for Concord staff answering questions about how our products are used. It is anonymized: usernames, emails and logins are removed, learner keys are replaced by one-way hashes, and the portal and LARA copy holds no student or teacher names or free text. It must still stay on Concord machines, because the logs keep whatever text the products logged, such as typed values and document names, and that text could possibly identify a student or teacher.
 
 ## What is in it
 
@@ -18,9 +18,11 @@ ${checksums_block}The data is for Concord staff answering questions about how ou
 
 Both database files hold a `snapshot_info` table with the snapshot date and months they cover, so you can always tell which month's files you have. The two files together take ${total_size}; make sure you have that much free disk space before downloading.
 
+The files are separate, not one compressed archive, for three reasons. The two databases are already compressed inside, so there is nothing to unpack and they need no more disk than their own size; an archive would need room for itself and its unpacked copy. Each file can be downloaded on its own, so if you only need the portal and LARA tables, `portal-lara.duckdb` (about ${portal_lara_size}) is enough. And both databases can be queried where they are on S3 without downloading them at all (see [Or query the files where they are](#or-query-the-files-where-they-are)).
+
 ## 1. Get access
 
-Ask ${access_contact} to add you to the `usage-data` group in AWS. You need an AWS access key; ${access_contact} can help you make one.
+Ask ${access_contact} to add you to the `usage-data` group in AWS. You need an AWS access key; they can help you make one.
 
 ## 2. Download
 
@@ -57,7 +59,17 @@ The files need DuckDB ${min_duckdb_version} or later.
 - Mac: `brew install duckdb`, or download it from [duckdb.org](https://duckdb.org/docs/installation/).
 - Windows: `winget install DuckDB.cli`, or download it from [duckdb.org](https://duckdb.org/docs/installation/).
 
-## 5. Ask a question
+## 5. Ask Claude
+
+In Claude Desktop or Claude Code, open the folder holding the files and ask Claude to read `DATA-GUIDE.md` before answering. For example:
+
+- "How many CODAP v3 sessions were there each month, and what share did something beyond loading a document?"
+- "How many students used the Activity Player in each school year, by US state?"
+- "Which CODAP plugins were used most last month?"
+
+Ask Claude to show you the SQL it ran, and check its answer against the guide's definitions.
+
+## 6. Or write the SQL yourself
 
 Open a terminal in the folder holding the files and open the logs file read-only, so nothing can change it:
 
@@ -90,6 +102,8 @@ SELECT * FROM logs.snapshot_info UNION ALL SELECT * FROM portal_lara.snapshot_in
 
 The last line should show the same row twice; if not, the monthly upload is under way or stopped partway, so try again later or ask ${access_contact}. Then paste the "Helper macros" block, and the queries in `DATA-GUIDE.md` work as they do on downloaded files.
 
+Claude can work this way too. Download only `DATA-GUIDE.md` and this README into a folder, open that folder in Claude as in step 5, and tell Claude to query the files in place on S3 with the block above rather than downloading the databases, and to keep `events` queries to a narrow `timestamp` range. For example: "Read `DATA-GUIDE.md`, then attach the usage data from S3 as the README's 'Or query the files where they are' section shows, and tell me how many CODAP v3 sessions there were each month."
+
 Each query reads only the parts of the files it needs, so this suits:
 
 - First looks: `snapshot_info`, `load_log`, `DESCRIBE` of any table.
@@ -98,17 +112,7 @@ Each query reads only the parts of the files it needs, so this suits:
 
 Download the files instead for anything that reads all or most of `events`: counts across all 24 months, searching inside `parameters` or `extras`, or joining all of `events` to another table. Such a query pulls most of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for; a download moves it once. Download too for repeated heavy queries and for working offline.
 
-The same rules apply: the results stay on Concord machines, and counts under 10 are suppressed before any number leaves Concord.
-
-## 6. Or ask Claude
-
-In Claude Desktop or Claude Code, open the folder holding the files and ask Claude to read `DATA-GUIDE.md` before answering. For example:
-
-- "How many CODAP v3 sessions were there each month, and what share did something beyond loading a document?"
-- "How many students used the Activity Player in each school year, by US state?"
-- "Which CODAP plugins were used most last month?"
-
-Ask Claude to show you the SQL it ran, and check its answer against the guide's definitions.
+The same rule applies: the results stay on Concord machines.
 
 ## Where this comes from
 
