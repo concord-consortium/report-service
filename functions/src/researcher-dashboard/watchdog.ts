@@ -28,7 +28,8 @@ export const MACHINE_STOPPED = "The machine running it stopped before the run fi
 export const NOT_CLAIMED = "No VM took this package before its VM's life ended; run it again"
 export const NOT_STARTED = "The machine for this run stopped before the run could start; run it again."
 // run-package queues work and then claims a launch in the same request, inside the function's
-// 60-second timeout; work queued more recently than this may still have a launch coming
+// 60-second timeout; a queue submitted to more recently than this may still have a launch coming,
+// including for work already queued, whose result that submission leaves as it was
 export const QUEUE_SETTLE_MS = 2 * 60 * 1000
 
 // A VM being terminated may still run its /terminate hook, which writes the run's result itself
@@ -278,8 +279,10 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<string[]> {
           : undefined
         prune(tx, q)
         const ended = gone && endRunner(tx, runnerRef, runner, vm.microvmId, now)
+        const settled = started - QUEUE_SETTLE_MS
         const notStarted = recorded?.microvm_id === vm.microvmId && !((recorded.launching_until ?? 0) > deps.now())
-          ? q.entries.filter(e => e.result?.status === "queued" && toMillis(e.result.updated_at) < started - QUEUE_SETTLE_MS)
+          && !(toMillis(q.work?.updated_at) >= settled)
+          ? q.entries.filter(e => e.result?.status === "queued" && toMillis(e.result.updated_at) < settled)
           : []
         // A runner that wrote itself failed on this VM said why it stopped
         const why = runner?.microvm_id === vm.microvmId && runner.state === "failed" && typeof runner.error === "string" && runner.error.trim()

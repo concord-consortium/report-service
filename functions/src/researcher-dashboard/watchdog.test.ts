@@ -590,6 +590,7 @@ describe("idle and suspended VMs", () => {
     })
 
     it("terminates a suspended VM with work queued, writing nothing, and on the next pass marks its runner document terminated and fails the work queued behind it", async () => {
+      db.docs.set(WORK, { packages: [queued("users/1/q")], updated_at: NOW - 30 * MIN })
       db.docs.set(`${ROOT}/classes/${CLASS}/researchers/42/results/users__1__q`, { status: "queued", updated_at: NOW - 30 * MIN })
       db.docs.set(`${ROOT}/runners/42`, { microvm_id: "vm-1", state: "suspended", current_package: null, queue: [{ class_hash: CLASS, package_key: "users__1__q" }] })
       const before = JSON.stringify([...db.docs.entries()])
@@ -815,6 +816,15 @@ describe("idle and suspended VMs", () => {
         await runWatchdog(deps)
         expect(db.read(Q)).toMatchObject({ status: "queued" })
         db.docs.set(Q, { status: "queued", updated_at: NOW - QUEUE_SETTLE_MS - 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "failed" })
+      })
+
+      it("leaves it while the queue was submitted to within the settle period, as a request to run it again does", async () => {
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q")], scopes: {}, updated_at: NOW - QUEUE_SETTLE_MS + 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q")], scopes: {}, updated_at: NOW - QUEUE_SETTLE_MS - 1 })
         await runWatchdog(deps)
         expect(db.read(Q)).toMatchObject({ status: "failed" })
       })

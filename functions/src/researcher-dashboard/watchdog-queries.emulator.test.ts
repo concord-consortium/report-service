@@ -85,7 +85,7 @@ it("fails work queued behind a gone VM, past the settle period on a stored Times
   const entry = (identity: string) => ({ identity, version: "1", checksum: "c", catalog_id: 1, class_hash: CLASS })
   await db.doc(`${ROOT}/vms/42`).set({ microvm_id: "vm-1", launched_at: at(NOW - 3600e3), launching_until: null })
   await db.doc(`${ROOT}/runners/42`).set({ microvm_id: "vm-1", state: "failed", error: "Saved data could not be restored." })
-  await db.doc(`${ROOT}/work/42`).set({ packages: [entry("users/1/q"), entry("users/1/fresh"), entry("users/1/done")], scopes: {} })
+  await db.doc(`${ROOT}/work/42`).set({ packages: [entry("users/1/q"), entry("users/1/fresh"), entry("users/1/done")], scopes: {}, updated_at: at(NOW - 600e3) })
   await db.doc(result("users__1__q")).set({ status: "queued", updated_at: at(NOW - 600e3) })
   await db.doc(result("users__1__fresh")).set({ status: "queued", updated_at: at(NOW - 60e3) })
   await db.doc(result("users__1__done")).set({ status: "done", updated_at: at(NOW - 600e3) })
