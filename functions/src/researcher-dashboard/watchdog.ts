@@ -22,6 +22,8 @@ export const BUDGET_MS = 30 * 1000
 // Past this, every VM that could have claimed work queued before it is gone
 export const VM_LIFE_MS = MAXIMUM_DURATION_SECONDS * 1000 + MARGIN_MS
 
+// researcher-dashboard's app/src/shell/errors.ts recognizes these by their opening words, so a
+// change to how one starts needs the matching change there
 export const MACHINE_STOPPED = "The machine running it stopped before the run finished; run it again."
 export const NOT_CLAIMED = "No VM took this package before its VM's life ended; run it again"
 export const NOT_STARTED = "The machine for this run stopped before the run could start; run it again."
