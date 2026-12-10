@@ -79,6 +79,9 @@ interface RunnerDoc {
 const isHeartbeat = (value: unknown): value is number =>
   Number.isInteger(value) && (value as number) >= HEARTBEAT_MIN_SECONDS && (value as number) <= HEARTBEAT_MAX_SECONDS
 
+// What failing a result writes, merged over it so `previous` and the rest are kept
+const failure = (error: string, now: unknown) => ({ status: "failed", error, finished_at: now, updated_at: now })
+
 const isTerminal = (runner: RunnerDoc | undefined) => TERMINAL_RUNNER_STATES.includes(runner?.state as string)
 
 /**
@@ -353,7 +356,7 @@ export async function failResult(
     if (launchedBefore !== undefined && (toMillis(vm?.launched_at) >= launchedBefore || (vm?.launching_until ?? 0) > deps.now())) {
       return { failed: false, runnerEnded: false }
     }
-    tx.set(ref, { status: "failed", error, finished_at: now, updated_at: now }, { merge: true })
+    tx.set(ref, failure(error, now), { merge: true })
     return { failed: true, runnerEnded: goneVm !== undefined && endRunner(tx, runnerRef, runner, goneVm, now) }
   })
 }
