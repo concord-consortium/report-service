@@ -91,7 +91,7 @@ Comments brought in line (R7):
 
 **`index.ts`**: "... and marks a gone VM's runner document terminated." becomes "... and marks a gone VM's runner document terminated and fails the work queued behind it."
 
-**`functions/README.md`**, the watchdog paragraph: "and marks `terminated` a runner document whose VM is gone." becomes "and marks `terminated` a runner document whose VM is gone. It then also fails, as not started, the work queued behind that VM more than two minutes before, unless a launch is under way or another VM has been recorded since." And "launching nothing, so its queued work waits for the researcher's next run request." becomes "launching nothing; once it is gone, its queued work is failed the same way."
+**`functions/README.md`**, the watchdog paragraph: "and marks `terminated` a runner document whose VM is gone." becomes "and marks `terminated` a runner document whose VM is gone. It then also fails, as not started, the work queued behind that VM more than two minutes before, unless a launch is under way or another VM has been recorded since, adding the runner document's reason when its runner wrote itself `failed`." And "launching nothing, so its queued work waits for the researcher's next run request." becomes "launching nothing; once it is gone, its queued work is failed the same way."
 
 **`watchdog.test.ts`**
 
