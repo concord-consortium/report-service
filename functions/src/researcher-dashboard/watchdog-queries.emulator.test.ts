@@ -1,7 +1,7 @@
 import admin from "firebase-admin"
 import { db } from "../test/emulator-setup"
 import { Db } from "./run-package"
-import { failResult, MACHINE_STOPPED, NOT_CLAIMED, runWatchdog } from "./watchdog"
+import { failResult, MACHINE_STOPPED, NOT_CLAIMED, NOT_STARTED, runWatchdog } from "./watchdog"
 import { makeWatchdogQueries } from "./watchdog-queries"
 
 const PORTAL = "learn_portal_staging_concord_org"
@@ -79,4 +79,28 @@ it("fails work no VM took only while the researcher's VM was launched before the
   await db.doc(`${ROOT}/vms/42`).set({ microvm_id: "vm-42", launched_at: at(NOW - 9 * 3600e3) })
   expect(await failResult(deps, stale, "queued", NOT_CLAIMED, undefined, NOW - 8.2 * 3600e3)).toEqual({ failed: true, runnerEnded: false })
   expect((await db.doc(result("old")).get()).data()).toMatchObject({ status: "failed", error: NOT_CLAIMED })
+})
+
+it("fails work queued behind a gone VM, past the settle period on a stored Timestamp, with the failed runner's reason", async () => {
+  const entry = (identity: string) => ({ identity, version: "1", checksum: "c", catalog_id: 1, class_hash: CLASS })
+  await db.doc(`${ROOT}/vms/42`).set({ microvm_id: "vm-1", launched_at: at(NOW - 3600e3), launching_until: null })
+  await db.doc(`${ROOT}/runners/42`).set({ microvm_id: "vm-1", state: "failed", error: "Saved data could not be restored." })
+  await db.doc(`${ROOT}/work/42`).set({ packages: [entry("users/1/q"), entry("users/1/fresh"), entry("users/1/done")], scopes: {} })
+  await db.doc(result("users__1__q")).set({ status: "queued", updated_at: at(NOW - 600e3) })
+  await db.doc(result("users__1__fresh")).set({ status: "queued", updated_at: at(NOW - 60e3) })
+  await db.doc(result("users__1__done")).set({ status: "done", updated_at: at(NOW - 600e3) })
+  const microvms = {
+    get: jest.fn(async () => ({ state: "TERMINATED" })),
+    suspend: jest.fn(),
+    terminate: jest.fn(),
+    resume: jest.fn(),
+    currentImageVersion: jest.fn()
+  }
+
+  expect(await runWatchdog({ ...deps, queries: makeWatchdogQueries(db), microvms, imageIdentifier: "arn:image", now: () => NOW, log: { info: jest.fn() } }))
+    .toEqual(["watchdog.result_failed"])
+  expect((await db.doc(result("users__1__q")).get()).data())
+    .toMatchObject({ status: "failed", error: `${NOT_STARTED} Saved data could not be restored.` })
+  expect((await db.doc(result("users__1__fresh")).get()).data()).toMatchObject({ status: "queued" })
+  expect((await db.doc(`${ROOT}/work/42`).get()).data()?.packages).toHaveLength(2)
 })
