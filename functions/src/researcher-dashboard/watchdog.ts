@@ -270,7 +270,7 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<string[]> {
           : undefined
         const currentRunning = currentResult?.status === "running" && currentResult.microvm_id === vm.microvmId
         const q = await readQueue(deps.db, tx, who)
-        // Read only for a gone VM, the one case that uses it
+        // Undefined unless the VM is gone, so no other VM's queued work is failed
         const recorded = gone
           ? (await tx.get(deps.db.doc(vmPath(vm.portal, vm.platformUserId)))).data() as VmDoc | undefined
           : undefined
