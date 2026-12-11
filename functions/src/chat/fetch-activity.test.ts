@@ -23,6 +23,8 @@ import {
   getActivityResource,
   clearActivityCache,
 } from "./fetch-activity";
+import { ChatTurnError } from "./codes";
+import { PermanentUnitError } from "./permanent-error";
 
 describe("resolveActivityUrl", () => {
   const base = { messageActivityId: "9", paramActivityId: "9" };
@@ -48,6 +50,25 @@ describe("resolveActivityUrl", () => {
       .toThrow(/disallowed activity host/);
     expect(() => resolveActivityUrl({ ...base, activityUrl: "https://evil.example.com/activities/9.json" }))
       .toThrow(/disallowed activity host/);
+  });
+
+  it("codes every rejection ACTIVITY_FETCH_FAILED as a permanent error", () => {
+    const rejections = [
+      { ...base, activityUrl: "not a url" },
+      { ...base, activityUrl: "http://authoring.concord.org/api/v1/activities/9.json" },
+      { ...base, activityUrl: "https://evil.example.com/api/v1/activities/9.json" },
+      { ...base, activityUrl: "https://authoring.concord.org/api/v1/activities/10.json", messageActivityId: "10" },
+    ];
+    for (const r of rejections) {
+      let err: any;
+      try {
+        resolveActivityUrl(r);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(PermanentUnitError);
+      expect(err.code).toBe("ACTIVITY_FETCH_FAILED");
+    }
   });
 
   it("rejects a non-URL string", () => {
@@ -89,6 +110,25 @@ describe("resolveActivityUrl", () => {
 describe("parseActivityResource shape checks", () => {
   it("rejects a non-JSON content-type", () => {
     expect(() => parseActivityResource({ contentType: "text/html", body: "{}" })).toThrow(/non-JSON/);
+  });
+
+  it("codes every shape failure ACTIVITY_FETCH_FAILED", () => {
+    const bad = [
+      { contentType: "text/html", body: "{}" },
+      { contentType: "application/json", body: "{" },
+      { contentType: "application/json", body: "3" },
+      { contentType: "application/json", body: "{}" },
+    ];
+    for (const fetched of bad) {
+      let err: any;
+      try {
+        parseActivityResource(fetched);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ChatTurnError);
+      expect(err.code).toBe("ACTIVITY_FETCH_FAILED");
+    }
   });
 
   it("rejects invalid JSON", () => {
@@ -165,6 +205,37 @@ describe("fetchWithGuards", () => {
     (global as any).fetch = jest.fn(async () => textResponse("nope", { ok: false, status: 404 }));
     await expect(fetchWithGuards("https://authoring.concord.org/x.json", { timeoutMs: 1000, maxBytes: 1000 }))
       .rejects.toThrow(/404/);
+  });
+
+  it("codes a size-cap failure ACTIVITY_FETCH_FAILED", async () => {
+    (global as any).fetch = jest.fn(async () => textResponse("x".repeat(50), { contentType: "application/json" }));
+    const err = await fetchWithGuards("https://authoring.concord.org/x.json", { timeoutMs: 1000, maxBytes: 10 })
+      .catch(e => e);
+    expect(err).toBeInstanceOf(ChatTurnError);
+    expect(err.code).toBe("ACTIVITY_FETCH_FAILED");
+    expect(err.message).toBe("resource exceeds size cap");
+  });
+
+  it("codes a non-2xx status ACTIVITY_FETCH_FAILED, keeping the message", async () => {
+    (global as any).fetch = jest.fn(async () => textResponse("nope", { ok: false, status: 503 }));
+    const err = await fetchWithGuards("https://authoring.concord.org/x.json", { timeoutMs: 1000, maxBytes: 1000 })
+      .catch(e => e);
+    expect(err).toBeInstanceOf(ChatTurnError);
+    expect(err.code).toBe("ACTIVITY_FETCH_FAILED");
+    expect(err.message).toBe("activity fetch failed: 503");
+  });
+
+  it("codes a rejected fetch (a timeout's abort) ACTIVITY_FETCH_FAILED, keeping the message", async () => {
+    (global as any).fetch = jest.fn(async () => {
+      const abort = new Error("The operation was aborted");
+      abort.name = "AbortError";
+      throw abort;
+    });
+    const err = await fetchWithGuards("https://authoring.concord.org/x.json", { timeoutMs: 1000, maxBytes: 1000 })
+      .catch(e => e);
+    expect(err).toBeInstanceOf(ChatTurnError);
+    expect(err.code).toBe("ACTIVITY_FETCH_FAILED");
+    expect(err.message).toBe("The operation was aborted");
   });
 
   it("enforces the size cap on the text fallback path", async () => {

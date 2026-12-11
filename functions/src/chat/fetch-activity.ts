@@ -10,6 +10,7 @@
 // version===1 resources are run through the lifted convertLegacyResource; v2 pass through. Results are
 // cached by URL (module-level, per-instance) with a TTL so a mid-pilot author edit self-heals.
 import { convertLegacyResource } from "./convert";
+import { ChatTurnError } from "./codes";
 import { PermanentUnitError } from "./permanent-error";
 import { Activity } from "./types";
 
@@ -46,14 +47,16 @@ export function resolveActivityUrl(params: {
   try {
     u = new URL(activityUrl);
   } catch (e) {
-    throw new PermanentUnitError("invalid activityUrl");
+    throw new PermanentUnitError("invalid activityUrl", "ACTIVITY_FETCH_FAILED");
   }
-  if (u.protocol !== "https:") throw new PermanentUnitError("activityUrl must use https");
+  if (u.protocol !== "https:") {
+    throw new PermanentUnitError("activityUrl must use https", "ACTIVITY_FETCH_FAILED");
+  }
   if (!AUTHORING_HOSTS.includes(u.hostname)) {
-    throw new PermanentUnitError(`disallowed activity host: ${u.hostname}`);
+    throw new PermanentUnitError(`disallowed activity host: ${u.hostname}`, "ACTIVITY_FETCH_FAILED");
   }
   if (String(messageActivityId) !== String(paramActivityId)) {
-    throw new PermanentUnitError("activityId mismatch");
+    throw new PermanentUnitError("activityId mismatch", "ACTIVITY_FETCH_FAILED");
   }
   // Path param is authoritative — build the URL from the trusted host + path id, not the raw client string.
   return `https://${u.hostname}/api/v1/activities/${encodeURIComponent(paramActivityId)}.json`;
@@ -89,7 +92,7 @@ async function readBodyWithCap(resp: Response, maxBytes: number): Promise<string
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel();
-          throw new Error("resource exceeds size cap");
+          throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "resource exceeds size cap");
         }
         text += decoder.decode(value, { stream: true });
       }
@@ -99,21 +102,31 @@ async function readBodyWithCap(resp: Response, maxBytes: number): Promise<string
   }
   const fallback = await resp.text();
   // byte length (not .length, which counts UTF-16 code units) for parity with the streaming branch.
-  if (Buffer.byteLength(fallback) > maxBytes) throw new Error("resource exceeds size cap");
+  if (Buffer.byteLength(fallback) > maxBytes) {
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "resource exceeds size cap");
+  }
   return fallback;
 }
 
 // Thin fetch wrapper: AbortController timeout + streamed size cap. Returns the content-type and
-// the (capped) body text. Rejects on a non-2xx status.
+// the (capped) body text. Rejects on a non-2xx status. Every failure, a timeout's abort and a network
+// error included, is an ACTIVITY_FETCH_FAILED ChatTurnError, so a retry may fix it.
 export async function fetchWithGuards(url: string, opts: FetchGuardOptions): Promise<FetchedBody> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
   try {
     const resp = await fetch(url, { signal: controller.signal, redirect: "error" });
-    if (!resp.ok) throw new Error(`activity fetch failed: ${resp.status}`);
+    if (!resp.ok) {
+      throw new ChatTurnError("ACTIVITY_FETCH_FAILED", `activity fetch failed: ${resp.status}`);
+    }
     const contentType = resp.headers.get("content-type") || "";
     const body = await readBodyWithCap(resp, opts.maxBytes);
     return { contentType, body };
+  } catch (e: any) {
+    if (e instanceof ChatTurnError) {
+      throw e;
+    }
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", String(e?.message || e));
   } finally {
     clearTimeout(timer);
   }
@@ -125,18 +138,24 @@ export function parseActivityResource(fetched: FetchedBody): Activity {
   // Compare the bare MIME type (drop any ";charset=…" params) so "application/json; charset=utf-8" passes
   // but a lookalike like "application/jsonp" does not.
   const mimeType = fetched.contentType.split(";")[0].trim().toLowerCase();
-  if (mimeType !== "application/json") throw new Error("non-JSON resource");
+  if (mimeType !== "application/json") {
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "non-JSON resource");
+  }
   let raw: any;
   try {
     raw = JSON.parse(fetched.body);
   } catch (e) {
-    throw new Error("resource is not valid JSON");
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "resource is not valid JSON");
   }
-  if (typeof raw !== "object" || raw === null) throw new Error("not a LARA resource");
+  if (typeof raw !== "object" || raw === null) {
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "not a LARA resource");
+  }
   // A v1 legacy resource is validated + normalized by convertLegacyResource; a v2 resource must already
   // carry a `pages` ARRAY (getVisiblePages assumes it) — a missing/mis-typed `pages` is not a LARA resource.
   const isLegacy = raw.version === 1;
-  if (!isLegacy && !Array.isArray(raw.pages)) throw new Error("not a LARA resource");
+  if (!isLegacy && !Array.isArray(raw.pages)) {
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "not a LARA resource");
+  }
   return (isLegacy ? convertLegacyResource(raw) : raw) as Activity;
 }
 

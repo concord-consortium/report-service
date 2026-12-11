@@ -18,7 +18,8 @@ import * as admin from "firebase-admin";
 
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
 import { createOpenAIClient } from "./chat/openai";
-import { DrainContext, acquireLock, processAndDrain, pickOwnerFields } from "./chat/drain";
+import { DrainContext, acquireLock, processAndDrain } from "./chat/drain";
+import { pickOwnerFields } from "./chat/owner";
 
 // Only the API key is a true secret (defineSecret). OPENAI_MODEL stays a defineString
 // param (server-side config, re-confirm the flagship as it advances). The generic tutor prompt is a

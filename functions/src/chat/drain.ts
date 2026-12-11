@@ -10,6 +10,7 @@ import { getVisiblePages } from "./page-walk";
 import { Activity, Page } from "./types";
 import { resolveActivityUrl, defaultActivityUrl, getActivityResource } from "./fetch-activity";
 import { PermanentUnitError } from "./permanent-error";
+import { pickOwnerFields } from "./owner";
 import { getSimPromptFragments } from "./sim-prompts";
 import {
   createOpenAIClient, createConversation, installDeveloperPrompt, createTutorResponse, TutorInputMessage,
@@ -55,17 +56,6 @@ export interface DrainContext {
   // authoring host used by the log-first path, which has no client activityUrl to validate. Must match
   // the deployment environment (see defaultActivityUrl); falls back to the allowlist default when unset.
   defaultAuthoringHost?: string;
-}
-
-// the owner fields the client's rules require on any doc it reads — copied off the
-// triggering message onto function-written docs (assistant messages, function-created parent).
-export function pickOwnerFields(data: any): Record<string, any> {
-  if (data?.run_key) return { run_key: data.run_key };
-  const out: Record<string, any> = {};
-  if (data?.platform_user_id !== undefined) out.platform_user_id = data.platform_user_id;
-  if (data?.platform_id !== undefined) out.platform_id = data.platform_id;
-  if (data?.context_id !== undefined) out.context_id = data.context_id;
-  return out;
 }
 
 // display-only orientation hints off the user message (undefined for a log-only turn).
