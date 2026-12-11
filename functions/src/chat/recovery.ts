@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 
 import { asProviderError } from "./codes";
 import type { DrainContext } from "./drain";
-import { LearnerDoc } from "./learner";
+import { LearnerDoc, providerStateWrite } from "./learner";
 import { pickOwnerFields } from "./owner";
 import { RecoveryDisposition, RecoveryResult } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
@@ -51,8 +51,8 @@ export async function consumeControl(control: Snap, disposition: RecoveryDisposi
     tx.update(control.ref, { processedAt: admin.firestore.FieldValue.serverTimestamp(), disposition });
     for (const [ref, value] of [[sessionDoc, state], [learnerDoc, learnerState]] as const) {
       if (ref && value && providerId) {
-        tx.set(ref, { providerState: { [providerId]: value }, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
-               { mergeFields: [new admin.firestore.FieldPath("providerState", providerId), "updatedAt"] });
+        const { data, options } = providerStateWrite(providerId, value);
+        tx.set(ref, data, options);
       }
     }
     return true;

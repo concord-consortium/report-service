@@ -105,3 +105,15 @@ export function createAssistantLoader(
 export function firestoreAssistantReader(db: admin.firestore.Firestore) {
   return async () => (await db.doc(ASSISTANT_CONFIG_PATH).get()).data() as AssistantConfigDoc | undefined;
 }
+
+// The loader over this project's config doc, built on first call so a module can create it before
+// firebase-admin is initialized.
+export function defaultAssistantLoader(): () => Promise<AssistantIndex> {
+  let loader: (() => Promise<AssistantIndex>) | undefined;
+  return () => {
+    if (!loader) {
+      loader = createAssistantLoader(firestoreAssistantReader(admin.firestore()));
+    }
+    return loader();
+  };
+}

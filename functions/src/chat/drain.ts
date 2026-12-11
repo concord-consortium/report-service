@@ -222,16 +222,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
-  // User turns a provider has run in this invocation, and the smallest maxTurnsPerDrain among those
-  // providers. Log units never count: a provider can take them in without calling anything.
-  let turns = 0;
-  let cap: number | undefined;
+  // User turns each provider has run in this invocation. Log units never count: a provider can take
+  // them in without calling anything.
+  const turns = new Map<TutorProvider, number>();
   const countTurn = (provider: TutorProvider) => {
-    turns++;
-    if (provider.maxTurnsPerDrain !== undefined) {
-      cap = Math.min(cap ?? provider.maxTurnsPerDrain, provider.maxTurnsPerDrain);
-    }
+    turns.set(provider, (turns.get(provider) ?? 0) + 1);
   };
+  const capReached = () => [...turns].some(([p, n]) => p.maxTurnsPerDrain !== undefined && n >= p.maxTurnsPerDrain);
 
   for (let i = 0; i < MAX_DRAIN_TURNS; i++) {
     const batch = await afterCursorQuery(lastSnap).get();
@@ -291,7 +288,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
     const unit = extractUnit(pending, sameUnit);
     const last = unit.docs[unit.docs.length - 1];
-    if (unit.kind === "user" && cap !== undefined && turns >= cap) {
+    if (unit.kind === "user" && capReached()) {
       await handOff(ctx);
       return;
     }
@@ -379,7 +376,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     lastSnap = last;
     // commit the assistant doc, the provider's state and the cursor advance in ONE batch: either all
     // land or none, so a crash between the reply and the cursor can't duplicate the assistant doc (a
-    // pre-commit crash re-processes the unit but wrote nothing — only a possible provider re-bill
+    // pre-commit crash re-processes the unit but wrote nothing: only a possible provider re-bill
     // remains, the documented replay risk).
     const writeBatch = db.batch();
     if (unit.kind === "user" && turnResult.reply) {

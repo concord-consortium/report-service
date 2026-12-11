@@ -1,19 +1,11 @@
 // Any signed-in caller may ask: the answer depends only on the URL.
 import * as functions from "firebase-functions";
-import * as admin from "firebase-admin";
 
 import {
-  AssistantIndex, MatchAssistantResponse, assistantSettings, createAssistantLoader, firestoreAssistantReader,
-  matchResource,
+  AssistantIndex, MatchAssistantResponse, assistantSettings, defaultAssistantLoader, matchResource,
 } from "./chat/assistants";
 
-let loader: (() => Promise<AssistantIndex>) | undefined;
-const getIndex = () => {
-  if (!loader) {
-    loader = createAssistantLoader(firestoreAssistantReader(admin.firestore()));
-  }
-  return loader();
-};
+const getIndex = defaultAssistantLoader();
 
 export async function matchAssistantHandler(
   data: any, auth: unknown, loadIndex: () => Promise<AssistantIndex>

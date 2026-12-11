@@ -56,8 +56,16 @@ export async function ensureLearner(ref: DocumentReference, owner: Record<string
   }
 }
 
+// Replaces one provider's state on a session or class doc, leaving the other providers' state alone.
+export function providerStateWrite(providerId: string, state: Record<string, unknown>) {
+  return {
+    data: { providerState: { [providerId]: state }, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+    options: { mergeFields: [new admin.firestore.FieldPath("providerState", providerId), "updatedAt"] },
+  };
+}
+
 export function addLearnerStateWrite(batch: WriteBatch, ref: DocumentReference, providerId: string,
                                      state: Record<string, unknown>): void {
-  batch.set(ref, { providerState: { [providerId]: state }, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
-            { mergeFields: [new admin.firestore.FieldPath("providerState", providerId), "updatedAt"] });
+  const { data, options } = providerStateWrite(providerId, state);
+  batch.set(ref, data, options);
 }

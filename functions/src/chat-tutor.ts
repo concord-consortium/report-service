@@ -10,9 +10,8 @@
 // params and secret, and the provider registry.
 import * as functions from "firebase-functions";
 import { defineSecret, defineString } from "firebase-functions/params";
-import * as admin from "firebase-admin";
 
-import { AssistantIndex, createAssistantLoader, firestoreAssistantReader } from "./chat/assistants";
+import { defaultAssistantLoader } from "./chat/assistants";
 import { learnerConversation, legacyConversation } from "./chat/conversation";
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
 import { WAKE_COLLECTION } from "./chat/drain";
@@ -33,14 +32,7 @@ const openaiModel = defineString("OPENAI_MODEL");
 // the allowlist default inside defaultActivityUrl.
 const authoringHost = defineString("AUTHORING_HOST");
 
-// Built on first use, so the module loads without a Firestore client.
-let assistantLoader: (() => Promise<AssistantIndex>) | undefined;
-const loadAssistants = () => {
-  if (!assistantLoader) {
-    assistantLoader = createAssistantLoader(firestoreAssistantReader(admin.firestore()));
-  }
-  return assistantLoader();
-};
+const loadAssistants = defaultAssistantLoader();
 
 const deps: HandlerDeps = {
   providers: () => createProviderRegistry({
@@ -61,8 +53,8 @@ const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/me
 // re-acquire and re-drain forever, burning fetch and provider calls.
 const tutorFunction = () => functions.runWith({ secrets: [openaiKey] }).firestore;
 
-// onWrite because a deployed function's trigger type cannot be changed in place; it acts only on a
-// creation, like chatTutorLearner.
+// onWrite keeps the deployed trigger's registration unchanged; it acts only on a creation, like
+// chatTutorLearner.
 export const chatTutorOnWrite = tutorFunction().document(LEGACY_MESSAGES).onWrite((change, context) => {
   if (change.before.exists || !change.after.exists) {
     return null;

@@ -69,8 +69,8 @@ function orientationHints(data: any): OrientationHints {
 async function composePageSystemPrompt(
   turn: ChatTurn, userData: any, genericText: string, defaultAuthoringHost?: string
 ): Promise<string> {
-  // a user message supplies + must justify its activityUrl (validated); a log-first turn has no
-  // client URL, so fall back to the trusted default authoring host (no client input, no SSRF surface).
+  // a user message supplies + must justify its activityUrl (validated); a log-first turn fetches from
+  // the project's default authoring host (no client input, no SSRF surface).
   const safeUrl = userData?.activityUrl
     ? resolveActivityUrl({
         activityUrl: String(userData.activityUrl),

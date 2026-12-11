@@ -860,7 +860,7 @@ Tests (`recovery.test.ts`, emulator): a recovery doc (with `activityId` and `pag
 
 **Estimated diff size**: ~180 lines
 
-In `processAndDrain`, two locals beside `skippedError`: `turns = 0` and `cap: number | undefined`. After each `user` unit that reached a provider (answered, or stepped over by the provider's `PermanentUnitError`), `turns++` and, when `provider.maxTurnsPerDrain` is set, `cap = Math.min(cap ?? max, max)`; `log` units never count (B3). At the top of the loop, once the next unit is built: `if (unit.kind === "user" && cap !== undefined && turns >= cap) { await handOff(ctx); return; }`, so logs queued behind the last allowed turn still run in this invocation. `MAX_DRAIN_TURNS` and its throw stay as they are for providers with no cap.
+In `processAndDrain`, beside `skippedError`: `turns`, a map from provider to the `user` units it has run in this invocation, and `capReached()`, true when any provider with `maxTurnsPerDrain` has run that many. After each `user` unit that reached a provider (answered, or stepped over by the provider's `PermanentUnitError`), that provider's count goes up by one; `log` units never count (B3), and an uncapped provider's turns never count toward another's cap. At the top of the loop, once the next unit is built: `if (unit.kind === "user" && capReached()) { await handOff(ctx); return; }`, so logs queued behind the last allowed turn still run in this invocation. `MAX_DRAIN_TURNS` and its throw stay as they are for providers with no cap.
 
 ```ts
 // drain.ts
@@ -902,7 +902,7 @@ Tests (`turn-cap.test.ts`, emulator, a fake registry as in `recovery.test.ts`):
 - With `maxTurnsPerDrain: 1` and a stub that throws `PermanentUnitError` on the first user doc, the second user doc waits for the wake: a stepped-over user unit counts.
 - A wake for a conversation whose lock is held (fresh `lockedAt`) calls no provider and leaves the parent unchanged.
 
-The lock case added to `drain.test.ts`: a parent with `status: "generating"` and no `lockedAt` is acquired.
+The lock case added to `drain.test.ts`: a parent with `status: "generating"` and no `lockedAt` is acquired. The per-provider count in `drain.test.ts`: a learner conversation with one turn for an uncapped provider then three for a provider capped at 2 answers two of the three and hands the third to a wake.
 
 The README section (Docs step) lists `chatTutorWake` with the triggers.
 

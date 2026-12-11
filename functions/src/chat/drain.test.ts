@@ -1,13 +1,14 @@
 /**
  * @jest-environment node
  */
-// Tests for the chat-tutor trigger internals.
+// Tests for the drain.
 //   - extractUnit (log coalescing + cap): PURE, always runs.
-//   - processAndDrain + acquireLock: need the Firestore emulator + a FAKE OpenAI (no network, no spend).
-//     They self-SKIP when FIRESTORE_EMULATOR_HOST is unset, and run under:
-//       firebase emulators:exec --only firestore --project report-service-dev "npx jest chat-tutor"
+//   - processAndDrain, acquireLock, routing and the learner path: need the Firestore emulator, with fake
+//     providers and a fake OpenAI client (no network, no spend). They self-SKIP when FIRESTORE_EMULATOR_HOST
+//     is unset, and run under:
+//       firebase emulators:exec --only firestore --project report-service-dev "npx jest --runInBand src/chat"
 import * as admin from "firebase-admin";
-import { extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
+import { WAKE_COLLECTION, extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
 import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
@@ -598,6 +599,29 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect((await setup.parentRef.get()).data()).toEqual(before);
   });
 
+  it("counts the turn cap per provider", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, owner, conversation } = setup;
+    await messagesCol.doc("u1").set(learnerUser(owner, 6, 1, BASE + 1));
+    for (const [id, at] of [["u2", 2], ["u3", 3], ["u4", 4]] as const) {
+      await messagesCol.doc(id).set(learnerUser(owner, 5, 1, BASE + at));
+    }
+    const uncapped = fakeProvider("openai");
+    const capped = fakeProvider("capped");
+    const providers = createProviderRegistry({
+      openai: () => uncapped.provider,
+      capped: () => ({ ...capped.provider, maxTurnsPerDrain: 2 }),
+    });
+
+    await processAndDrain(learnerCtx(setup, providers, entryDoc("capped", 5)));
+
+    expect(uncapped.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+    expect(capped.turns.map(t => t.unit.docs[0].id)).toEqual(["u2", "u3"]);
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+  });
+
   it("routes a log-only unit by the log's own activityUrl host", async () => {
     const run = async (activityUrl: string) => {
       const setup = await learnerSetup("77");
@@ -634,16 +658,12 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     await messagesCol.doc("u1").set({ kind: "user", text: "q", createdAt: ts(BASE + 1),
       run_key: "anon-run-0123456789", activityId,
       activityUrl: `${AUTHORING}/api/v1/activities/${activityId}.json` });
-    const g = global as any;
-    const restore = { fetch: g.fetch, AbortController: g.AbortController };
-    g.AbortController = g.AbortController ?? class { public signal = undefined; public abort() { /* no-op */ } };
-    g.fetch = async () => ({ ok: false, status: 404, headers: { get: () => "text/html" }, text: async () => "" });
+    const restore = stubActivityFetch(pageId, { status: 404 });
     let fetchErr: any;
     try {
       fetchErr = await processAndDrain(ctxFor(parentRef, messagesCol, makeFakeOpenAI(), pageId)).catch(e => e);
     } finally {
-      g.fetch = restore.fetch;
-      g.AbortController = restore.AbortController;
+      restore();
     }
     expect(fetchErr).toBeInstanceOf(ChatTurnError);
     expect(errorCodeOf(fetchErr)).toBe("ACTIVITY_FETCH_FAILED");
