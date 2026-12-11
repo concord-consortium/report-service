@@ -1,20 +1,20 @@
-// Chat-tutor drain engine — the lock + drain + per-turn processing logic,
-// separated from the trigger wiring in ../chat-tutor.ts. This module imports firebase-admin (+ the chat
+// Chat-tutor drain engine: the lock, the drain loop and the per-unit routing to a provider, separated
+// from the trigger wiring in ../chat-tutor.ts. This module imports firebase-admin (+ the chat
 // helpers), NOT firebase-functions, so the drain/lock/coalescing logic is unit-testable against the
-// Firestore emulator with a fake OpenAI (importing firebase-functions would pull in its identity module,
-// which the jest resolver can't load). ../chat-tutor.ts registers the onWrite trigger and calls in here.
+// Firestore emulator with a fake provider (importing firebase-functions would pull in its identity
+// module, which the jest resolver can't load). ../chat-tutor.ts registers the triggers and calls in here.
 import * as admin from "firebase-admin";
 
-import { assemblePageContext, renderPageContext, OrientationHints } from "./chat-context";
-import { findPage } from "./find-page";
-import { buildLogBatchEnvelope, composePagePrompt } from "./openai-provider";
-import { resolveActivityUrl, defaultActivityUrl, getActivityResource } from "./fetch-activity";
+import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
+import { ChatErrorCode, asProviderError } from "./codes";
+import { Conversation, Place, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
+import { AUTHORING_HOSTS } from "./fetch-activity";
+import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
+import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
-import { pickOwnerFields } from "./owner";
-import { getSimPromptFragments } from "./sim-prompts";
-import {
-  createOpenAIClient, createConversation, installDeveloperPrompt, createTutorResponse, TutorInputMessage,
-} from "./openai";
+import { ChatUnit, ProviderRegistry } from "./provider";
+import { DEFAULT_PROVIDER_ID } from "./provider-ids";
+import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
 
 // reclaim a lock whose owner crashed mid-drain, so a conversation can't wedge forever.
 // INVARIANT: STALE_LOCK_MS must exceed the function's configured timeout (default 60s, no timeoutSeconds
@@ -38,133 +38,69 @@ type MsgSnap = admin.firestore.QueryDocumentSnapshot;
 type ParentRef = admin.firestore.DocumentReference;
 type MsgCol = admin.firestore.CollectionReference;
 
-// A single processing unit = one OpenAI turn: a lone user message, or a coalesced run of logs.
-interface Unit {
-  kind: "user" | "log";
-  docs: MsgSnap[];
-}
-
 export interface DrainContext {
+  conversation: Conversation;
   parentRef: ParentRef;
   messagesCol: MsgCol;
-  params: { source: string; key: string; activityId: string; pageId: string };
-  openai: ReturnType<typeof createOpenAIClient>;
-  model: string;
-  genericText: string;
-  // authoring host used by the log-first path, which has no client activityUrl to validate. Must match
-  // the deployment environment (see defaultActivityUrl); falls back to the allowlist default when unset.
-  defaultAuthoringHost?: string;
-}
-
-// display-only orientation hints off the user message (undefined for a log-only turn).
-function orientationHints(data: any): OrientationHints {
-  return {
-    sequenceTitle: data?.sequenceTitle,
-    activityTitle: data?.activityTitle,
-    activityIndex: data?.activityIndex,
-    activityCount: data?.activityCount,
-  };
+  providers: ProviderRegistry;
+  loadAssistants: () => Promise<AssistantIndex>;
 }
 
 // Take the next processing unit off the ordered pending list: a lone user message, or the leading run of
-// coalesced logs. (Logs adjacent in the pending list are combined into one billed turn.) The
-// coalesced run is capped at MAX_COALESCED_LOGS so a log burst can't fan into one huge turn — the overflow
-// drains as the next turn. Exported for unit tests of the coalescing logic.
-export function extractUnit(pending: MsgSnap[]): Unit {
+// coalesced logs. (Logs adjacent in the pending list are combined into one billed turn.) A run ends at
+// the first doc for which `sameUnit(first, doc)` is false, and is capped at MAX_COALESCED_LOGS so a log
+// burst can't fan into one huge turn; the overflow drains as the next turn.
+export function extractUnit(
+  pending: MsgSnap[], sameUnit: (first: MsgSnap, next: MsgSnap) => boolean = () => true
+): ChatUnit {
   const first = pending[0];
-  if (first.get("kind") === "user") return { kind: "user", docs: [first] };
+  if (first.get("kind") === "user") {
+    return { kind: "user", docs: [first] };
+  }
   const logs: MsgSnap[] = [];
   for (const d of pending) {
-    if (d.get("kind") !== "log") break;
+    if (d.get("kind") !== "log" || (logs.length > 0 && !sameUnit(first, d))) {
+      break;
+    }
     logs.push(d);
-    if (logs.length >= MAX_COALESCED_LOGS) break;
+    if (logs.length >= MAX_COALESCED_LOGS) {
+      break;
+    }
   }
   return { kind: "log", docs: logs };
 }
 
-// fetch + assemble the page, then compose the developer-item page prompt. Only called on the first
-// turn (when the developer item is not yet installed), so later turns skip the fetch entirely.
-async function composePageSystemPrompt(ctx: DrainContext, unit: Unit): Promise<string> {
-  const { params, genericText, defaultAuthoringHost } = ctx;
-  const userData = unit.kind === "user" ? unit.docs[0].data() : undefined;
-  // a user message supplies + must justify its activityUrl (validated); a log-first turn has no
-  // client URL, so fall back to the trusted default authoring host (no client input → no SSRF surface).
-  const safeUrl = userData?.activityUrl
-    ? resolveActivityUrl({
-        activityUrl: String(userData.activityUrl),
-        messageActivityId: String(userData.activityId),
-        paramActivityId: params.activityId,
-      })
-    : defaultActivityUrl(params.activityId, defaultAuthoringHost);
-  const activity = await getActivityResource(safeUrl);
-  const page = findPage(activity, params.pageId);
-  const pageCtx = assemblePageContext(activity, page, orientationHints(userData ?? {}));
-  const pageText = renderPageContext(pageCtx);
-  const simFragments = getSimPromptFragments(page);
-  return composePagePrompt(genericText, pageText, simFragments);
+// The allowlisted authoring host a learner doc's activityUrl names, which routes the unit to its
+// assistant entry; undefined when the URL does not parse or names another host.
+function activityHost(url: unknown): string | undefined {
+  if (typeof url !== "string") {
+    return undefined;
+  }
+  try {
+    const host = new URL(url).hostname;
+    return AUTHORING_HOSTS.includes(host) ? host : undefined;
+  } catch (e) {
+    return undefined;
+  }
 }
 
-// The side effects of processing one unit, for the caller to commit atomically with the cursor advance.
-interface UnitResult {
-  // the assistant doc to write, or null for a silent (userText:null) log reply that need not be persisted
-  assistant: Record<string, any> | null;
-  // parent-doc fields to persist this turn (conversationId + promptInstalled, only once they're earned)
-  parentUpdate: Record<string, any>;
-}
-
-// Process one unit: ensure the conversation + developer item exist, call OpenAI, and RETURN the resulting
-// writes (assistant doc + parent updates). The caller commits them in ONE batch together with the cursor
-// advance, so a crash between the reply and the cursor can't leave a duplicate assistant doc.
-async function processUnit(ctx: DrainContext, unit: Unit): Promise<UnitResult> {
-  const { parentRef, openai, model } = ctx;
-  const triggerData = unit.docs[0].data();
-  const ownerFields = pickOwnerFields(triggerData);
-
-  // Per-conversation state is read fresh each turn (no in-memory state).
-  const parent = (await parentRef.get()).data() ?? {};
-  let conversationId: string | undefined = parent.conversationId;
-  if (!conversationId) {
-    // do NOT persist conversationId yet — only after the developer item + first response succeed.
-    conversationId = await createConversation(openai);
+// The session doc's identity fields: who the conversation is and where it lives.
+function sessionIdentity(conversation: Conversation) {
+  if (isLearnerConversation(conversation)) {
+    return { conversationType: conversation.type, uid: conversation.uid, offeringId: conversation.offeringId };
   }
-  // "set prompt once" is gated on promptInstalled (not on conversationId existing), so a
-  // crash mid-setup re-writes the developer item next turn instead of running context-blind.
-  const needsPrompt = !parent.promptInstalled;
-  if (needsPrompt) {
-    const composed = await composePageSystemPrompt(ctx, unit);
-    await installDeveloperPrompt(openai, conversationId, composed);
-  }
-
-  const input: TutorInputMessage[] = unit.kind === "user"
-    ? [{ role: "user", content: String(triggerData.text ?? "") }]
-    : [{ role: "developer", content: buildLogBatchEnvelope(unit.docs) }];
-
-  const { userText } = await createTutorResponse(openai, { model, conversationId, input });
-
-  // only NOW (developer item written + response succeeded) is conversationId + promptInstalled
-  // earned; the caller persists them (batched with the cursor) so they commit atomically after success.
-  const parentUpdate: Record<string, any> = {};
-  if (needsPrompt || !parent.conversationId) {
-    parentUpdate.conversationId = conversationId;
-    parentUpdate.promptInstalled = true;
-  }
-
-  // Only a USER turn ever produces a visible reply. A log turn is absorbed for
-  // context only and its output is DROPPED — a hard backstop behind the prompt's "logs → userText:null", so
-  // the tutor can never surface an unprompted message even if the model slips and returns text. A
-  // user turn stamps owner fields so the client's onSnapshot (studentWorkRead) can read the reply, and writes
-  // even a userText:null assistant doc so the client's "awaiting" indicator clears.
-  const assistant = unit.kind === "user"
-    ? { kind: "assistant", userText, createdAt: admin.firestore.FieldValue.serverTimestamp(), ...ownerFields }
-    : null;
-
-  return { assistant, parentUpdate };
+  return {
+    conversationType: conversation.type,
+    activityId: conversation.activityId === undefined ? undefined : pageIdValue(conversation.activityId),
+    pageId: conversation.pageId === undefined ? undefined : pageIdValue(conversation.pageId),
+  };
 }
 
 export async function processAndDrain(ctx: DrainContext): Promise<void> {
-  const { parentRef, messagesCol } = ctx;
+  const { conversation, parentRef, messagesCol } = ctx;
   const db = admin.firestore();
   const FieldPath = admin.firestore.FieldPath;
+  const learnerPath = isLearnerConversation(conversation);
 
   // order on (createdAt, __name__) so the cursor is deterministic even when coalesced logs
   // share a serverTimestamp() millisecond; range-only (no kind filter) so it needs NO composite index —
@@ -177,7 +113,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       .orderBy("createdAt")
       .orderBy(FieldPath.documentId())
       .limit(DRAIN_BATCH);
-    if (cursor) q = q.startAfter(cursor);
+    if (cursor) {
+      q = q.startAfter(cursor);
+    }
     return q;
   };
   const isPending = (d: MsgSnap) => {
@@ -190,8 +128,51 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   let lastSnap: MsgSnap | null = null;
   if (p0.lastProcessedMessageId) {
     const cursorSnap = await messagesCol.doc(p0.lastProcessedMessageId).get();
-    if (cursorSnap.exists) lastSnap = cursorSnap as MsgSnap;
+    if (cursorSnap.exists) {
+      lastSnap = cursorSnap as MsgSnap;
+    }
   }
+  // The lock created the parent with the triggering doc's owner fields, so a conversation with client
+  // docs always has an owner.
+  const owner = pickOwnerFields(p0);
+  const sessionDocRef = sessionRef(parentRef);
+  let session: Partial<SessionDoc> = await readSession(sessionDocRef);
+  let index: AssistantIndex | undefined;
+  let learner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | undefined;
+
+  const owned = (d: MsgSnap) => sameOwner(owner, d.data())
+    && (!learnerPath || String(d.get("resource_link_id")) === conversation.offeringId);
+  const samePlace = (a: Place | null, b: Place | null) =>
+    a !== null && b !== null && a.activityId === b.activityId && a.pageKey === b.pageKey;
+  const sameUnit = (first: MsgSnap, next: MsgSnap) =>
+    owned(next) && samePlace(placeOf(conversation, first.data()), placeOf(conversation, next.data()));
+
+  // Moves the cursor past docs that get no turn (not the conversation's owner's, or on a page the
+  // assistant leaves out), without touching skippedError.
+  const stepOver = async (last: MsgSnap) => {
+    lastSnap = last;
+    await parentRef.set({
+      lastProcessedCreatedAt: last.get("createdAt"),
+      lastProcessedMessageId: last.id,
+    }, { merge: true });
+  };
+
+  // Read once per drain, then kept in step with each commit.
+  const loadLearner = async () => {
+    if (learner) {
+      return learner;
+    }
+    const ref = learnerRef(db, conversation, owner);
+    if (!ref) {
+      throw new PermanentUnitError("no learner class doc for this conversation's owner", "INTERNAL_ERROR");
+    }
+    const doc = await ensureLearner(ref, owner);
+    if (!sameOwner(doc.owner ?? {}, owner)) {
+      throw new PermanentUnitError("the learner class doc belongs to another owner", "INTERNAL_ERROR");
+    }
+    learner = { ref, doc };
+    return learner;
+  };
 
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
   // instead of a healthy-looking `idle` after dropping a student's turn. CLEARED by any later unit that
@@ -199,6 +180,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // tutor is working. Leaving it set showed the client's "tutor unavailable" banner directly above a
   // perfectly good reply.
   let skippedError: string | undefined;
+  let skippedCode: ChatErrorCode | undefined;
 
   for (let i = 0; i < MAX_DRAIN_TURNS; i++) {
     const batch = await afterCursorQuery(lastSnap).get();
@@ -221,51 +203,107 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       // across an external write.
       const wentIdle = await db.runTransaction(async (tx) => {
         const check = await tx.get(afterCursorQuery(lastSnap));
-        if (check.docs.length === DRAIN_BATCH) return false; // saturated race → keep draining, don't idle
+        if (check.docs.length === DRAIN_BATCH) {
+          return false; // saturated race → keep draining, don't idle
+        }
         const stillPending = check.docs.filter(isPending);
-        if (stillPending.length > 0) return false;
+        if (stillPending.length > 0) {
+          return false;
+        }
         // A drain whose LAST outcome was a skip must NOT settle to a healthy-looking `idle`: the student
         // asked something and will never get an answer to it, and `error` is what the client surfaces as
         // "tutor unavailable". If a later unit succeeded, skippedError was cleared above and we settle to
         // `idle`, because the tutor is working now. The lock is released either way, and acquireLock
-        // proceeds on anything != "generating", so the next message drains normally.
-        // Clear a stale `error` when settling to idle. It is written alongside status:"error" and was
-        // never cleared, so a recovered conversation kept carrying the text of a long-since-fixed
-        // failure — harmless to the client (which reads `status`) but actively misleading when
-        // querying Firestore to find broken conversations.
+        // proceeds on anything != "generating", so the next message drains normally. Settling to idle
+        // clears any earlier error and errorCode, so a recovered conversation does not keep carrying a
+        // long-fixed failure.
         tx.set(parentRef, skippedError
-          ? { status: "error", error: skippedError, lockedAt: admin.firestore.FieldValue.delete() }
+          ? { status: "error", error: skippedError, errorCode: skippedCode ?? "INTERNAL_ERROR",
+              lockedAt: admin.firestore.FieldValue.delete() }
           : { status: "idle", error: admin.firestore.FieldValue.delete(),
-              lockedAt: admin.firestore.FieldValue.delete() },
+              errorCode: admin.firestore.FieldValue.delete(), lockedAt: admin.firestore.FieldValue.delete() },
         { merge: true });
         return true;
       });
-      if (wentIdle) return;
+      if (wentIdle) {
+        return;
+      }
       continue; // a message landed during the check → keep draining
     }
 
-    const unit = extractUnit(pending);
+    const head = pending[0];
+    if (!owned(head)) {
+      console.error(`[chat] skipping doc ${head.id} not owned by the conversation`);
+      await stepOver(head);
+      continue;
+    }
+
+    const unit = extractUnit(pending, sameUnit);
     const last = unit.docs[unit.docs.length - 1];
 
-    let processed;
+    let committed;
     try {
-      processed = await processUnit(ctx, unit);
+      const place = placeOf(conversation, unit.docs[0].data());
+      if (!place) {
+        throw new PermanentUnitError(`doc ${unit.docs[0].id} names no activity and page`, "PAGE_NOT_FOUND");
+      }
+
+      let assistant: AssistantEntry | null = null;
+      if (learnerPath) {
+        index = index ?? await ctx.loadAssistants();
+        const host = activityHost(unit.docs[0].get("activityUrl"));
+        assistant = host ? resolveAssistant(index, host, place.activityId) : null;
+      }
+      const providerId = assistant?.provider ?? DEFAULT_PROVIDER_ID;
+      const provider = ctx.providers.get(providerId);
+      if (!provider) {
+        throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
+      }
+
+      if (assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
+        if (unit.kind === "log") {
+          await stepOver(last);
+          continue;
+        }
+        throw new PermanentUnitError(`page ${place.pageKey} is not enabled for assistant ${assistant.id}`,
+          "PAGE_NOT_ENABLED");
+      }
+
+      const learnerNow = learnerPath ? await loadLearner() : null;
+      const result = await asProviderError(() => provider.processTurn({
+        conversation,
+        unit,
+        activityId: place.activityId,
+        pageKey: place.pageKey,
+        assistant,
+        owner,
+        parent: p0,
+        session,
+        state: session.providerState?.[providerId] ?? {},
+        learner: learnerNow && {
+          learnerId: learnerNow.doc.learnerId,
+          state: learnerNow.doc.providerState?.[providerId] ?? {},
+        },
+      }));
+      committed = { place, assistant, providerId, result, learnerNow };
     } catch (e) {
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
       // next trigger retry. Skipping one would silently swallow the student's message.
-      if (!(e instanceof PermanentUnitError)) throw e;
+      if (!(e instanceof PermanentUnitError)) {
+        throw e;
+      }
       // Poison pill: this unit fails identically forever, and the cursor only advances on success, so
       // leaving it at the head wedges the whole conversation (every later message blocked behind it).
       // Step over it, remember the error, and keep draining so queued messages still get answered.
-      // console.error keeps it in the function logs, which the rethrow used to provide.
-      const message = (e as Error).message;
+      const message = e.message;
       console.error(`[chat] skipping permanently-failed unit ${last.id}: ${message}`);
       skippedError = message;
+      skippedCode = e.code ?? "INTERNAL_ERROR";
       lastSnap = last;
-      // Persist the reason + the cursor advance, but deliberately NOT `status`. We still hold the lock
-      // and are about to keep draining, and acquireLock only backs off while status === "generating":
-      // flipping it to "error" here would let a concurrent trigger win the lock and run a SECOND drain
-      // on this conversation. The final status is decided once, at the idle commit below.
+      // Persist the reason + the cursor advance, but deliberately NOT `status` or `errorCode`. We still
+      // hold the lock and are about to keep draining, and acquireLock only backs off while
+      // status === "generating": flipping it to "error" here would let a concurrent trigger win the lock
+      // and run a SECOND drain on this conversation. The final status is decided once, at the idle commit.
       await parentRef.set({
         error: message,
         lastProcessedCreatedAt: last.get("createdAt"),
@@ -273,23 +311,61 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }, { merge: true });
       continue;
     }
-    const { assistant, parentUpdate } = processed;
+    const {
+      place: turnPlace, assistant: turnAssistant, providerId: turnProviderId, result: turnResult,
+      learnerNow: turnLearner,
+    } = committed;
 
     lastSnap = last;
-    // commit the assistant doc + earned parent state + cursor advance in ONE batch: either all
+    // commit the assistant doc, the provider's state and the cursor advance in ONE batch: either all
     // land or none, so a crash between the reply and the cursor can't duplicate the assistant doc (a
-    // pre-commit crash re-processes the unit but wrote nothing — only a possible OpenAI re-bill remains,
-    // the documented replay risk).
+    // pre-commit crash re-processes the unit but wrote nothing — only a possible provider re-bill
+    // remains, the documented replay risk).
     const writeBatch = db.batch();
-    if (assistant) writeBatch.set(messagesCol.doc(), assistant);
+    if (unit.kind === "user" && turnResult.reply) {
+      const reply: Record<string, any> = {
+        kind: "assistant",
+        userText: turnResult.reply.userText,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        activityId: pageIdValue(turnPlace.activityId),
+        pageId: pageIdValue(turnPlace.pageKey),
+        sourceMessageId: last.id,
+        ...owner,
+      };
+      if (turnResult.reply.highlights && turnResult.reply.highlights.length > 0) {
+        reply.highlights = turnResult.reply.highlights;
+      }
+      writeBatch.set(messagesCol.doc(), reply);
+    }
+    const sessionFields = {
+      ...sessionIdentity(conversation),
+      owner,
+      assistantId: turnAssistant?.id ?? null,
+      provider: turnProviderId,
+    };
+    addSessionWrite(writeBatch, sessionDocRef, sessionFields, turnProviderId, turnResult.state);
+    if (turnLearner && turnResult.learnerState) {
+      addLearnerStateWrite(writeBatch, turnLearner.ref, turnProviderId, turnResult.learnerState);
+    }
     writeBatch.set(parentRef, {
-      ...parentUpdate,
       lastProcessedCreatedAt: last.get("createdAt"),
       lastProcessedMessageId: last.id,
     }, { merge: true });
     await writeBatch.commit();
+
+    session = {
+      ...session, ...sessionFields,
+      providerState: { ...session.providerState, [turnProviderId]: turnResult.state },
+    };
+    if (turnLearner && turnResult.learnerState) {
+      turnLearner.doc = {
+        ...turnLearner.doc,
+        providerState: { ...turnLearner.doc.providerState, [turnProviderId]: turnResult.learnerState },
+      };
+    }
     // A successful turn supersedes an earlier skip: the conversation is demonstrably working again.
     skippedError = undefined;
+    skippedCode = undefined;
   }
 
   // Pathological drain length. Throw so the catch sets status:"error" (self-heals — acquire proceeds on
@@ -301,11 +377,15 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 // a stale lock (owner crashed mid-drain). Returns true if this invocation won the lock. Exported so the
 // single-in-flight + stale-reclaim behavior is testable against the emulator.
 export async function acquireLock(
-  parentRef: ParentRef, ownerFields: Record<string, any>
+  parentRef: ParentRef, ownerFields: Record<string, any>, accept: (parent: any) => boolean = () => true
 ): Promise<boolean> {
   const db = admin.firestore();
   return db.runTransaction(async (tx) => {
     const p = await tx.get(parentRef);
+    // An existing parent the caller's accept check rejects is never locked or written.
+    if (p.exists && !accept(p.data())) {
+      return false;
+    }
     const status = p.data()?.status ?? "idle";
     const lockedAtMs = p.data()?.lockedAt?.toMillis?.() ?? 0;
     const stale = Date.now() - lockedAtMs > STALE_LOCK_MS;

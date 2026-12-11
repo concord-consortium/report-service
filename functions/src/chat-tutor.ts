@@ -16,10 +16,15 @@ import * as functions from "firebase-functions";
 import { defineSecret, defineString } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 
+import { AssistantIndex, createAssistantLoader, firestoreAssistantReader } from "./chat/assistants";
+import { errorCodeOf } from "./chat/codes";
+import { legacyConversation } from "./chat/conversation";
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
 import { createOpenAIClient } from "./chat/openai";
+import { createOpenAIProvider } from "./chat/openai-provider";
 import { DrainContext, acquireLock, processAndDrain } from "./chat/drain";
-import { pickOwnerFields } from "./chat/owner";
+import { pickOwnerFields, sameOwner } from "./chat/owner";
+import { createProviderRegistry } from "./chat/provider";
 
 // Only the API key is a true secret (defineSecret). OPENAI_MODEL stays a defineString
 // param (server-side config, re-confirm the flagship as it advances). The generic tutor prompt is a
@@ -32,6 +37,15 @@ const openaiModel = defineString("OPENAI_MODEL");
 // .env.report-service-dev / .env.report-service-pro; an unset or non-allowlisted value falls back to
 // the allowlist default inside defaultActivityUrl.
 const authoringHost = defineString("AUTHORING_HOST");
+
+// Built on first use, so the module loads without a Firestore client.
+let assistantLoader: (() => Promise<AssistantIndex>) | undefined;
+const loadAssistants = () => {
+  if (!assistantLoader) {
+    assistantLoader = createAssistantLoader(firestoreAssistantReader(admin.firestore()));
+  }
+  return assistantLoader();
+};
 
 const MESSAGES =
   "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";
@@ -49,24 +63,31 @@ export const chatTutorOnWrite = functions
 
     const db = admin.firestore();
     const { source, key, activityId, pageId } = context.params as Record<string, string>;
-    const parentRef = db.doc(
-      `sources/${source}/chats/${key}/activities/${activityId}/pages/${pageId}`);
+    const conversation = legacyConversation({ source, key, activityId, pageId }, doc);
+    const parentRef = db.doc(conversation.parentPath);
     const messagesCol = parentRef.collection("messages");
     const ownerFields = pickOwnerFields(doc);
 
-    // acquire the per-conversation lock (compare-and-set idle→generating) with stale reclaim.
-    const acquired = await acquireLock(parentRef, ownerFields);
+    // acquire the per-conversation lock (compare-and-set idle→generating) with stale reclaim; a parent
+    // owned by someone else is refused.
+    const acquired = await acquireLock(parentRef, ownerFields, p => {
+      const same = sameOwner(pickOwnerFields(p), doc);
+      if (!same) {
+        console.warn(`[chat] doc ${change.after.id} is not owned by the conversation ${parentRef.path}; ignored`);
+      }
+      return same;
+    });
     if (!acquired) return null;
 
-    const ctx: DrainContext = {
-      parentRef,
-      messagesCol,
-      params: { source, key, activityId, pageId },
-      openai: createOpenAIClient(openaiKey.value()),
-      model: openaiModel.value(),
-      genericText: CHAT_GENERIC_PROMPT,
-      defaultAuthoringHost: authoringHost.value() || undefined,
-    };
+    const providers = createProviderRegistry({
+      openai: () => createOpenAIProvider({
+        openai: createOpenAIClient(openaiKey.value()),
+        model: openaiModel.value(),
+        genericText: CHAT_GENERIC_PROMPT,
+        defaultAuthoringHost: authoringHost.value() || undefined,
+      }),
+    });
+    const ctx: DrainContext = { conversation, parentRef, messagesCol, providers, loadAssistants };
 
     try {
       await processAndDrain(ctx);
@@ -79,7 +100,8 @@ export const chatTutorOnWrite = functions
       // fails deterministically (removed page / bad client activityUrl) re-fails each trigger and blocks
       // later messages in THAT one conversation — bounded, and it does surface status:"error" (not a silent
       // stall). Transient failures self-heal on the next message; a poison-pill skip is a future item.
-      await parentRef.set({ status: "error", error: String(e?.message || e) }, { merge: true });
+      await parentRef.set({ status: "error", error: String(e?.message || e), errorCode: errorCodeOf(e) },
+        { merge: true });
       throw e;
     }
     return null;

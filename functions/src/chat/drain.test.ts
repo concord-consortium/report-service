@@ -8,7 +8,12 @@
 //       firebase emulators:exec --only firestore --project report-service-dev "npx jest chat-tutor"
 import * as admin from "firebase-admin";
 import { extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
-import { buildLogBatchEnvelope } from "./openai-provider";
+import { AssistantConfigDoc, indexAssistants } from "./assistants";
+import { ChatTurnError, errorCodeOf } from "./codes";
+import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
+import { clearActivityCache } from "./fetch-activity";
+import { buildLogBatchEnvelope, createOpenAIProvider } from "./openai-provider";
+import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
 import { stubActivityFetch } from "./test-helpers";
 
 // A minimal QueryDocumentSnapshot stand-in for extractUnit (it only calls .get("kind") + reads .id/.docs).
@@ -26,6 +31,32 @@ describe("extractUnit (coalescing)", () => {
     const u = extractUnit([fakeSnap("l1", "log"), fakeSnap("l2", "log"), fakeSnap("u1", "user")]);
     expect(u.kind).toBe("log");
     expect(u.docs.map(d => d.id)).toEqual(["l1", "l2"]);
+  });
+
+  describe("with a unit predicate", () => {
+    const learner = learnerConversation({ source: "s", uid: "u", offeringId: "77" });
+    const doc = (id: string, kind: string, activityId: number, pageId: number, owner = "1") => {
+      const data = { kind, activityId, pageId, platform_user_id: owner };
+      return { id, data: () => data, get: (k: string) => (data as any)[k] } as any;
+    };
+    const samePlaceAndOwner = (first: any, next: any) => {
+      const a = placeOf(learner, first.data());
+      const b = placeOf(learner, next.data());
+      return next.get("platform_user_id") === "1" && a?.activityId === b?.activityId && a?.pageKey === b?.pageKey;
+    };
+    const idsOf = (pending: any[]) => extractUnit(pending, samePlaceAndOwner).docs.map(d => d.id);
+
+    it("stops a log run at a page change", () => {
+      expect(idsOf([doc("l1", "log", 1, 11), doc("l2", "log", 1, 11), doc("l3", "log", 1, 12)])).toEqual(["l1", "l2"]);
+    });
+
+    it("stops a log run at an activity change with the same page id", () => {
+      expect(idsOf([doc("l1", "log", 1, 1000), doc("l2", "log", 2, 1000)])).toEqual(["l1"]);
+    });
+
+    it("stops a log run at a doc that is not the owner's", () => {
+      expect(idsOf([doc("l1", "log", 1, 11), doc("l2", "log", 1, 11, "2")])).toEqual(["l1"]);
+    });
   });
 
   it("caps a coalesced log run at MAX_COALESCED_LOGS (20) — overflow drains next turn", () => {
@@ -94,11 +125,20 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     return { parentRef, messagesCol: parentRef.collection("messages"), pageId, activityId };
   };
 
+  const openaiRegistry = (openai: any) => createProviderRegistry({
+    openai: () => createOpenAIProvider({ openai, model: "test-model", genericText: "generic" }),
+  });
+  const noAssistants = async () => indexAssistants(undefined);
+
   // activityId is read back off the parent path, mirroring production where it is a path param.
-  const ctxFor = (parentRef: any, messagesCol: any, openai: any, pageId: string): DrainContext => ({
+  const ctxFor = (parentRef: any, messagesCol: any, openai: any, pageId: string, ownerDoc: any = { run_key: "r" }):
+    DrainContext => ({
+    conversation: legacyConversation({
+      source: "s", key: "k", activityId: parentRef.path.split("/activities/")[1].split("/")[0], pageId,
+    }, ownerDoc),
     parentRef, messagesCol,
-    params: { source: "s", key: "k", activityId: parentRef.path.split("/activities/")[1].split("/")[0], pageId },
-    openai, model: "test-model", genericText: "generic",
+    providers: openaiRegistry(openai),
+    loadAssistants: noAssistants,
   });
 
   const ts = (ms: number) => admin.firestore.Timestamp.fromMillis(ms);
@@ -106,8 +146,8 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
   it("drains queued turns in order, coalesces logs into one OpenAI call, and settles to idle", async () => {
     const { parentRef, messagesCol, pageId } = freshPaths();
-    // seed the parent already conversation-ready so processUnit skips createConversation + the activity
-    // fetch (needsPrompt=false) — this isolates the drain/coalescing logic from the network.
+    // The parent holds legacy conversation state, so the OpenAI provider makes no create, install or
+    // activity fetch, which isolates the drain/coalescing logic from the network.
     await parentRef.set({ run_key: "anon-run-0123456789", status: "generating",
       lockedAt: admin.firestore.FieldValue.serverTimestamp(), conversationId: "conv_test", promptInstalled: true });
     await messagesCol.doc("u1").set({ kind: "user", text: "q", createdAt: ts(BASE + 1), run_key: "anon-run-0123456789" });
@@ -300,5 +340,283 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const after = (await parentRef.get()).data() as any;
     expect(after.lastProcessedMessageId).toBe("pending1");
     expect(after.status).toBe("idle");
+  });
+  // ---- learner path and routing ----
+  const PLATFORM = "https://portal.concord.org";
+  const learnerOwner = (offering: string, over: Record<string, any> = {}) => ({
+    platform_id: PLATFORM, platform_user_id: "1234", context_id: "class-a", resource_link_id: offering, ...over,
+  });
+  const AUTHORING = "https://authoring.concord.org";
+
+  // A learner conversation whose parent the lock has just created, with its owner fields.
+  const learnerSetup = async (offering: string, owner = learnerOwner(offering), uid = `uid-${n++}`) => {
+    const conversation = learnerConversation({ source: "s", uid, offeringId: offering });
+    const parentRef = db.doc(conversation.parentPath);
+    await parentRef.set({ ...owner, status: "generating", lockedAt: admin.firestore.FieldValue.serverTimestamp() });
+    return { conversation, parentRef, messagesCol: parentRef.collection("messages"), owner, uid };
+  };
+  const learnerCtx = (setup: { conversation: Conversation; parentRef: any; messagesCol: any },
+                      providers: any, assistants?: AssistantConfigDoc): DrainContext => ({
+    conversation: setup.conversation, parentRef: setup.parentRef, messagesCol: setup.messagesCol, providers,
+    loadAssistants: async () => indexAssistants(assistants),
+  });
+  const learnerUser = (owner: any, activityId: number, pageId: number, at: number, host = AUTHORING) => ({
+    ...owner, kind: "user", text: "why?", createdAt: ts(at), activityId, pageId, pageVisitId: "pv",
+    activityUrl: `${host}/api/v1/activities/${activityId}.json`,
+  });
+  const learnerLog = (owner: any, activityId: number, pageId: number, at: number, activityUrl?: string) => ({
+    ...owner, kind: "log", action: "SimulationStarted", createdAt: ts(at), activityId, pageId, pageVisitId: "pv",
+    activityUrl: activityUrl ?? `${AUTHORING}/api/v1/activities/${activityId}.json`,
+  });
+  // A provider that records each turn; `respond` decides the result.
+  const fakeProvider = (id: string, respond: (turn: ChatTurn) => TurnResult = () => ({
+    reply: { userText: "fake" }, state: {},
+  })) => {
+    const turns: ChatTurn[] = [];
+    const provider: TutorProvider = {
+      id,
+      recover: noDeliveryRecovery,
+      processTurn: async (turn) => {
+        turns.push(turn);
+        return respond(turn);
+      },
+    };
+    return { provider, turns };
+  };
+  const entryDoc = (provider: string, activityId: number, pageIds?: number[]): AssistantConfigDoc => ({
+    assistants: [{
+      id: "entry-1", enabled: true, provider, intro: null, view: "page", studentCanChooseView: false,
+      forwardLogsWhileClosed: true, ...(pageIds ? { pageIds } : {}),
+    }],
+    resources: [{ key: `authoring.concord.org/activities/${activityId}`, assistantId: "entry-1" }],
+  });
+  const assistantDocs = async (messagesCol: any) =>
+    (await messagesCol.where("kind", "==", "assistant").get()).docs.map((d: any) => d.data());
+
+  afterEach(() => clearActivityCache());
+
+  it("splits a learner offering's units by activity and page and keeps state in the session doc", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    await messagesCol.doc("u1").set(learnerUser(owner, 1, 11, BASE + 1));
+    await messagesCol.doc("u2").set(learnerUser(owner, 2, 21, BASE + 2));
+    await messagesCol.doc("l1").set(learnerLog(owner, 1, 11, BASE + 3));
+    await messagesCol.doc("l2").set(learnerLog(owner, 2, 21, BASE + 4));
+
+    let convs = 0;
+    const openai = makeFakeOpenAI();
+    openai.conversations.create = async () => ({ id: `conv_${++convs}` });
+    const restore = stubActivityFetch({ 1: [11], 2: [21] });
+    try {
+      await processAndDrain(learnerCtx(setup, openaiRegistry(openai)));
+    } finally {
+      restore();
+    }
+
+    expect(convs).toBe(2);
+    expect(openai.calls.responses).toBe(4);
+    expect(restore.urls).toEqual([`${AUTHORING}/api/v1/activities/1.json`, `${AUTHORING}/api/v1/activities/2.json`]);
+    const replies = (await assistantDocs(messagesCol))
+      .sort((a: any, b: any) => a.activityId - b.activityId);
+    expect(replies.map((r: any) => [r.activityId, r.pageId, r.sourceMessageId])).toEqual([[1, 11, "u1"], [2, 21, "u2"]]);
+    expect(replies.every((r: any) => r.resource_link_id === "77")).toBe(true);
+    const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+    expect(Object.keys(session.providerState.openai.pages).sort()).toEqual(["1/11", "2/21"]);
+    expect(session).toMatchObject({ conversationType: "learner", offeringId: "77", provider: "openai", assistantId: null });
+    const parent = (await parentRef.get()).data() as any;
+    expect(Object.keys(parent).sort()).toEqual([
+      "context_id", "lastProcessedCreatedAt", "lastProcessedMessageId", "platform_id", "platform_user_id",
+      "resource_link_id", "status",
+    ]);
+    expect(parent.status).toBe("idle");
+  });
+
+  it("saves an anonymous conversation's legacy parent state into the session doc", async () => {
+    const { parentRef, messagesCol, pageId, activityId } = freshPaths();
+    await parentRef.set({ run_key: "anon-run-0123456789", status: "generating",
+      conversationId: "conv_legacy", promptInstalled: true });
+    await messagesCol.doc("u1").set({ kind: "user", text: "q", createdAt: ts(BASE + 1), run_key: "anon-run-0123456789" });
+
+    const openai = makeFakeOpenAI();
+    await processAndDrain(ctxFor(parentRef, messagesCol, openai, pageId));
+
+    expect(openai.calls.conversations).toBe(0);
+    const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+    expect(session.providerState.openai.pages[`${activityId}/${pageId}`].conversationId).toBe("conv_legacy");
+    expect(session).toMatchObject({ conversationType: "anonymous", activityId, pageId, provider: "openai" });
+    expect((await db.collection("sources/s/chats/k/classes").get()).empty).toBe(true);
+    const [reply] = await assistantDocs(messagesCol);
+    expect(reply).toMatchObject({ activityId, pageId, sourceMessageId: "u1", run_key: "anon-run-0123456789" });
+  });
+
+  it("shares a learner class doc across offerings of one class, and not across classes", async () => {
+    const fake = fakeProvider("openai", turn => {
+      const offering = turn.conversation.offeringId;
+      return turn.learner && Object.keys(turn.learner.state).length === 0
+        ? { reply: { userText: "hi" }, state: {}, learnerState: { session: `s-${offering}` } }
+        : { reply: { userText: "hi" }, state: {} };
+    });
+    const providers = createProviderRegistry({ openai: () => fake.provider });
+    const uid = `uid-${n++}`;
+    for (const offering of ["77", "78"]) {
+      const setup = await learnerSetup(offering, learnerOwner(offering), uid);
+      await setup.messagesCol.doc(`u-${offering}`).set(learnerUser(setup.owner, 1, 11, BASE + 1));
+      await processAndDrain(learnerCtx(setup, providers));
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(1);
+      expect((await setup.parentRef.collection("server").doc("session").get()).get("offeringId")).toBe(offering);
+    }
+    const other = await learnerSetup("79", learnerOwner("79", { context_id: "class-b" }), uid);
+    await other.messagesCol.doc("u-79").set(learnerUser(other.owner, 1, 11, BASE + 1));
+    await processAndDrain(learnerCtx(other, providers));
+
+    expect(fake.turns).toHaveLength(3);
+    const [t77, t78, t79] = fake.turns;
+    expect(t77.learner?.state).toEqual({});
+    expect(t78.learner?.learnerId).toBe(t77.learner?.learnerId);
+    expect(t78.learner?.state).toEqual({ session: "s-77" });
+    expect(t79.learner?.learnerId).not.toBe(t77.learner?.learnerId);
+    expect(t79.learner?.state).toEqual({});
+    const classDoc = (await db.doc(`sources/s/chats/${uid}/classes/class-a`).get()).data() as any;
+    expect(classDoc.providerState.openai).toEqual({ session: "s-77" });
+  });
+
+  it("ends a learner log run at another student's log and at a doc from another offering", async () => {
+    // The second case's parent has no resource_link_id, so only the path's offering tells the docs apart.
+    const { resource_link_id, ...parentWithoutOffering } = learnerOwner("77");
+    const cases = [
+      { parent: learnerOwner("77"), intruder: learnerOwner("77", { platform_user_id: "9999" }) },
+      { parent: parentWithoutOffering, intruder: learnerOwner("78") },
+    ];
+    for (const { parent, intruder } of cases) {
+      const setup = await learnerSetup("77", parent as any);
+      await setup.messagesCol.doc("l1").set(learnerLog(learnerOwner("77"), 1, 11, BASE + 1));
+      await setup.messagesCol.doc("l2").set(learnerLog(intruder, 1, 11, BASE + 2));
+      const fake = fakeProvider("openai");
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
+
+      expect(fake.turns.map(turn => turn.unit.docs.map(d => d.id))).toEqual([["l1"]]);
+      const after = (await setup.parentRef.get()).data() as any;
+      expect(after.lastProcessedMessageId).toBe("l2");
+      expect(after.status).toBe("idle");
+      expect(after.errorCode).toBeUndefined();
+    }
+  });
+
+  it("refuses a learner class doc that belongs to another student", async () => {
+    const setup = await learnerSetup("77");
+    await db.doc(`sources/s/chats/${setup.uid}/classes/class-a`).set({
+      owner: { platform_id: PLATFORM, platform_user_id: "9999", context_id: "class-a" }, learnerId: "ap-other",
+    });
+    await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 1, 11, BASE + 1));
+    const fake = fakeProvider("openai");
+    await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
+
+    expect(fake.turns).toHaveLength(0);
+    expect((await setup.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "INTERNAL_ERROR" });
+  });
+
+  it("applies an entry's pageIds: skips other pages' logs, refuses their user docs", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    const fake = fakeProvider("fake");
+    const ctx = learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5, [1]));
+    const regenerate = () => parentRef.set({ status: "generating" }, { merge: true });
+
+    await messagesCol.doc("l2").set(learnerLog(owner, 5, 2, BASE + 1));
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(0);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "l2" });
+
+    await regenerate();
+    await messagesCol.doc("u2").set(learnerUser(owner, 5, 2, BASE + 2));
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(0);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PAGE_NOT_ENABLED" });
+
+    await regenerate();
+    await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 3));
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(1);
+    const after = (await parentRef.get()).data() as any;
+    expect(after.status).toBe("idle");
+    expect(after.errorCode).toBeUndefined();
+    expect(after.error).toBeUndefined();
+  });
+
+  it("settles PROVIDER_UNAVAILABLE for an entry naming a provider this deploy lacks", async () => {
+    const setup = await learnerSetup("77");
+    await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+    const openai = makeFakeOpenAI();
+    await processAndDrain(learnerCtx(setup, openaiRegistry(openai), entryDoc("foreverlearning", 5)));
+
+    expect(openai.calls.responses).toBe(0);
+    expect(openai.calls.conversations).toBe(0);
+    expect((await setup.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PROVIDER_UNAVAILABLE" });
+  });
+
+  it("routes a log-only unit by the log's own activityUrl host", async () => {
+    const run = async (activityUrl: string) => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("l1").set(learnerLog(setup.owner, 14384, 164319, BASE + 1, activityUrl));
+      const fake = fakeProvider("fake");
+      const openai = fakeProvider("openai");
+      const providers = createProviderRegistry({ fake: () => fake.provider, openai: () => openai.provider });
+      await processAndDrain(learnerCtx(setup, providers, entryDoc("fake", 14384)));
+      return { fake: fake.turns.length, openai: openai.turns.length };
+    };
+    expect(await run(`${AUTHORING}/sequences/855`)).toEqual({ fake: 1, openai: 0 });
+    expect(await run("https://authoring.lara.staging.concord.org/sequences/855")).toEqual({ fake: 0, openai: 1 });
+  });
+
+  it("steps over a doc with another learner's owner fields on an old-path conversation", async () => {
+    const { parentRef, messagesCol, pageId } = freshPaths();
+    const ownerA = { platform_id: PLATFORM, platform_user_id: "1", context_id: "c" };
+    await parentRef.set({ ...ownerA, status: "generating", conversationId: "conv_test", promptInstalled: true });
+    await messagesCol.doc("u1").set({ ...ownerA, platform_user_id: "2", kind: "user", text: "q", createdAt: ts(BASE + 1) });
+
+    const openai = makeFakeOpenAI();
+    await processAndDrain(ctxFor(parentRef, messagesCol, openai, pageId, ownerA));
+
+    expect(openai.calls.responses).toBe(0);
+    const after = (await parentRef.get()).data() as any;
+    expect(after.lastProcessedMessageId).toBe("u1");
+    expect(after.status).toBe("idle");
+    expect(after.errorCode).toBeUndefined();
+  });
+
+  it("codes a transient fetch failure ACTIVITY_FETCH_FAILED and an OpenAI failure PROVIDER_ERROR", async () => {
+    const { parentRef, messagesCol, pageId, activityId } = freshPaths();
+    await parentRef.set({ run_key: "anon-run-0123456789", status: "generating" });
+    await messagesCol.doc("u1").set({ kind: "user", text: "q", createdAt: ts(BASE + 1),
+      run_key: "anon-run-0123456789", activityId,
+      activityUrl: `${AUTHORING}/api/v1/activities/${activityId}.json` });
+    const g = global as any;
+    const restore = { fetch: g.fetch, AbortController: g.AbortController };
+    g.AbortController = g.AbortController ?? class { public signal = undefined; public abort() { /* no-op */ } };
+    g.fetch = async () => ({ ok: false, status: 404, headers: { get: () => "text/html" }, text: async () => "" });
+    let fetchErr: any;
+    try {
+      fetchErr = await processAndDrain(ctxFor(parentRef, messagesCol, makeFakeOpenAI(), pageId)).catch(e => e);
+    } finally {
+      g.fetch = restore.fetch;
+      g.AbortController = restore.AbortController;
+    }
+    expect(fetchErr).toBeInstanceOf(ChatTurnError);
+    expect(errorCodeOf(fetchErr)).toBe("ACTIVITY_FETCH_FAILED");
+
+    const openai = makeFakeOpenAI();
+    openai.responses.create = async () => { throw new Error("503 upstream unavailable"); };
+    await parentRef.set({ conversationId: "conv_test", promptInstalled: true }, { merge: true });
+    const providerErr = await processAndDrain(ctxFor(parentRef, messagesCol, openai, pageId)).catch(e => e);
+    expect(providerErr).toBeInstanceOf(ChatTurnError);
+    expect(errorCodeOf(providerErr)).toBe("PROVIDER_ERROR");
+    expect(providerErr.message).toBe("503 upstream unavailable");
+  });
+
+  it("acquireLock refuses an existing parent the accept check rejects, without writing", async () => {
+    const { parentRef } = freshPaths();
+    await parentRef.set({ run_key: "anon-run-0123456789", status: "idle" });
+    expect(await acquireLock(parentRef, { run_key: "x" }, () => false)).toBe(false);
+    expect((await parentRef.get()).data()).toEqual({ run_key: "anon-run-0123456789", status: "idle" });
   });
 });
