@@ -234,6 +234,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
+  // Set once a turn succeeds or an owned control is handled. A drain with neither (a late trigger for a doc
+  // an earlier drain already handled, or only stepped-over docs) leaves the parent's error in place.
+  let worked = false;
   // User turns each provider has run in this invocation. Log units never count: a provider can take
   // them in without calling anything.
   const turns = new Map<TutorProvider, number>();
@@ -270,16 +273,19 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         if (stillPending.length > 0) {
           return false;
         }
+        const keepError = !worked && !skippedError && (await tx.get(parentRef)).get("error") !== undefined;
         // A drain whose LAST outcome was a skip must NOT settle to a healthy-looking `idle`: the student
         // asked something and will never get an answer to it, and `error` is what the client surfaces as
         // "tutor unavailable". If a later unit succeeded, skippedError was cleared above and we settle to
         // `idle`, because the tutor is working now. The lock is released either way, and acquireLock
         // proceeds on anything != "generating", so the next message drains normally. Settling to idle
         // clears any earlier error and errorCode, so a recovered conversation does not keep carrying a
-        // long-fixed failure.
+        // long-fixed failure; a drain that took no work keeps them (see `worked`).
         tx.set(parentRef, skippedError
           ? { status: "error", error: skippedError, errorCode: skippedCode,
               lockedAt: admin.firestore.FieldValue.delete() }
+          : keepError
+          ? { status: "error", lockedAt: admin.firestore.FieldValue.delete() }
           : { status: "idle", error: admin.firestore.FieldValue.delete(),
               errorCode: admin.firestore.FieldValue.delete(), lockedAt: admin.firestore.FieldValue.delete() },
         { merge: true });
@@ -296,6 +302,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     // longer pending, so a later drain scans past it.
     if (head.get("kind") === "recovery") {
       if (owned(head)) {
+        worked = true;
         await recover(head);
       } else {
         await consumeControl(head, "stale_or_invalid");
@@ -326,9 +333,16 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
       let assistant: AssistantEntry | null = null;
       if (learnerPath) {
-        index = index ?? await ctx.loadAssistants();
         const host = activityHost(unit.docs[0].get("activityUrl"));
-        assistant = host ? resolveAssistant(index, host, place.activityId) : null;
+        if (!host) {
+          if (unit.kind === "log") {
+            await stepOver(last);
+            continue;
+          }
+          throw new PermanentUnitError(`doc ${unit.docs[0].id} names no allowed activityUrl`, "ACTIVITY_FETCH_FAILED");
+        }
+        index = index ?? await ctx.loadAssistants();
+        assistant = resolveAssistant(index, host, place.activityId);
       }
       if (assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
         if (unit.kind === "log") {
@@ -448,6 +462,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       countTurn(calledProvider);
     }
     // A successful turn supersedes an earlier skip: the conversation is demonstrably working again.
+    worked = true;
     skippedError = undefined;
     skippedCode = undefined;
   }

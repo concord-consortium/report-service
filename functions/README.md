@@ -264,7 +264,7 @@ All chat data lives under `sources/{source}/chats/`. A conversation is a parent 
 | learner | `{uid}/offerings/{offeringId}` | `user`, `log`, `recovery`, `receipt` |
 | anonymous (`run_key` docs) and older Activity Player builds | `{key}/activities/{activityId}/pages/{pageId}` | `user`, `log` |
 
-A learner conversation is one per student per offering, across every activity and page in it; each doc's `activityId` and `pageId` fields say where the student was. The other path is one conversation per page. A learner may write only in their own conversation: the path's `{uid}` is `request.auth.uid`, the token's `user_type` is `learner`, the path's `{offeringId}` and the doc's `resource_link_id` both equal the token's `offering_id`, and the doc carries no `run_key`. The rules (`../firestore.rules`) check each learner kind against its own field list (`chatUserKeys()`, `chatLogKeys()`, `chatRecoveryKeys()`, `chatReceiptKeys()`), so a new client field is added to that kind's list. Every learner doc must also carry `activityId` and `pageId` as positive integers and `pageVisitId` as a string of 1 to 64 characters, and every `user` and `log` doc an `activityUrl` string. The per-page path keeps its single field list, with `pageVisitId` optional because older builds write none. On both paths a `user` doc's `text` is at most 4,000 characters and an `activityUrl` at most 2,048, the limits the Activity Player's composer and contract set. No client creates or updates a parent, writes `assistant` or `delivery` docs, or updates or deletes a message. The backend creates the parent when it first takes the lock.
+A learner conversation is one per student per offering, across every activity and page in it; each doc's `activityId` and `pageId` fields say where the student was. The other path is one conversation per page. A learner may write only in their own conversation: the path's `{uid}` is `request.auth.uid`, the token's `user_type` is `learner`, the path's `{offeringId}` and the doc's `resource_link_id` both equal the token's `offering_id`, and the doc carries no `run_key`. The rules (`../firestore.rules`) check each learner kind against its own field list (`chatUserKeys()`, `chatLogKeys()`, `chatRecoveryKeys()`, `chatReceiptKeys()`), so a new client field is added to that kind's list. Every learner doc must also carry `activityId` and `pageId` as positive integers and `pageVisitId` as a string of 1 to 64 characters, and every `user` and `log` doc an `activityUrl` string. A learner doc's `createdAt` must be the server's write time (`serverTimestamp()`), since Firestore orders every number before every timestamp and a mix could put a new doc behind the drain's cursor; the per-page path also accepts a number. The per-page path keeps its single field list, with `pageVisitId` optional because older builds write none. On both paths a `user` doc's `text` is at most 4,000 characters and an `activityUrl` at most 2,048, the limits the Activity Player's composer and contract set. No client creates or updates a parent, writes `assistant` or `delivery` docs, or updates or deletes a message. The backend creates the parent when it first takes the lock.
 
 The old per-page learner path stays until every Activity Player deploy writes learner docs to the offering path; a cleanup PR then removes its rules and trigger handling.
 
@@ -284,7 +284,7 @@ A provider can set `maxTurnsPerDrain`. Once an invocation has run that many `use
 
 The drain owns the lock, the cursor and every write; a provider (`TutorProvider` in `src/chat/provider.ts`) gets one turn's unit, the conversation and its saved state, and returns a reply and its new state, which the drain commits with the cursor in one batch. The registry builds only the provider a turn needs, so a turn needs only that provider's secrets. The default provider is `openai`.
 
-A turn on a learner conversation is routed by the assistant entry matched from its activity's key (below): the unit's `activityId` on the host of its first doc's `activityUrl`, and a URL that does not parse or is not on an allowlisted authoring host matches no entry, so the turn goes to the default provider; anonymous and per-page conversations always use the default provider. An entry naming a provider this deploy does not implement fails the turn with `PROVIDER_UNAVAILABLE`; it never falls back to another provider. The message is stepped over rather than held, so a missing provider never blocks the conversation's later messages behind an error on every trigger.
+A turn on a learner conversation is routed by the assistant entry matched from its activity's key (below): the unit's `activityId` on the host of its first doc's `activityUrl`. A learner unit whose URL does not parse or is not on an allowlisted authoring host is refused: a `user` unit fails with `ACTIVITY_FETCH_FAILED` and a `log` unit is stepped over. A learner turn with no matching entry goes to the default provider; anonymous and per-page conversations always use the default provider. An entry naming a provider this deploy does not implement fails the turn with `PROVIDER_UNAVAILABLE`; it never falls back to another provider. The message is stepped over rather than held, so a missing provider never blocks the conversation's later messages behind an error on every trigger.
 
 Provider state is never written on a parent or a message. It lives in two server-only docs, which every client is denied:
 
@@ -293,11 +293,11 @@ Provider state is never written on a parent or a message. It lives in two server
 
 ### Error codes
 
-A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a conversation that settles to `idle` has them deleted. The Activity Player shows the code and never branches on it, so a new code is an addition.
+A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a conversation that settles to `idle` has them deleted. A drain in which no turn succeeds and no control is handled (a late trigger for a doc an earlier drain already took) leaves an existing error in place. The Activity Player shows the code and never branches on it, so a new code is an addition.
 
 | Code | When |
 |---|---|
-| `ACTIVITY_FETCH_FAILED` | the activity URL is invalid, not https or not allowlisted, the doc's `activityId` differs from its per-page path, or the fetch or parse fails |
+| `ACTIVITY_FETCH_FAILED` | the activity URL is invalid, not https or not allowlisted (or, on a learner `user` doc, empty), the doc's `activityId` differs from its per-page path, or the fetch or parse fails |
 | `PAGE_NOT_FOUND` | the unit's page is not a visible page of its activity |
 | `PAGE_NOT_ENABLED` | a `user` doc's page is not in the entry's `pageIds` |
 | `PROVIDER_ERROR` | the provider call failed |
@@ -319,7 +319,7 @@ A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a c
 | `forwardLogsWhileClosed` | whether the Activity Player sends logs while the sidebar is closed |
 | `pageIds` | optional page ids; when set, only those pages reach the provider. The dev Wildfire entries list each sequence's visible pages that embed a `wildfire.concord.org` interactive |
 
-Every URL is keyed by one normalizer (`src/chat/normalize.ts`), shared by the seed, `matchAssistant` and turn routing, which is what keeps the lookup and routing in agreement.
+Every URL is keyed by one normalizer (`src/chat/normalize.ts`), shared by the seed, `matchAssistant` and turn routing, which is what keeps the lookup and routing in agreement. It drops leading zeros from an id, so a padded URL keys the same entry as the integer id a turn routes by.
 
 ### Seeding the entries
 

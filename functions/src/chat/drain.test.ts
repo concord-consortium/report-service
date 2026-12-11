@@ -572,6 +572,41 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PAGE_NOT_ENABLED" });
   });
 
+  it("refuses a learner user doc with no allowed activityUrl host, and steps over such a log", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    const fake = fakeProvider();
+    const ctx = learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider }));
+
+    await messagesCol.doc("l1").set(learnerLog(owner, 5, 1, BASE + 1, ""));
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(0);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "l1" });
+
+    await parentRef.set({ status: "generating" }, { merge: true });
+    await messagesCol.doc("u1").set({ ...learnerUser(owner, 5, 1, BASE + 2), activityUrl: "" });
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(0);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "ACTIVITY_FETCH_FAILED" });
+  });
+
+  it("keeps an earlier error when a later trigger's drain finds no work", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    const ctx = learnerCtx(setup, createProviderRegistry({}), entryDoc("foreverlearning", 5));
+
+    await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+    await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+    await processAndDrain(ctx);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PROVIDER_UNAVAILABLE" });
+
+    await parentRef.set({ status: "generating" }, { merge: true });
+    await processAndDrain(ctx);
+    const after = (await parentRef.get()).data() as any;
+    expect(after).toMatchObject({ status: "error", errorCode: "PROVIDER_UNAVAILABLE", lastProcessedMessageId: "u2" });
+    expect(after.lockedAt).toBeUndefined();
+  });
+
   it("records the routing entry and its provider on the session doc", async () => {
     const setup = await learnerSetup("77");
     await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));

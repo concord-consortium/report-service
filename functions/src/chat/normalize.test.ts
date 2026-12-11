@@ -10,6 +10,8 @@ describe("normalizeResourceUrl", () => {
     ["https://authoring.concord.org/sequences/855?x=1#top", "authoring.concord.org/sequences/855"],
     ["https://authoring.concord.org/activities/14384", "authoring.concord.org/activities/14384"],
     ["https://authoring.concord.org/api/v1/activities/14384.json", "authoring.concord.org/activities/14384"],
+    ["https://authoring.concord.org/api/v1/activities/014384.json", "authoring.concord.org/activities/14384"],
+    ["https://authoring.concord.org/activities/0", "authoring.concord.org/activities/0"],
   ])("normalizes %s", (url, key) => {
     expect(normalizeResourceUrl(url)).toBe(key);
   });

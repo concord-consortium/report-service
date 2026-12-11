@@ -243,6 +243,12 @@ service cloud.firestore {
             || request.resource.data.createdAt is float);
     }
 
+    // A learner doc's createdAt is the server's write time: Firestore orders every number before every
+    // timestamp, so one representation keeps each new doc after the drain's cursor.
+    function chatLearnerCreatedAtOk() {
+      return request.resource.data.createdAt == request.time;
+    }
+
     // One field list per client-written kind. A field added to one kind goes in that kind's list only.
     function chatLearnerOwnerKeys() {
       return ['platform_user_id', 'platform_id', 'context_id', 'resource_link_id'];
@@ -300,7 +306,7 @@ service cloud.firestore {
     }
 
     function chatLearnerMessageCreate(uid, offeringId) {
-      return chatLearnerOwnerCreate(uid, offeringId) && chatCreatedAtOk() && chatPlaceOk() && chatLearnerKindOk();
+      return chatLearnerOwnerCreate(uid, offeringId) && chatLearnerCreatedAtOk() && chatPlaceOk() && chatLearnerKindOk();
     }
 
     // A learner's conversation for an offering, across every activity in it. The parent is created

@@ -19,7 +19,8 @@ export function normalizeResourceUrl(url: unknown): string | null {
   if (!m) {
     return null;
   }
-  return `${u.hostname.toLowerCase()}/${m[1]}/${m[2]}`;
+  // Leading zeros are dropped so a padded id keys the same entry as the integer id a turn routes by.
+  return `${u.hostname.toLowerCase()}/${m[1]}/${m[2].replace(/^0+(?=\d)/, "")}`;
 }
 
 export function activityKey(host: string, activityId: string | number): string {

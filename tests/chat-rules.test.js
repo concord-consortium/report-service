@@ -247,6 +247,8 @@ const learnerTokenApp = (over = {}) => firebase.initializeTestApp({
   },
 });
 
+const serverTime = () => firebase.firestore.FieldValue.serverTimestamp();
+
 let learnerCounter = 0;
 const offeringPath = (uid = LEARNER_UID, offering = "77") => `sources/example.com/chats/${uid}/offerings/${offering}`;
 const learnerMessagePath = (uid, offering) => `${offeringPath(uid, offering)}/messages/m-${learnerCounter++}`;
@@ -257,21 +259,21 @@ const learnerFields = {
 const place = { activityId: 14384, pageId: 164319, pageVisitId: "pv-0123" };
 const learnerDocs = {
   user: () => ({
-    ...learnerFields, ...place, kind: "user", text: "why does the fire spread uphill?", createdAt: Date.now(),
+    ...learnerFields, ...place, kind: "user", text: "why does the fire spread uphill?", createdAt: serverTime(),
     activityUrl: "https://authoring.concord.org/api/v1/activities/14384.json",
     sequenceTitle: "Wildfire", activityTitle: "Fire Spread", activityIndex: 1, activityCount: 3,
   }),
   log: () => ({
-    ...learnerFields, ...place, kind: "log", createdAt: Date.now(),
+    ...learnerFields, ...place, kind: "log", createdAt: serverTime(),
     activityUrl: "https://authoring.concord.org/api/v1/activities/14384.json",
     interactive_id: "int-1", interactive_url: "https://wildfire.concord.org/index.html",
     action: "SimulationStarted", value: 3, data: { speed: 2 },
   }),
   recovery: () => ({
-    ...learnerFields, ...place, kind: "recovery", createdAt: Date.now(), action: "retry", recoveryId: "rec-1",
+    ...learnerFields, ...place, kind: "recovery", createdAt: serverTime(), action: "retry", recoveryId: "rec-1",
   }),
   receipt: () => ({
-    ...learnerFields, ...place, kind: "receipt", createdAt: Date.now(), sourceMessageId: "m-1",
+    ...learnerFields, ...place, kind: "receipt", createdAt: serverTime(), sourceMessageId: "m-1",
     component: "message", stepId: "", status: "rendered",
   }),
 };
@@ -340,6 +342,11 @@ describe("chat rules: learner path creates", () => {
     await firebase.assertFails(create(learner, learnerDoc("user", extra)));
   });
 
+  it.each([["a number", () => Date.now()], ["a client timestamp", () => firebase.firestore.Timestamp.now()]])(
+    "DENIES a createdAt of %s", async (_label, createdAt) => {
+      await firebase.assertFails(create(learner, learnerDoc("user", { createdAt: createdAt() })));
+    });
+
   it("DENIES resource_link_id 78 and a missing resource_link_id", async () => {
     await firebase.assertFails(create(learner, learnerDoc("user", { resource_link_id: "78" })));
     await firebase.assertFails(create(learner, learnerDoc("user", {}, ["resource_link_id"])));
@@ -395,8 +402,8 @@ describe("chat rules: learner path creates", () => {
     ["a recovery doc with an empty recoveryId", learnerDoc("recovery", { recoveryId: "" })],
     ["a recovery doc with a numeric recoveryId", learnerDoc("recovery", { recoveryId: 7 })],
     ["a recovery doc with a client processedAt", learnerDoc("recovery", { processedAt: Date.now() })],
-    ["an assistant doc", { ...learnerFields, ...place, kind: "assistant", userText: "the answer", createdAt: Date.now() }],
-    ["a delivery doc", { ...learnerFields, ...place, kind: "delivery", createdAt: Date.now() }],
+    ["an assistant doc", { ...learnerFields, ...place, kind: "assistant", userText: "the answer", createdAt: serverTime() }],
+    ["a delivery doc", { ...learnerFields, ...place, kind: "delivery", createdAt: serverTime() }],
   ];
   it.each(otherDenials)("DENIES %s", async (_label, doc) => {
     await firebase.assertFails(create(learner, doc));
