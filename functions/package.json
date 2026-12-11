@@ -12,6 +12,7 @@
     "deploy:functions": "firebase deploy --only functions",
     "buildinfo": "printf '{\"date\":\"%s\", \"commit\":\"%s\"}\n' \"$(date)\" \"$(git rev-parse HEAD)\" > build-info.json",
     "logs": "firebase functions:log",
+    "seed:chat-assistants": "npm run build && node scripts/seed-chat-assistants.js",
     "test": "jest",
     "test:coverage": "jest --coverage",
     "test:debug": "node --nolazy --inspect-brk ./node_modules/.bin/jest --runInBand --no-cache",
