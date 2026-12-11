@@ -224,7 +224,7 @@ describeEmu("per-provider turn cap and the wake trigger [emulator]", () => {
     expect((await wakeRef.get()).exists).toBe(false);
   });
 
-  it("does nothing on a wake while another invocation holds the lock", async () => {
+  it("throws and keeps the wake doc while another invocation holds the lock, so the wake is retried", async () => {
     const { conversation, parentRef } = await setup([["u1", "user"]]);
     const lockedAt = admin.firestore.Timestamp.now();
     await parentRef.set({ run_key: RUN_KEY, status: "generating", lockedAt });
@@ -233,10 +233,23 @@ describeEmu("per-provider turn cap and the wake trigger [emulator]", () => {
     await wakeRef.set({ conversation: { ...conversation }, createdAt: ts(BASE) });
     const stub = stubProvider(1);
 
-    await handleWake(await wakeRef.get(), depsFor(stub.provider));
+    await expect(handleWake(await wakeRef.get(), depsFor(stub.provider))).rejects.toThrow("is locked");
 
     expect(stub.calls).toEqual([]);
     expect((await parentRef.get()).data()).toEqual(before);
+    expect((await wakeRef.get()).exists).toBe(true);
+  });
+
+  it("deletes a wake without throwing when the lock refuses its parent", async () => {
+    const { conversation, parentRef } = await setup([["u1", "user"]]);
+    await parentRef.set({ status: "idle" });
+    const wakeRef = db.collection(WAKE_COLLECTION).doc();
+    await wakeRef.set({ conversation: { ...conversation }, createdAt: ts(BASE) });
+    const stub = stubProvider(1);
+
+    await expect(handleWake(await wakeRef.get(), depsFor(stub.provider))).resolves.toBeNull();
+
+    expect(stub.calls).toEqual([]);
     expect((await wakeRef.get()).exists).toBe(false);
   });
 });

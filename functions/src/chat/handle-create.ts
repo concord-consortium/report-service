@@ -17,21 +17,24 @@ export interface HandlerDeps {
   loadAssistants: () => Promise<AssistantIndex>;
 }
 
+type LockOutcome = "drained" | "busy" | "refused";
+
 // Takes the conversation lock (refusing a parent owned by someone else) and drains the queue, recording a
 // failure on the parent. `trigger` names the doc that started the work, for the logs.
 async function lockAndDrain(
   conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string, rethrow: boolean
-): Promise<null> {
+): Promise<LockOutcome> {
   const parentRef = admin.firestore().doc(conversation.parentPath);
+  let refused = false;
   const acquired = await acquireLock(parentRef, ownerFields, p => {
-    const same = sameOwner(pickOwnerFields(p), ownerFields);
-    if (!same) {
+    refused = !sameOwner(pickOwnerFields(p), ownerFields);
+    if (refused) {
       console.warn(`[chat] ${trigger} is not owned by the conversation ${parentRef.path}; ignored`);
     }
-    return same;
+    return !refused;
   });
   if (!acquired) {
-    return null;
+    return refused ? "refused" : "busy";
   }
 
   const ctx: DrainContext = {
@@ -52,7 +55,7 @@ async function lockAndDrain(
     }
     console.error(`[chat] ${trigger} drain failed on ${parentRef.path}`, e);
   }
-  return null;
+  return "drained";
 }
 
 // Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
@@ -74,20 +77,23 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
     }
   }
   if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
-    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
+    await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
   }
   return null;
 }
 
-// Drains a conversation an earlier invocation handed off at its provider's turn cap. A false from the lock
-// means another invocation holds it and will drain the queue. chatTutorWake retries a throw, since nothing else
-// drains a handed-off queue, so a drain failure is recorded rather than thrown, and the wake doc goes last.
+// Drains a conversation an earlier invocation handed off at its provider's turn cap. chatTutorWake retries a
+// throw, since nothing else drains a handed-off queue: a drain failure is recorded rather than thrown, a busy
+// lock (whose holder may have died) throws so the wake is retried, and the wake doc goes last.
 export async function handleWake(snap: Snap, deps: HandlerDeps): Promise<null> {
   const conversation = wakeConversation(snap.get("conversation"));
   if (conversation) {
     const parent = await admin.firestore().doc(conversation.parentPath).get();
     if (parent.exists) {
-      await lockAndDrain(conversation, pickOwnerFields(parent.data()), deps, `wake ${snap.id}`, false);
+      const outcome = await lockAndDrain(conversation, pickOwnerFields(parent.data()), deps, `wake ${snap.id}`, false);
+      if (outcome === "busy") {
+        throw new Error(`[chat] wake ${snap.id}: ${conversation.parentPath} is locked; retrying`);
+      }
     }
   }
   await snap.ref.delete();

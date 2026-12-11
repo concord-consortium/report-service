@@ -16,6 +16,7 @@ g.AbortController = g.AbortController ?? class { public signal = {}; public abor
 
 import {
   AUTHORING_HOSTS,
+  FETCH_TIMEOUT_MS,
   resolveActivityUrl,
   defaultActivityUrl,
   parseActivityResource,
@@ -25,6 +26,12 @@ import {
 } from "./fetch-activity";
 import { ChatTurnError } from "./codes";
 import { PermanentUnitError } from "./permanent-error";
+
+describe("FETCH_TIMEOUT_MS", () => {
+  it("is exported as a timeout in milliseconds, for scripts/seed-chat-assistants.js", () => {
+    expect(FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(1000);
+  });
+});
 
 describe("resolveActivityUrl", () => {
   const base = { messageActivityId: "9", paramActivityId: "9" };
