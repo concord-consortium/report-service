@@ -6,8 +6,8 @@
 import * as admin from "firebase-admin";
 
 import { assemblePageContext, renderPageContext, OrientationHints } from "./chat-context";
-import { getVisiblePages } from "./page-walk";
-import { Activity, Page } from "./types";
+import { findPage } from "./find-page";
+import { buildLogBatchEnvelope, composePagePrompt } from "./openai-provider";
 import { resolveActivityUrl, defaultActivityUrl, getActivityResource } from "./fetch-activity";
 import { PermanentUnitError } from "./permanent-error";
 import { pickOwnerFields } from "./owner";
@@ -31,10 +31,8 @@ const DRAIN_BATCH = 200;
 // Safety valve against a pathological drain loop (see the throw at the end of processAndDrain).
 const MAX_DRAIN_TURNS = 100;
 // cap logs coalesced into one billed turn so a client log burst can't blow up the OpenAI
-// request; the overflow drains as the next turn. Also bound the serialized envelope so arbitrary client
-// `data` (up to the 1 MB Firestore doc cap) can't produce an oversized request.
+// request; the overflow drains as the next turn.
 const MAX_COALESCED_LOGS = 20;
-const MAX_LOG_ENVELOPE_CHARS = 20_000;
 
 type MsgSnap = admin.firestore.QueryDocumentSnapshot;
 type ParentRef = admin.firestore.DocumentReference;
@@ -66,57 +64,6 @@ function orientationHints(data: any): OrientationHints {
     activityIndex: data?.activityIndex,
     activityCount: data?.activityCount,
   };
-}
-
-// Locate the current page within the fetched activity by its stable id (the {pageId} path param is
-// authoritative). A miss means the page was hidden/removed since the client loaded it — throw
-// (→ status:"error", visible + self-healing) rather than silently grounding the tutor on the wrong page.
-function findPage(activity: Activity, pageId: string): Page {
-  const pages = getVisiblePages(activity);
-  const found = pages.find(p => String(p.id) === String(pageId));
-  // PermanentUnitError: the pageId comes from the path, so this fails identically on every retry for
-  // this conversation. Strictly it could self-heal if an author later un-hides the page (the fetch is
-  // cached for CACHE_TTL_MS), but blocking every later message until that happens is far worse than
-  // dropping the one turn that asked about a page the student can no longer be on.
-  if (!found) throw new PermanentUnitError(`no visible page matches pageId ${pageId}`);
-  return found;
-}
-
-// Compose the full page system prompt = generic tutor prompt + orientation + page body + sim fragment(s).
-// (This is what the client's removed tutor-prompt.ts::composeTutorSystemPrompt did; the server owns it now.)
-function composePagePrompt(genericText: string, pageContextText: string, simFragments: string[]): string {
-  const parts = [genericText.trim(), pageContextText.trim()];
-  const sims = simFragments.map(s => s.trim()).filter(Boolean);
-  if (sims.length > 0) {
-    parts.push(["Guidance for the interactive(s) on this page:", ...sims].join("\n\n"));
-  }
-  return parts.join("\n\n");
-}
-
-// wrap forwarded logs as delimited developer-role telemetry so student-authored fields inside
-// are DATA, not instructions. A coalesced run goes in as one batch envelope.
-export function buildLogBatchEnvelope(docs: MsgSnap[]): string {
-  const events = docs.map(d => {
-    const x = d.data();
-    return {
-      type: "activity_log",
-      interactive_id: x.interactive_id,
-      interactive_url: x.interactive_url,
-      action: x.action,
-      value: x.value,
-      data: x.data,
-    };
-  });
-  const json = JSON.stringify(events.length === 1 ? events[0] : { type: "activity_log_batch", events });
-  if (json.length <= MAX_LOG_ENVELOPE_CHARS) return json;
-  // bound the request size — arbitrary client `data` (up to the 1 MB Firestore doc cap) must not produce
-  // an oversized OpenAI request. Wrap the capped slice as a JSON string VALUE so the envelope stays valid
-  // JSON (a raw slice could cut mid-token), while remaining clearly marked + bounded.
-  return JSON.stringify({
-    type: "activity_log_truncated",
-    note: "log payload exceeded the size cap; content truncated",
-    preview: json.slice(0, MAX_LOG_ENVELOPE_CHARS),
-  });
 }
 
 // Take the next processing unit off the ordered pending list: a lone user message, or the leading run of

@@ -1,0 +1,99 @@
+import * as admin from "firebase-admin";
+
+import { AssistantEntry } from "./assistants";
+import { Conversation } from "./conversation";
+import { SessionDoc } from "./session";
+
+type QueryDocumentSnapshot = admin.firestore.QueryDocumentSnapshot;
+
+export interface ChatUnit {
+  kind: "user" | "log";
+  docs: QueryDocumentSnapshot[];
+}
+
+export interface LearnerContext {
+  learnerId: string;
+  // the class doc's providerState[provider.id] ?? {}
+  state: Record<string, unknown>;
+}
+
+export interface ChatTurn {
+  conversation: Conversation;
+  unit: ChatUnit;
+  activityId: string;
+  // the unit's page, as a string key; per-page state keys on activityId and pageKey together
+  pageKey: string;
+  // null: the default provider, with no entry
+  assistant: AssistantEntry | null;
+  owner: Record<string, any>;
+  // the parent doc as read at the start of the turn, read-only
+  parent: Record<string, any>;
+  // read at the start of the drain, with each earlier turn's commit applied
+  session: Partial<SessionDoc>;
+  // session.providerState[provider.id] ?? {}
+  state: Record<string, unknown>;
+  learner: LearnerContext | null;
+}
+
+export interface Highlight {
+  label: string;
+}
+
+export interface TurnResult {
+  // null: no assistant doc
+  reply: { userText: string | null; highlights?: Highlight[] } | null;
+  // replaces session.providerState[provider.id]
+  state: Record<string, unknown>;
+  // replaces the class doc's providerState[provider.id] when present
+  learnerState?: Record<string, unknown>;
+}
+
+export interface RecoveryRequest {
+  conversation: Conversation;
+  control: QueryDocumentSnapshot;
+  owner: Record<string, any>;
+  parent: Record<string, any>;
+  session: Partial<SessionDoc>;
+  state: Record<string, unknown>;
+  learner: LearnerContext | null;
+}
+
+export type RecoveryDisposition = "accepted" | "stale_or_invalid";
+
+export interface RecoveryResult {
+  disposition: RecoveryDisposition;
+  state?: Record<string, unknown>;
+  learnerState?: Record<string, unknown>;
+}
+
+export interface TutorProvider {
+  readonly id: string;
+  // absent: no cap below the drain's own turn limit
+  readonly maxTurnsPerDrain?: number;
+  processTurn(turn: ChatTurn): Promise<TurnResult>;
+  // called by the drain, under the lock
+  recover(req: RecoveryRequest): Promise<RecoveryResult>;
+}
+
+// Builds each provider on first use only: a function holds only the secrets it declares, so a
+// provider is never constructed for a turn that does not need it.
+export function createProviderRegistry(factories: Record<string, () => TutorProvider>) {
+  const built = new Map<string, TutorProvider>();
+  return {
+    get(id: string): TutorProvider | null {
+      if (!Object.prototype.hasOwnProperty.call(factories, id)) {
+        return null;
+      }
+      let p = built.get(id);
+      if (!p) {
+        p = factories[id]();
+        built.set(id, p);
+      }
+      return p;
+    },
+  };
+}
+export type ProviderRegistry = ReturnType<typeof createProviderRegistry>;
+
+// The recovery hook for a provider that never writes delivery records: no control can match one.
+export const noDeliveryRecovery = async (): Promise<RecoveryResult> => ({ disposition: "stale_or_invalid" });

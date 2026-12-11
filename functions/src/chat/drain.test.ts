@@ -7,7 +7,9 @@
 //     They self-SKIP when FIRESTORE_EMULATOR_HOST is unset, and run under:
 //       firebase emulators:exec --only firestore --project report-service-dev "npx jest chat-tutor"
 import * as admin from "firebase-admin";
-import { extractUnit, buildLogBatchEnvelope, processAndDrain, acquireLock, DrainContext } from "./drain";
+import { extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
+import { buildLogBatchEnvelope } from "./openai-provider";
+import { stubActivityFetch } from "./test-helpers";
 
 // A minimal QueryDocumentSnapshot stand-in for extractUnit (it only calls .get("kind") + reads .id/.docs).
 const fakeSnap = (id: string, kind: string) =>
@@ -145,22 +147,6 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(openai.calls.responses).toBe(1); // only u2, not u1
     expect((await parentRef.get()).data()!.lastProcessedMessageId).toBe("u2");
   });
-
-  // Serve the activity from a stub instead of the network, so the skip test stays hermetic. The jest
-  // env has no AbortController either, which fetchWithGuards needs, so provide a no-op one.
-  const stubActivityFetch = (pageId: string) => {
-    const activity = { version: 2, name: "stub", pages: [{ id: pageId, is_hidden: false, sections: [] }] };
-    const g = global as any;
-    const restore = { fetch: g.fetch, AbortController: g.AbortController };
-    if (!g.AbortController) g.AbortController = class { signal = undefined; abort() { /* no-op */ } };
-    g.fetch = async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => "application/json" },
-      text: async () => JSON.stringify(activity),
-    });
-    return () => { g.fetch = restore.fetch; g.AbortController = restore.AbortController; };
-  };
 
   // Regression for the production wedge on 2026-08-04: a client sent an activityUrl whose host is not
   // on AUTHORING_HOSTS, resolveActivityUrl threw, and because the cursor only advances on success the
