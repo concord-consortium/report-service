@@ -45,6 +45,24 @@ export function learnerConversation(params: LearnerParams): Conversation {
   };
 }
 
+// Rebuilds a conversation from the fields a wake doc stores, through the same builders as the triggers,
+// so parentPath always comes from the params and never from a stored path. Null for anything else.
+export function wakeConversation(data: any): Conversation | null {
+  const str = (v: unknown): v is string => typeof v === "string" && v !== "";
+  if (!str(data?.source)) {
+    return null;
+  }
+  if (data.type === "learner" && str(data.uid) && str(data.offeringId)) {
+    return learnerConversation({ source: data.source, uid: data.uid, offeringId: data.offeringId });
+  }
+  if ((data.type === "anonymous" || data.type === "legacyLearner")
+      && str(data.key) && str(data.activityId) && str(data.pageId)) {
+    const params = { source: data.source, key: data.key, activityId: data.activityId, pageId: data.pageId };
+    return { ...legacyConversation(params, {}), type: data.type };
+  }
+  return null;
+}
+
 export function isLearnerConversation(c: Conversation): boolean {
   return c.type === "learner";
 }

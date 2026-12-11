@@ -4,7 +4,7 @@ import * as admin from "firebase-admin";
 
 import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
-import { Conversation, isLearnerConversation } from "./conversation";
+import { Conversation, isLearnerConversation, wakeConversation } from "./conversation";
 import { DrainContext, acquireLock, processAndDrain } from "./drain";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
@@ -18,21 +18,22 @@ export interface HandlerDeps {
 }
 
 // Takes the conversation lock (refusing a parent owned by someone else) and drains the queue, recording a
-// failure on the parent.
+// failure on the parent. `trigger` names the doc that started the work, for the logs.
 async function lockAndDrain(
-  conversation: Conversation, docId: string, doc: any, deps: HandlerDeps, recovery?: admin.firestore.QueryDocumentSnapshot
+  conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string,
+  recovery?: admin.firestore.QueryDocumentSnapshot
 ): Promise<null> {
   const parentRef = admin.firestore().doc(conversation.parentPath);
-  const acquired = await acquireLock(parentRef, pickOwnerFields(doc), p => {
-    const same = sameOwner(pickOwnerFields(p), doc);
+  const acquired = await acquireLock(parentRef, ownerFields, p => {
+    const same = sameOwner(pickOwnerFields(p), ownerFields);
     if (!same) {
-      console.warn(`[chat] doc ${docId} is not owned by the conversation ${parentRef.path}; ignored`);
+      console.warn(`[chat] ${trigger} is not owned by the conversation ${parentRef.path}; ignored`);
     }
     return same;
   });
   if (!acquired) {
     if (recovery) {
-      console.warn(`[chat] recovery ${docId} left unconsumed: ${parentRef.path} is locked`);
+      console.warn(`[chat] recovery ${recovery.id} left unconsumed: ${parentRef.path} is locked`);
     }
     return null;
   }
@@ -69,7 +70,7 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
     return null;
   }
   if (doc.kind === "user" || doc.kind === "log") {
-    return lockAndDrain(conversation, snap.id, doc, deps);
+    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`);
   }
   if (doc.kind === "recovery") {
     const parent = await admin.firestore().doc(conversation.parentPath).get();
@@ -77,7 +78,22 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
       await consumeControl(snap, "stale_or_invalid");
       return null;
     }
-    return lockAndDrain(conversation, snap.id, doc, deps, snap as admin.firestore.QueryDocumentSnapshot);
+    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, snap as admin.firestore.QueryDocumentSnapshot);
   }
   return null;
+}
+
+// Drains a conversation an earlier invocation handed off at its provider's turn cap. A false from the lock
+// means another invocation holds it and will drain the queue.
+export async function handleWake(snap: Snap, deps: HandlerDeps): Promise<null> {
+  await snap.ref.delete();
+  const conversation = wakeConversation(snap.get("conversation"));
+  if (!conversation) {
+    return null;
+  }
+  const parent = await admin.firestore().doc(conversation.parentPath).get();
+  if (!parent.exists) {
+    return null;
+  }
+  return lockAndDrain(conversation, pickOwnerFields(parent.data()), deps, `wake ${snap.id}`);
 }

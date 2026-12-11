@@ -884,7 +884,7 @@ async function handOff(ctx: DrainContext): Promise<void> {
 
 `conversation.ts` gains `wakeConversation(data): Conversation | null`: it accepts only the three types with string params, and rebuilds the conversation through the same builders as the triggers (`learnerConversation`, and the legacy builder with the stored type), so `parentPath` always comes from the params, never from a stored path.
 
-`handle-create.ts`: today's body after the owner check (`acquireLock`, `processAndDrain`, the catch with `errorCode`) becomes `lockAndDrain(conversation, ownerFields, deps, recovery?)`, which `handleMessageCreate` calls. `handleWake(snap, deps)` deletes the wake doc, returns when `wakeConversation` gives `null` or the parent does not exist, and otherwise calls `lockAndDrain(conversation, pickOwnerFields(parent), deps)`; a `false` from `acquireLock` means another invocation holds the lock and will drain the queue.
+`handle-create.ts`: today's body after the owner check (`acquireLock`, `processAndDrain`, the catch with `errorCode`) becomes `lockAndDrain(conversation, ownerFields, deps, trigger, recovery?)` (`trigger` names the message or wake doc in the logs), which `handleMessageCreate` calls. `handleWake(snap, deps)` deletes the wake doc, returns when `wakeConversation` gives `null` or the parent does not exist, and otherwise calls `lockAndDrain(conversation, pickOwnerFields(parent), deps, trigger)`; a `false` from `acquireLock` means another invocation holds the lock and will drain the queue.
 
 ```ts
 // chat-tutor.ts
@@ -897,7 +897,9 @@ It shares the other exports' secrets and stays no-retry. No rules change: `chatW
 Tests (`turn-cap.test.ts`, emulator, a fake registry as in `recovery.test.ts`):
 - A stub provider registered as `openai` with `maxTurnsPerDrain: 1` and two queued `user` docs, written with the admin SDK on an anonymous conversation. `handleMessageCreate` on the first doc gives exactly one assistant doc, with `sourceMessageId` of the first user doc, plus a parent with `status: "generating"` and no `lockedAt`, and exactly one `chatWakes` doc. `handleWake` on that doc gives a second assistant doc for the second user doc, created after the first, with `status: "idle"`, no `chatWakes` docs left, and the stub called twice in order.
 - The same docs with a stub without the setting give both replies in one invocation and no `chatWakes` doc.
-- With `maxTurnsPerDrain: 1`, a queue of one `user` doc, then a `log` doc, then a second `user` doc: the first invocation calls the stub for the user doc and the log doc, gives one assistant doc and one `chatWakes` doc, and leaves the cursor at the log doc; the wake answers the second user doc. If log units counted, the log doc would wait for the wake, which the stub's calls before the wake catch.
+- With `maxTurnsPerDrain: 1`, a queue of one `user` doc, then a `log` doc, then a second `user` doc: the first invocation calls the stub for the user doc and the log doc, gives one assistant doc and one `chatWakes` doc, and leaves the cursor at the log doc; the wake answers the second user doc.
+- With `maxTurnsPerDrain: 2` and the same queue, one invocation answers both user docs and writes no `chatWakes` doc; if log units counted, the second user doc would wait for a wake.
+- With `maxTurnsPerDrain: 1` and a stub that throws `PermanentUnitError` on the first user doc, the second user doc waits for the wake: a stepped-over user unit counts.
 - A wake for a conversation whose lock is held (fresh `lockedAt`) calls no provider and leaves the parent unchanged.
 
 The lock case added to `drain.test.ts`: a parent with `status: "generating"` and no `lockedAt` is acquired.

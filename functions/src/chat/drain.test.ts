@@ -613,6 +613,13 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(providerErr.message).toBe("503 upstream unavailable");
   });
 
+  it("acquireLock takes a generating parent with no lockedAt (a conversation handed to a wake)", async () => {
+    const { parentRef } = freshPaths();
+    await parentRef.set({ run_key: "anon-run-0123456789", status: "generating" });
+    expect(await acquireLock(parentRef, { run_key: "anon-run-0123456789" })).toBe(true);
+    expect((await parentRef.get()).get("lockedAt")).toBeDefined();
+  });
+
   it("acquireLock refuses an existing parent the accept check rejects, without writing", async () => {
     const { parentRef } = freshPaths();
     await parentRef.set({ run_key: "anon-run-0123456789", status: "idle" });

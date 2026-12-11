@@ -13,7 +13,7 @@ import { AUTHORING_HOSTS } from "./fetch-activity";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
-import { ChatUnit, ProviderRegistry } from "./provider";
+import { ChatUnit, ProviderRegistry, TutorProvider } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { runRecovery } from "./recovery";
 import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
@@ -35,6 +35,8 @@ const MAX_DRAIN_TURNS = 100;
 // cap logs coalesced into one billed turn so a client log burst can't blow up the OpenAI
 // request; the overflow drains as the next turn.
 const MAX_COALESCED_LOGS = 20;
+
+export const WAKE_COLLECTION = "chatWakes";
 
 type MsgSnap = admin.firestore.QueryDocumentSnapshot;
 type ParentRef = admin.firestore.DocumentReference;
@@ -86,6 +88,25 @@ function activityHost(url: unknown): string | undefined {
   } catch (e) {
     return undefined;
   }
+}
+
+// The Conversation's defined string fields, as a wake doc stores them (the Admin SDK rejects undefined).
+function wakeFields(conversation: Conversation): Record<string, string> {
+  return Object.fromEntries(Object.entries(conversation).filter(([, v]) => typeof v === "string")) as
+    Record<string, string>;
+}
+
+// Ends this invocation with work still queued: frees the lock (status stays "generating", so AP keeps
+// showing the tutor at work) and asks chatTutorWake to drain the rest in a fresh invocation.
+async function handOff(ctx: DrainContext): Promise<void> {
+  const db = admin.firestore();
+  const batch = db.batch();
+  batch.set(ctx.parentRef, { lockedAt: admin.firestore.FieldValue.delete() }, { merge: true });
+  batch.set(db.collection(WAKE_COLLECTION).doc(), {
+    conversation: wakeFields(ctx.conversation),
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
 }
 
 // The session doc's identity fields: who the conversation is and where it lives.
@@ -201,6 +222,16 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
+  // User turns a provider has run in this invocation, and the smallest maxTurnsPerDrain among those
+  // providers. Log units never count: a provider can take them in without calling anything.
+  let turns = 0;
+  let cap: number | undefined;
+  const countTurn = (provider: TutorProvider) => {
+    turns++;
+    if (provider.maxTurnsPerDrain !== undefined) {
+      cap = Math.min(cap ?? provider.maxTurnsPerDrain, provider.maxTurnsPerDrain);
+    }
+  };
 
   for (let i = 0; i < MAX_DRAIN_TURNS; i++) {
     const batch = await afterCursorQuery(lastSnap).get();
@@ -260,8 +291,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
     const unit = extractUnit(pending, sameUnit);
     const last = unit.docs[unit.docs.length - 1];
+    if (unit.kind === "user" && cap !== undefined && turns >= cap) {
+      await handOff(ctx);
+      return;
+    }
 
     let committed;
+    let calledProvider: TutorProvider | undefined;
     try {
       const place = placeOf(conversation, unit.docs[0].data());
       if (!place) {
@@ -290,6 +326,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;
+      calledProvider = provider;
       const result = await asProviderError(() => provider.processTurn({
         conversation,
         unit,
@@ -311,6 +348,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       // next trigger retry. Skipping one would silently swallow the student's message.
       if (!(e instanceof PermanentUnitError)) {
         throw e;
+      }
+      if (unit.kind === "user" && calledProvider) {
+        countTurn(calledProvider);
       }
       // Poison pill: this unit fails identically forever, and the cursor only advances on success, so
       // leaving it at the head wedges the whole conversation (every later message blocked behind it).
@@ -383,6 +423,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         providerState: { ...turnLearner.doc.providerState, [turnProviderId]: turnResult.learnerState },
       };
     }
+    if (unit.kind === "user" && calledProvider) {
+      countTurn(calledProvider);
+    }
     // A successful turn supersedes an earlier skip: the conversation is demonstrably working again.
     skippedError = undefined;
     skippedCode = undefined;
@@ -407,8 +450,9 @@ export async function acquireLock(
       return false;
     }
     const status = p.data()?.status ?? "idle";
-    const lockedAtMs = p.data()?.lockedAt?.toMillis?.() ?? 0;
-    const stale = Date.now() - lockedAtMs > STALE_LOCK_MS;
+    const lockedAt = p.data()?.lockedAt;
+    // No lockedAt with status "generating" is a conversation handed to a wake: free to take.
+    const stale = !lockedAt || Date.now() - (lockedAt.toMillis?.() ?? 0) > STALE_LOCK_MS;
     if (status === "generating" && !stale) return false; // genuinely busy → back off; the busy run drains
     // status/lockedAt are FUNCTION-OWNED (Admin write, bypasses rules). If the parent doesn't
     // exist yet, also stamp owner fields so the client can READ it (status indicator / reload).

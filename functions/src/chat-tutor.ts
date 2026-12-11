@@ -2,8 +2,9 @@
 //
 //   chatTutorOnWrite   anonymous runs and older Activity Player builds, one conversation per page
 //   chatTutorLearner   a learner's conversation for an offering, across its activities and pages
+//   chatTutorWake      drains a conversation handed off at its provider's turn cap (chatWakes/{wakeId})
 //
-// Both act only on a doc's creation and hand it to ./chat/handle-create.ts, which takes the
+// All three act only on a doc's creation and hand it to ./chat/handle-create.ts, which takes the
 // per-conversation lock and runs the drain in ./chat/drain.ts (firebase-admin only, so that logic is
 // emulator-testable without firebase-functions). This file owns only the trigger registration, the
 // params and secret, and the provider registry.
@@ -14,7 +15,8 @@ import * as admin from "firebase-admin";
 import { AssistantIndex, createAssistantLoader, firestoreAssistantReader } from "./chat/assistants";
 import { learnerConversation, legacyConversation } from "./chat/conversation";
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
-import { HandlerDeps, handleMessageCreate } from "./chat/handle-create";
+import { WAKE_COLLECTION } from "./chat/drain";
+import { HandlerDeps, handleMessageCreate, handleWake } from "./chat/handle-create";
 import { createOpenAIClient } from "./chat/openai";
 import { createOpenAIProvider } from "./chat/openai-provider";
 import { createProviderRegistry } from "./chat/provider";
@@ -72,3 +74,6 @@ export const chatTutorOnWrite = tutorFunction().document(LEGACY_MESSAGES).onWrit
 export const chatTutorLearner = tutorFunction().document(LEARNER_MESSAGES).onCreate((snap, context) =>
   handleMessageCreate(snap, learnerConversation(context.params as { source: string; uid: string; offeringId: string }),
     deps));
+
+export const chatTutorWake = tutorFunction().document(`${WAKE_COLLECTION}/{wakeId}`)
+  .onCreate((snap) => handleWake(snap, deps));
