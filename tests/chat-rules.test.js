@@ -379,6 +379,14 @@ describe("chat rules: learner path creates", () => {
     await firebase.assertSucceeds(create(learner, learnerDoc("user"), path));
     await firebase.assertFails(learner.firestore().doc(path).update({ text: "edited" }));
   });
+
+  // AP writes a reply's final receipt at a fixed id so that, of two tabs deciding the same reply,
+  // only the first write lands.
+  it("DENIES a second set of a receipt at the same id", async () => {
+    const path = `${offeringPath()}/messages/reply-${learnerCounter++}-final`;
+    await firebase.assertSucceeds(create(learner, learnerDoc("receipt", { status: "rendered" }), path));
+    await firebase.assertFails(create(learner, learnerDoc("receipt", { status: "stale" }), path));
+  });
 });
 
 describe("chat rules: learner path reads and backend-only docs", () => {
