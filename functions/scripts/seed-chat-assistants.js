@@ -7,9 +7,9 @@ const admin = require("firebase-admin");
 
 const { buildAssistantConfig } = require("../lib/chat/seed-assistants");
 const { ASSISTANT_CONFIG_PATH } = require("../lib/chat/assistants");
+const { FETCH_TIMEOUT_MS } = require("../lib/chat/fetch-activity");
 
 const PROJECTS = ["report-service-dev", "report-service-pro"];
-const FETCH_TIMEOUT_MS = 8000;
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -50,7 +50,9 @@ async function main() {
   const file = require(path.join(__dirname, "..", "chat-assistants.json"));
   const entries = file[project];
   const doc = await buildAssistantConfig(entries, fetchJson);
-  doc.seededFrom = execSync("git rev-parse HEAD").toString().trim();
+  const dirty = execSync("git status --porcelain -- chat-assistants.json", { cwd: path.join(__dirname, "..") })
+    .toString().trim() !== "";
+  doc.seededFrom = execSync("git rev-parse HEAD").toString().trim() + (dirty ? "-dirty" : "");
 
   const pages = doc.assistants.reduce((n, a) => n + (a.pageIds ? a.pageIds.length : 0), 0);
   console.log(`${project}${emulator ? " (emulator)" : ""}: ${doc.assistants.length} entries, ` +

@@ -371,6 +371,7 @@ describe("chat rules: learner path creates", () => {
     ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
     ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
     ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["recovery", "recoveryId", { recoveryId: "r".repeat(80) }, { recoveryId: "r".repeat(81) }],
   ];
   it.each(learnerAtLimit)("ALLOWS a %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
     await firebase.assertSucceeds(create(learner, learnerDoc(kind, at)));
@@ -379,17 +380,21 @@ describe("chat rules: learner path creates", () => {
 
   const otherDenials = [
     ["a user doc without activityUrl", learnerDoc("user", {}, ["activityUrl"])],
+    ["a user doc with empty text", learnerDoc("user", { text: "" })],
     ["a log doc without activityUrl", learnerDoc("log", {}, ["activityUrl"])],
     ["a recovery doc with a bad action", learnerDoc("recovery", { action: "restart" })],
     ["a recovery doc with an empty recoveryId", learnerDoc("recovery", { recoveryId: "" })],
     ["a recovery doc with a numeric recoveryId", learnerDoc("recovery", { recoveryId: 7 })],
-    ["a recovery doc with an 81-character recoveryId", learnerDoc("recovery", { recoveryId: "r".repeat(81) })],
     ["a recovery doc with a client processedAt", learnerDoc("recovery", { processedAt: Date.now() })],
     ["an assistant doc", { ...learnerFields, ...place, kind: "assistant", userText: "the answer", createdAt: Date.now() }],
     ["a delivery doc", { ...learnerFields, ...place, kind: "delivery", createdAt: Date.now() }],
   ];
   it.each(otherDenials)("DENIES %s", async (_label, doc) => {
     await firebase.assertFails(create(learner, doc));
+  });
+
+  it.each(["retry", "continue", "new_session"])("ALLOWS a recovery doc whose action is %s", async (action) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("recovery", { action })));
   });
 
   it("DENIES a parent create", async () => {

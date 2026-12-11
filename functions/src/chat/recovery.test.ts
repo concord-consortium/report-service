@@ -24,17 +24,19 @@ const owner = {
 const ts = (ms: number) => admin.firestore.Timestamp.fromMillis(ms);
 const BASE = 1_700_000_000_000;
 
-// A provider that counts its calls; `recover` decides the recovery result.
+// A provider that counts its calls, and lists them in order as `order`; `recover` decides the recovery result.
 const countingProvider = (id: string, recover: () => RecoveryResult = () => ({ disposition: "stale_or_invalid" })) => {
-  const calls = { turns: [] as ChatTurn[], recoveries: [] as RecoveryRequest[] };
+  const calls = { turns: [] as ChatTurn[], recoveries: [] as RecoveryRequest[], order: [] as string[][] };
   const provider: TutorProvider = {
     id,
     processTurn: async (turn) => {
       calls.turns.push(turn);
+      calls.order.push(["turn", turn.unit.docs[0].id]);
       return { reply: { userText: "answer" }, state: {} };
     },
     recover: async (req) => {
       calls.recoveries.push(req);
+      calls.order.push(["recover", req.control.id]);
       return recover();
     },
   };
@@ -104,10 +106,9 @@ describeEmu("recovery controls [emulator]", () => {
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
 
-    expect(openai.calls.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+    expect(openai.calls.order).toEqual([["turn", "u1"], ["recover", "c1"]]);
     const replies = await messagesCol.where("kind", "==", "assistant").get();
     expect(replies.docs.map(d => d.get("sourceMessageId"))).toEqual(["u1"]);
-    expect(openai.calls.recoveries.map(r => r.control.id)).toEqual(["c1"]);
     expect((await messagesCol.doc("c1").get()).get("disposition")).toBe("stale_or_invalid");
   });
 

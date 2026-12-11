@@ -80,16 +80,16 @@ describe("resolveAssistant", () => {
 });
 
 describe("assistantSettings", () => {
-  const C9_KEYS = ["provider", "intro", "view", "studentCanChooseView", "forwardLogsWhileClosed"];
+  const RESPONSE_KEYS = ["provider", "intro", "view", "studentCanChooseView", "forwardLogsWhileClosed"];
 
   it("returns exactly the response keys, without pageIds when there are none", () => {
-    expect(Object.keys(assistantSettings(entry())).sort()).toEqual([...C9_KEYS].sort());
-    expect(Object.keys(assistantSettings(entry({ pageIds: [] }))).sort()).toEqual([...C9_KEYS].sort());
+    expect(Object.keys(assistantSettings(entry())).sort()).toEqual([...RESPONSE_KEYS].sort());
+    expect(Object.keys(assistantSettings(entry({ pageIds: [] }))).sort()).toEqual([...RESPONSE_KEYS].sort());
   });
 
   it("adds pageIds when the entry has some", () => {
     const settings = assistantSettings(entry({ pageIds: [164319] }));
-    expect(Object.keys(settings).sort()).toEqual([...C9_KEYS, "pageIds"].sort());
+    expect(Object.keys(settings).sort()).toEqual([...RESPONSE_KEYS, "pageIds"].sort());
     expect(settings.pageIds).toEqual([164319]);
   });
 });

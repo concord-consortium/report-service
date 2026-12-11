@@ -199,8 +199,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return learner;
   };
 
-  // A transient provider error propagates with the cursor left on the control, so the next trigger
-  // retries it; a permanent one consumes it as stale_or_invalid.
+  // A transient provider error propagates and leaves the control unconsumed, so the next trigger retries
+  // it; a permanent one consumes it as stale_or_invalid.
   const recover = async (control: MsgSnap) => {
     let recoveryLearner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | null = null;
     if (learnerPath) {

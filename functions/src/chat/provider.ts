@@ -44,7 +44,7 @@ export interface TurnResult {
   reply: { userText: string | null; highlights?: Highlight[] } | null;
   // replaces session.providerState[provider.id]
   state: Record<string, unknown>;
-  // replaces the class doc's providerState[provider.id] when present
+  // replaces the class doc's providerState[provider.id] when present; last writer wins across a class's offerings
   learnerState?: Record<string, unknown>;
 }
 
