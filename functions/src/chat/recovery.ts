@@ -2,11 +2,11 @@ import * as admin from "firebase-admin";
 
 import { asProviderError } from "./codes";
 import type { DrainContext } from "./drain";
-import { LearnerDoc, providerStateWrite } from "./learner";
+import { LearnerDoc } from "./learner";
 import { pickOwnerFields } from "./owner";
 import { RecoveryDisposition, RecoveryResult } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
-import { SessionDoc, sessionRef } from "./session";
+import { SessionDoc, providerStateWrite, sessionRef } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type Snap = admin.firestore.DocumentSnapshot;

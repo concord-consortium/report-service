@@ -373,12 +373,11 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     activityUrl: activityUrl ?? `${AUTHORING}/api/v1/activities/${activityId}.json`,
   });
   // A provider that records each turn; `respond` decides the result.
-  const fakeProvider = (id: string, respond: (turn: ChatTurn) => TurnResult = () => ({
+  const fakeProvider = (respond: (turn: ChatTurn) => TurnResult = () => ({
     reply: { userText: "fake" }, state: {},
   })) => {
     const turns: ChatTurn[] = [];
     const provider: TutorProvider = {
-      id,
       recover: noDeliveryRecovery,
       processTurn: async (turn) => {
         turns.push(turn);
@@ -454,7 +453,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
   });
 
   it("shares a learner class doc across offerings of one class, and not across classes", async () => {
-    const fake = fakeProvider("openai", turn => {
+    const fake = fakeProvider(turn => {
       const offering = turn.conversation.offeringId;
       return turn.learner && Object.keys(turn.learner.state).length === 0
         ? { reply: { userText: "hi" }, state: {}, learnerState: { session: `s-${offering}` } }
@@ -495,7 +494,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       const setup = await learnerSetup("77", parent as any);
       await setup.messagesCol.doc("l1").set(learnerLog(learnerOwner("77"), 1, 11, BASE + 1));
       await setup.messagesCol.doc("l2").set(learnerLog(intruder, 1, 11, BASE + 2));
-      const fake = fakeProvider("openai");
+      const fake = fakeProvider();
       await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
 
       expect(fake.turns.map(turn => turn.unit.docs.map(d => d.id))).toEqual([["l1"]]);
@@ -512,7 +511,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       owner: { platform_id: PLATFORM, platform_user_id: "9999", context_id: "class-a" }, learnerId: "ap-other",
     });
     await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 1, 11, BASE + 1));
-    const fake = fakeProvider("openai");
+    const fake = fakeProvider();
     await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
 
     expect(fake.turns).toHaveLength(0);
@@ -522,7 +521,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
   it("applies an entry's pageIds: skips other pages' logs, refuses their user docs", async () => {
     const setup = await learnerSetup("77");
     const { messagesCol, parentRef, owner } = setup;
-    const fake = fakeProvider("fake");
+    const fake = fakeProvider();
     const ctx = learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5, [1]));
     const regenerate = () => parentRef.set({ status: "generating" }, { merge: true });
 
@@ -576,7 +575,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
   it("records the routing entry and its provider on the session doc", async () => {
     const setup = await learnerSetup("77");
     await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
-    const fake = fakeProvider("fake");
+    const fake = fakeProvider();
     await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
 
     expect(fake.turns).toHaveLength(1);
@@ -590,7 +589,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const before = (await setup.parentRef.get()).data();
     const foreign = learnerOwner("77", { platform_user_id: "9999" });
     await setup.messagesCol.doc("u1").set(learnerUser(foreign, 5, 1, BASE + 1));
-    const fake = fakeProvider("fake");
+    const fake = fakeProvider();
 
     await handleMessageCreate(await setup.messagesCol.doc("u1").get(), setup.conversation, {
       providers: () => createProviderRegistry({ fake: () => fake.provider }),
@@ -605,7 +604,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const setup = await learnerSetup("77");
     await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
     await setup.messagesCol.doc("u2").set(learnerUser(setup.owner, 5, 1, BASE + 2));
-    const fake = fakeProvider("openai");
+    const fake = fakeProvider();
 
     await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
 
@@ -619,8 +618,8 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     for (const [id, at] of [["u2", 2], ["u3", 3], ["u4", 4]] as const) {
       await messagesCol.doc(id).set(learnerUser(owner, 5, 1, BASE + at));
     }
-    const uncapped = fakeProvider("openai");
-    const capped = fakeProvider("capped");
+    const uncapped = fakeProvider();
+    const capped = fakeProvider();
     const providers = createProviderRegistry({
       openai: () => uncapped.provider,
       capped: () => ({ ...capped.provider, maxTurnsPerDrain: 2 }),
@@ -639,8 +638,8 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const run = async (activityUrl: string) => {
       const setup = await learnerSetup("77");
       await setup.messagesCol.doc("l1").set(learnerLog(setup.owner, 14384, 164319, BASE + 1, activityUrl));
-      const fake = fakeProvider("fake");
-      const openai = fakeProvider("openai");
+      const fake = fakeProvider();
+      const openai = fakeProvider();
       const providers = createProviderRegistry({ fake: () => fake.provider, openai: () => openai.provider });
       await processAndDrain(learnerCtx(setup, providers, entryDoc("fake", 14384)));
       return { fake: fake.turns.length, openai: openai.turns.length };

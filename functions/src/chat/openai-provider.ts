@@ -54,18 +54,20 @@ export function buildLogBatchEnvelope(docs: admin.firestore.QueryDocumentSnapsho
   });
 }
 
-// The rules leave client-sent titles unbounded, so each is cut to this length before it enters the prompt.
+// The rules leave client-sent titles unbounded and the activity position untyped, so titles are cut to
+// this length and a position that is not an integer is dropped before either enters the prompt.
 export const MAX_PROMPT_TITLE_CHARS = 200;
 const promptTitle = (title: unknown) =>
   typeof title === "string" ? title.slice(0, MAX_PROMPT_TITLE_CHARS) : undefined;
+const promptPosition = (n: unknown) => (Number.isInteger(n) ? (n as number) : undefined);
 
 // display-only orientation hints off the user message (undefined for a log-only turn).
 function orientationHints(data: any): OrientationHints {
   return {
     sequenceTitle: promptTitle(data?.sequenceTitle),
     activityTitle: promptTitle(data?.activityTitle),
-    activityIndex: data?.activityIndex,
-    activityCount: data?.activityCount,
+    activityIndex: promptPosition(data?.activityIndex),
+    activityCount: promptPosition(data?.activityCount),
   };
 }
 
@@ -74,8 +76,7 @@ function orientationHints(data: any): OrientationHints {
 async function composePageSystemPrompt(
   turn: ChatTurn, userData: any, genericText: string, defaultAuthoringHost?: string
 ): Promise<string> {
-  // The unit's activityUrl is validated before it is fetched; a doc with none (a per-page log)
-  // fetches from the project's default authoring host.
+  // A doc's activityUrl is validated before it is fetched; a doc with none fetches from the default authoring host.
   const docData = turn.unit.docs[0].data();
   const safeUrl = docData?.activityUrl
     ? resolveActivityUrl({
@@ -110,7 +111,6 @@ export function createOpenAIProvider(args: {
   };
 
   return {
-    id: "openai",
     recover: noDeliveryRecovery,
     async processTurn(turn: ChatTurn): Promise<TurnResult> {
       // Keyed by activity and page: page ids can repeat across a sequence's activities.

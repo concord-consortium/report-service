@@ -115,6 +115,17 @@ describe("createOpenAIProvider", () => {
     expect(prompt).not.toContain("TAIL");
   });
 
+  it("leaves the activity line out of the installed prompt when the client's position is not an integer", async () => {
+    const openai = makeFakeOpenAI();
+    const doc = snap("m-position", {
+      ...userDoc(1, 1000).data(), activityIndex: "INJECTED", activityCount: 2,
+    });
+    await provider(openai).processTurn(turnFor({ unit: { kind: "user", docs: [doc] } }));
+    expect(openai.calls.prompts).toHaveLength(1);
+    expect(openai.calls.prompts[0]).not.toContain("INJECTED");
+    expect(openai.calls.prompts[0]).not.toMatch(/Activity .* of 2/);
+  });
+
   it("makes no create or install call on a page with saved state", async () => {
     const openai = makeFakeOpenAI();
     const state = { pages: { "1/1000": { conversationId: "conv_saved", promptInstalled: true } } };

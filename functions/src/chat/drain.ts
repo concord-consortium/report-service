@@ -7,7 +7,7 @@
 import * as admin from "firebase-admin";
 
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
-import { ChatErrorCode, asProviderError } from "./codes";
+import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
@@ -23,12 +23,13 @@ import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session"
 // set), or a still-running slow drain could be reclaimed by a racing trigger → two concurrent drains. If
 // timeoutSeconds is ever raised, raise this above it (or add a fencing token).
 const STALE_LOCK_MS = 5 * 60 * 1000;
-// One drain query page. NOTE: function-written assistant docs (kind filtered out in JS) carry a later
-// serverTimestamp() than still-queued older messages, so during a deep backlog they ACCUMULATE ahead of
-// the cursor (the cursor only ever points at a user/log doc) and can fill the whole limit(DRAIN_BATCH)
-// window — an empty `pending` in a full window is therefore NOT proof the queue is empty. The idle branch
-// handles this with an explicit window-saturation guard (scan past a full block instead of going idle),
-// so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS relationship.
+// One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
+// kind filtered out in JS) can carry a later timestamp than still-queued older messages, so during a deep
+// backlog they ACCUMULATE ahead of the cursor (the cursor only ever points at a user/log doc) and can fill
+// the whole limit(DRAIN_BATCH) window: an empty `pending` in a full window is therefore NOT proof the
+// queue is empty. The idle branch handles this with an explicit window-saturation guard (scan past a
+// full block instead of going idle), so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS
+// relationship.
 const DRAIN_BATCH = 200;
 // Safety valve against a pathological drain loop (see the throw at the end of processAndDrain).
 const MAX_DRAIN_TURNS = 100;
@@ -277,7 +278,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         // clears any earlier error and errorCode, so a recovered conversation does not keep carrying a
         // long-fixed failure.
         tx.set(parentRef, skippedError
-          ? { status: "error", error: skippedError, errorCode: skippedCode ?? "INTERNAL_ERROR",
+          ? { status: "error", error: skippedError, errorCode: skippedCode,
               lockedAt: admin.firestore.FieldValue.delete() }
           : { status: "idle", error: admin.firestore.FieldValue.delete(),
               errorCode: admin.firestore.FieldValue.delete(), lockedAt: admin.firestore.FieldValue.delete() },
@@ -378,7 +379,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       const message = e.message;
       console.error(`[chat] skipping permanently-failed unit ${last.id}: ${message}`);
       skippedError = message;
-      skippedCode = e.code ?? "INTERNAL_ERROR";
+      skippedCode = errorCodeOf(e);
       lastSnap = last;
       // Persist the reason + the cursor advance, but deliberately NOT `status` or `errorCode`. We still
       // hold the lock and are about to keep draining, and acquireLock only backs off while

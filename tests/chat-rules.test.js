@@ -331,6 +331,15 @@ describe("chat rules: learner path creates", () => {
     await firebase.assertFails(create(learner, learnerDoc("user"), path()));
   });
 
+  const identityDenials = [
+    ["a classmate's platform_user_id", { platform_user_id: "9999" }],
+    ["another class's context_id", { context_id: "ctx-2" }],
+    ["another portal's platform_id", { platform_id: "https://other.portal" }],
+  ];
+  it.each(identityDenials)("DENIES a user doc carrying %s", async (_label, extra) => {
+    await firebase.assertFails(create(learner, learnerDoc("user", extra)));
+  });
+
   it("DENIES resource_link_id 78 and a missing resource_link_id", async () => {
     await firebase.assertFails(create(learner, learnerDoc("user", { resource_link_id: "78" })));
     await firebase.assertFails(create(learner, learnerDoc("user", {}, ["resource_link_id"])));
@@ -442,6 +451,19 @@ describe("chat rules: learner path reads and backend-only docs", () => {
       .where("platform_id", "==", PLATFORM_ID)
       .orderBy("createdAt").get());
     expect(snap.size).toBe(1);
+  });
+
+  it("DENIES a classmate and an anonymous reader the parent and its messages", async () => {
+    const offering = `foreign-read-${learnerCounter++}`;
+    const parent = offeringPath(LEARNER_UID, offering);
+    const reply = `${parent}/messages/a-1`;
+    await adminDb().doc(parent).set({ ...learnerFields, status: "idle" });
+    await adminDb().doc(reply).set({ ...learnerFields, kind: "assistant", userText: "a hint", createdAt: 2 });
+    const classmate = learnerTokenApp({ uid: "classmate-uid", platform_user_id: 9999 });
+    for (const app of [classmate, anonApp()]) {
+      await firebase.assertFails(app.firestore().doc(parent).get());
+      await firebase.assertFails(app.firestore().doc(reply).get());
+    }
   });
 
   it("DENIES the owner reading or writing the session doc and the learner class doc", async () => {

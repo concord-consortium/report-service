@@ -19,7 +19,7 @@ import { Activity } from "./types";
 export const AUTHORING_HOSTS = ["authoring.concord.org", "authoring.lara.staging.concord.org"];
 
 // Fetch guardrails (defaults).
-export const FETCH_TIMEOUT_MS = 8000;
+const FETCH_TIMEOUT_MS = 8000;
 const FETCH_MAX_BYTES = 5_000_000; // ~5 MB — real single-activity payloads are ~125–140 KB
 // cache TTL so a warm instance re-fetches after an author edit instead of serving stale forever.
 const CACHE_TTL_MS = 5 * 60 * 1000;

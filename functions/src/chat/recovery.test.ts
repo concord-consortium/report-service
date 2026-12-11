@@ -25,10 +25,9 @@ const ts = (ms: number) => admin.firestore.Timestamp.fromMillis(ms);
 const BASE = 1_700_000_000_000;
 
 // A provider that counts its calls, and lists them in order as `order`; `recover` decides the recovery result.
-const countingProvider = (id: string, recover: () => RecoveryResult = () => ({ disposition: "stale_or_invalid" })) => {
+const countingProvider = (recover: () => RecoveryResult = () => ({ disposition: "stale_or_invalid" })) => {
   const calls = { turns: [] as ChatTurn[], recoveries: [] as RecoveryRequest[], order: [] as string[][] };
   const provider: TutorProvider = {
-    id,
     processTurn: async (turn) => {
       calls.turns.push(turn);
       calls.order.push(["turn", turn.unit.docs[0].id]);
@@ -74,11 +73,11 @@ describeEmu("recovery controls [emulator]", () => {
     return messagesCol.doc(id).get();
   };
 
-  it("consumes a control stale_or_invalid on an OpenAI session and leaves the parent as it was", async () => {
+  it("hands a control to the session's provider once and leaves the parent as it was", async () => {
     const { conversation, parentRef, messagesCol } = await setup();
     await parentRef.collection("server").doc("session").set({ provider: "openai" });
     const before = (await parentRef.get()).data() as any;
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -101,7 +100,7 @@ describeEmu("recovery controls [emulator]", () => {
       ...owner, kind: "user", text: "q", createdAt: ts(BASE + 1), activityId: 1, pageId: 11, pageVisitId: "pv",
       activityUrl: "https://authoring.concord.org/api/v1/activities/1.json",
     });
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -114,7 +113,7 @@ describeEmu("recovery controls [emulator]", () => {
 
   it("calls recover once when the control's create event is delivered twice", async () => {
     const { conversation, messagesCol } = await setup();
-    const openai = countingProvider("openai", () => ({ disposition: "accepted" }));
+    const openai = countingProvider(() => ({ disposition: "accepted" }));
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -126,7 +125,7 @@ describeEmu("recovery controls [emulator]", () => {
 
   it("consumes a control written during another doc's turn, in the drain that holds the lock", async () => {
     const { conversation, messagesCol } = await setup();
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const inner = openai.provider.processTurn;
     openai.provider.processTurn = async (turn) => {
       await messagesCol.doc("c1").set(control({ createdAt: ts(BASE + 20) }));
@@ -145,7 +144,7 @@ describeEmu("recovery controls [emulator]", () => {
 
   it("consumes a control stale_or_invalid when recover fails permanently", async () => {
     const { conversation, parentRef, messagesCol } = await setup();
-    const failing = countingProvider("openai", () => { throw new PermanentUnitError("bad control", "INTERNAL_ERROR"); });
+    const failing = countingProvider(() => { throw new PermanentUnitError("bad control", "INTERNAL_ERROR"); });
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => failing.provider }));
@@ -167,7 +166,7 @@ describeEmu("recovery controls [emulator]", () => {
 
   it("consumes another owner's control stale_or_invalid without the lock or a provider", async () => {
     const { conversation, parentRef, messagesCol } = await setup({ status: "error", lockedAt: ts(BASE) });
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "c1", control({ platform_user_id: "9999" }));
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -182,7 +181,7 @@ describeEmu("recovery controls [emulator]", () => {
   it("saves an accepting provider's session and learner state, keeping other providers' state", async () => {
     const { uid, conversation, parentRef, messagesCol } = await setup();
     await parentRef.collection("server").doc("session").set({ provider: "fake", providerState: { openai: { x: 1 } } });
-    const fake = countingProvider("fake", () => ({ disposition: "accepted", state: { n: 1 }, learnerState: { s: 2 } }));
+    const fake = countingProvider(() => ({ disposition: "accepted", state: { n: 1 }, learnerState: { s: 2 } }));
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ fake: () => fake.provider }));
@@ -198,7 +197,7 @@ describeEmu("recovery controls [emulator]", () => {
   it("starts no work on a control while another invocation holds the lock", async () => {
     const lockedAt = admin.firestore.Timestamp.now();
     const { conversation, parentRef, messagesCol } = await setup({ status: "generating", lockedAt });
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -214,7 +213,7 @@ describeEmu("recovery controls [emulator]", () => {
 
   it("records a throw from recover as PROVIDER_ERROR and leaves the control for the next trigger", async () => {
     const { conversation, parentRef, messagesCol } = await setup();
-    const failing = countingProvider("openai", () => { throw new Error("boom"); });
+    const failing = countingProvider(() => { throw new Error("boom"); });
     const snap = await create(messagesCol, "c1", control());
 
     await expect(handleMessageCreate(snap, conversation, depsFor({ openai: () => failing.provider })))
@@ -227,7 +226,7 @@ describeEmu("recovery controls [emulator]", () => {
   it("consumes a control stale_or_invalid when the session's provider is not registered", async () => {
     const { conversation, parentRef, messagesCol } = await setup();
     await parentRef.collection("server").doc("session").set({ provider: "foreverlearning" });
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "c1", control());
 
     await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
@@ -240,7 +239,7 @@ describeEmu("recovery controls [emulator]", () => {
     const uid = `recovery-uid-${n++}`;
     const conversation = learnerConversation({ source: "s", uid, offeringId: "77" });
     const messagesCol = db.doc(conversation.parentPath).collection("messages");
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "u1", {
       ...owner, resource_link_id: "78", kind: "user", text: "q", createdAt: ts(BASE), activityId: 1, pageId: 11,
       pageVisitId: "pv", activityUrl: "https://authoring.concord.org/api/v1/activities/1.json",
@@ -256,7 +255,7 @@ describeEmu("recovery controls [emulator]", () => {
     const uid = `recovery-uid-${n++}`;
     const conversation = learnerConversation({ source: "s", uid, offeringId: "77" });
     const messagesCol = db.doc(conversation.parentPath).collection("messages");
-    const openai = countingProvider("openai");
+    const openai = countingProvider();
     const snap = await create(messagesCol, "r1", {
       ...owner, kind: "receipt", createdAt: ts(BASE), sourceMessageId: "m1", component: "message", stepId: "",
       status: "rendered", activityId: 1, pageId: 11, pageVisitId: "pv",

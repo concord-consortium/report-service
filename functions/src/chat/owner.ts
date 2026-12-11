@@ -1,4 +1,4 @@
-const LEARNER_FIELDS = ["platform_user_id", "platform_id", "context_id", "resource_link_id"];
+export const LEARNER_FIELDS = ["platform_user_id", "platform_id", "context_id", "resource_link_id"];
 
 // The owner fields copied off a client doc onto the docs the backend writes, so the client's
 // owner-filtered reads (studentWorkRead) can see them.

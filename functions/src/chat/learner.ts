@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import { randomUUID } from "crypto";
 
 import { Conversation } from "./conversation";
+import { providerStateWrite } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type WriteBatch = admin.firestore.WriteBatch;
@@ -54,14 +55,6 @@ export async function ensureLearner(ref: DocumentReference, owner: Record<string
     }
     return (await ref.get()).data() as LearnerDoc;
   }
-}
-
-// Replaces one provider's state on a session or class doc, leaving the other providers' state alone.
-export function providerStateWrite(providerId: string, state: Record<string, unknown>) {
-  return {
-    data: { providerState: { [providerId]: state }, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
-    options: { mergeFields: [new admin.firestore.FieldPath("providerState", providerId), "updatedAt"] },
-  };
 }
 
 export function addLearnerStateWrite(batch: WriteBatch, ref: DocumentReference, providerId: string,

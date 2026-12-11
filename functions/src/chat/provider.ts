@@ -13,7 +13,7 @@ export interface ChatUnit {
 
 export interface LearnerContext {
   learnerId: string;
-  // the class doc's providerState[provider.id] ?? {}
+  // the class doc's providerState[the turn's provider id] ?? {}
   state: Record<string, unknown>;
 }
 
@@ -30,7 +30,7 @@ export interface ChatTurn {
   parent: Record<string, any>;
   // read at the start of the drain, with each earlier turn's commit applied
   session: Partial<SessionDoc>;
-  // session.providerState[provider.id] ?? {}
+  // session.providerState[the turn's provider id] ?? {}
   state: Record<string, unknown>;
   learner: LearnerContext | null;
 }
@@ -42,9 +42,9 @@ export interface Highlight {
 export interface TurnResult {
   // null: no assistant doc
   reply: { userText: string | null; highlights?: Highlight[] } | null;
-  // replaces session.providerState[provider.id]
+  // replaces session.providerState[the turn's provider id]
   state: Record<string, unknown>;
-  // replaces the class doc's providerState[provider.id] when present; last writer wins across a class's offerings
+  // replaces the class doc's providerState[the turn's provider id] when present; last writer wins across a class's offerings
   learnerState?: Record<string, unknown>;
 }
 
@@ -67,7 +67,6 @@ export interface RecoveryResult {
 }
 
 export interface TutorProvider {
-  readonly id: string;
   // absent: no cap below the drain's own turn limit
   readonly maxTurnsPerDrain?: number;
   processTurn(turn: ChatTurn): Promise<TurnResult>;

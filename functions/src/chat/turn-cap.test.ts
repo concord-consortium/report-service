@@ -25,7 +25,6 @@ const BASE = 1_700_000_000_000;
 const stubProvider = (maxTurnsPerDrain?: number, failOn?: string) => {
   const calls: string[][] = [];
   const provider: TutorProvider = {
-    id: "openai",
     maxTurnsPerDrain,
     recover: noDeliveryRecovery,
     processTurn: async (turn: ChatTurn) => {

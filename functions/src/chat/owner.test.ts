@@ -1,4 +1,6 @@
-import { pickOwnerFields, sameOwner } from "./owner";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { LEARNER_FIELDS, pickOwnerFields, sameOwner } from "./owner";
 
 const learner = {
   platform_user_id: "1234", platform_id: "https://portal.concord.org", context_id: "ctx-1", resource_link_id: "77",
@@ -47,5 +49,15 @@ describe("sameOwner", () => {
   it("does not compare a field the owner record lacks", () => {
     const { resource_link_id, ...older } = learner;
     expect(sameOwner(older, learner)).toBe(true);
+  });
+});
+
+describe("LEARNER_FIELDS", () => {
+  it("matches the owner fields the rules let a learner write", () => {
+    const rules = readFileSync(join(__dirname, "../../../firestore.rules"), "utf8");
+    const body = rules.match(/function chatLearnerOwnerKeys\(\) \{\s*return \[([^\]]*)\]/);
+    expect(body).not.toBeNull();
+    const ruleFields = [...body![1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+    expect(ruleFields).toEqual(LEARNER_FIELDS);
   });
 });

@@ -25,18 +25,23 @@ export async function readSession(ref: DocumentReference): Promise<Partial<Sessi
   return ((await ref.get()).data() ?? {}) as Partial<SessionDoc>;
 }
 
-// Adds the session write to a batch: the identity and routing fields are merged, and the
-// provider's state replaces providerState.<id> whole (mergeFields), so a provider can drop keys.
+// Replaces one provider's state on a session or class doc whole (mergeFields), so a provider can drop
+// keys, leaving the other providers' state alone.
+export function providerStateWrite(providerId: string, state: Record<string, unknown>) {
+  return {
+    data: { providerState: { [providerId]: state }, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+    options: { mergeFields: [new admin.firestore.FieldPath("providerState", providerId), "updatedAt"] },
+  };
+}
+
+// Adds the session write to a batch: the identity and routing fields are merged beside the provider's state.
 export function addSessionWrite(batch: WriteBatch, ref: DocumentReference, fields: Omit<SessionDoc, "providerState">,
                                 providerId: string, state: Record<string, unknown>): void {
   // An undefined value is rejected by the Admin SDK, and a mergeFields path missing from the data
   // throws, so absent fields are dropped before both are built.
   const present = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
-  const data = {
-    ...present,
-    providerState: { [providerId]: state },
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  };
-  const paths = [...Object.keys(present), "updatedAt"].map(k => new admin.firestore.FieldPath(k));
-  batch.set(ref, data, { mergeFields: [...paths, new admin.firestore.FieldPath("providerState", providerId)] });
+  const { data, options } = providerStateWrite(providerId, state);
+  batch.set(ref, { ...present, ...data }, {
+    mergeFields: [...Object.keys(present).map(k => new admin.firestore.FieldPath(k)), ...options.mergeFields],
+  });
 }
