@@ -53,8 +53,8 @@ const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/me
 // re-acquire and re-drain forever, burning fetch and provider calls.
 const tutorFunction = () => functions.runWith({ secrets: [openaiKey] }).firestore;
 
-// onWrite keeps the deployed trigger's registration unchanged; it acts only on a creation, like
-// chatTutorLearner.
+// onWrite rather than onCreate: changing a deployed function's event type in place is untested. Acts
+// only on a creation, like chatTutorLearner.
 export const chatTutorOnWrite = tutorFunction().document(LEGACY_MESSAGES).onWrite((change, context) => {
   if (change.before.exists || !change.after.exists) {
     return null;

@@ -323,6 +323,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;
+      const parentNow = (await parentRef.get()).data() ?? {};
       calledProvider = provider;
       const result = await asProviderError(() => provider.processTurn({
         conversation,
@@ -331,7 +332,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         pageKey: place.pageKey,
         assistant,
         owner,
-        parent: p0,
+        parent: parentNow,
         session,
         state: session.providerState?.[providerId] ?? {},
         learner: learnerNow && {

@@ -94,9 +94,8 @@ export function createOpenAIProvider(args: {
 }): TutorProvider {
   const { openai, model, genericText, defaultAuthoringHost } = args;
 
-  // Conversations from before the seam kept their state on the parent (one page each). Read it
-  // when this page has none in the session doc, so they keep their model memory; the next
-  // successful turn saves it into the session doc.
+  // An anonymous or old-path parent may hold its page's conversationId and promptInstalled. Used when
+  // the session doc has none for the page, and moved there by the next successful turn.
   const legacyState = (turn: ChatTurn): Partial<OpenAIPageState> => {
     if (isLearnerConversation(turn.conversation)) {
       return {};

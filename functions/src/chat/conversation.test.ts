@@ -1,4 +1,4 @@
-import { learnerConversation, legacyConversation, pageIdValue, placeOf } from "./conversation";
+import { learnerConversation, legacyConversation, pageIdValue, placeOf, wakeConversation } from "./conversation";
 
 const legacyParams = { source: "s.org", key: "k1", activityId: "9", pageId: "p-1" };
 
@@ -47,5 +47,34 @@ describe("pageIdValue", () => {
   it("is a number for a numeric key and the key otherwise", () => {
     expect(pageIdValue("164319")).toBe(164319);
     expect(pageIdValue("p-1")).toBe("p-1");
+  });
+});
+
+describe("wakeConversation", () => {
+  const learner = { type: "learner", source: "s", uid: "u", offeringId: "7" };
+  const legacy = { source: "s", key: "k", activityId: "5", pageId: "9" };
+
+  it("rebuilds each conversation type through its builder", () => {
+    expect(wakeConversation(learner)).toEqual(learnerConversation({ source: "s", uid: "u", offeringId: "7" }));
+    expect(wakeConversation({ ...legacy, type: "anonymous" }))
+      .toEqual(legacyConversation(legacy, { run_key: "r" }));
+    expect(wakeConversation({ ...legacy, type: "legacyLearner" })).toEqual(legacyConversation(legacy, {}));
+  });
+
+  it("takes the parent path from the params, never from a stored path", () => {
+    expect(wakeConversation({ ...learner, parentPath: "config/chatAssistants" })?.parentPath)
+      .toBe("sources/s/chats/u/offerings/7");
+  });
+
+  it.each<[string, any]>([
+    ["no data", undefined],
+    ["a missing source", { ...learner, source: undefined }],
+    ["an empty uid", { ...learner, uid: "" }],
+    ["a missing offeringId", { ...learner, offeringId: undefined }],
+    ["an empty key", { ...legacy, type: "anonymous", key: "" }],
+    ["a numeric pageId", { ...legacy, type: "legacyLearner", pageId: 9 }],
+    ["an unknown type", { ...learner, type: "other" }],
+  ])("is null for %s", (_name, data) => {
+    expect(wakeConversation(data)).toBeNull();
   });
 });

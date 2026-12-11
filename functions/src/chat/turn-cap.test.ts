@@ -6,7 +6,7 @@
 import * as admin from "firebase-admin";
 
 import { indexAssistants } from "./assistants";
-import { legacyConversation } from "./conversation";
+import { learnerConversation, legacyConversation } from "./conversation";
 import { WAKE_COLLECTION } from "./drain";
 import { HandlerDeps, handleMessageCreate, handleWake } from "./handle-create";
 import { PermanentUnitError } from "./permanent-error";
@@ -151,6 +151,42 @@ describeEmu("per-provider turn cap and the wake trigger [emulator]", () => {
     await handleWake(wakes[0], deps);
 
     expect(await replies(messagesCol)).toEqual(["u2"]);
+  });
+
+  it("wakes a learner conversation and answers its next turn", async () => {
+    const conversation = learnerConversation({ source: "turn-cap", uid: `turn-cap-uid-${n++}`, offeringId: "77" });
+    const messagesCol = db.doc(conversation.parentPath).collection("messages");
+    const owner = { platform_id: "https://portal.concord.org", platform_user_id: "1", context_id: "class-a",
+      resource_link_id: "77" };
+    for (const [id, at] of [["u1", 1], ["u2", 2]] as const) {
+      await messagesCol.doc(id).set({ ...owner, kind: "user", text: id, createdAt: ts(BASE + at), activityId: 5,
+        pageId: 1, pageVisitId: "pv", activityUrl: "https://authoring.concord.org/activities/5" });
+    }
+    const stub = stubProvider(1);
+    const deps = depsFor(stub.provider);
+
+    await handleMessageCreate(await messagesCol.doc("u1").get(), conversation, deps);
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+
+    await handleWake(wakes[0], deps);
+
+    expect(stub.calls).toEqual([["u1"], ["u2"]]);
+    expect(await replies(messagesCol)).toEqual(["u1", "u2"]);
+  });
+
+  it("drops a wake whose conversation has no parent", async () => {
+    const { conversation, parentRef } = await setup([["u1", "user"]]);
+    const wakeRef = db.collection(WAKE_COLLECTION).doc();
+    await wakeRef.set({ conversation: { ...conversation }, createdAt: ts(BASE) });
+    const stub = stubProvider(1);
+
+    await handleWake(await wakeRef.get(), depsFor(stub.provider));
+
+    expect(stub.calls).toEqual([]);
+    expect((await parentRef.get()).exists).toBe(false);
+    expect((await wakeRef.get()).exists).toBe(false);
   });
 
   it("does nothing on a wake while another invocation holds the lock", async () => {

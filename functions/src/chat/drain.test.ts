@@ -92,6 +92,9 @@ describe("buildLogBatchEnvelope", () => {
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
+// The first emulator round trip of a run can take several seconds.
+jest.setTimeout(20000);
+
 const makeFakeOpenAI = () => {
   const calls = { responses: 0, conversations: 0, items: 0 };
   return {
@@ -343,7 +346,6 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(after.lastProcessedMessageId).toBe("pending1");
     expect(after.status).toBe("idle");
   });
-  // ---- learner path and routing ----
   const PLATFORM = "https://portal.concord.org";
   const learnerOwner = (offering: string, over: Record<string, any> = {}) => ({
     platform_id: PLATFORM, platform_user_id: "1234", context_id: "class-a", resource_link_id: offering, ...over,
@@ -597,6 +599,17 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
     expect(fake.turns).toHaveLength(0);
     expect((await setup.parentRef.get()).data()).toEqual(before);
+  });
+
+  it("hands each turn the parent as it stands at the start of that turn", async () => {
+    const setup = await learnerSetup("77");
+    await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+    await setup.messagesCol.doc("u2").set(learnerUser(setup.owner, 5, 1, BASE + 2));
+    const fake = fakeProvider("openai");
+
+    await processAndDrain(learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider })));
+
+    expect(fake.turns.map(t => t.parent.lastProcessedMessageId)).toEqual([undefined, "u1"]);
   });
 
   it("counts the turn cap per provider", async () => {
