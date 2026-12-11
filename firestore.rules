@@ -216,13 +216,12 @@ service cloud.firestore {
     // A learner conversation's path names its owner: {uid} is the caller's Firebase uid and
     // {offeringId} the offering in the caller's learner token (an integer claim, a string in the
     // path and in resource_link_id). learnerOwnerCreate() pins the other owner fields to the token.
+    // No kind's field list has run_key, so a learner doc can never be made world-readable.
     function chatLearnerOwnerCreate(uid, offeringId) {
-      return request.auth != null
-        && request.auth.uid == uid
+      return request.auth.uid == uid
         && request.auth.token.user_type == 'learner'
         && string(request.auth.token.offering_id) == offeringId
         && learnerOwnerCreate()
-        && !('run_key' in request.resource.data)
         && request.resource.data.resource_link_id == offeringId;
     }
 

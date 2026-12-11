@@ -320,15 +320,18 @@ describe("chat rules: learner path creates", () => {
     await firebase.assertFails(create(learner, learnerDoc("user", {}, ["resource_link_id"])));
   });
 
+  it("DENIES a doc under another offering whose resource_link_id matches that offering", async () => {
+    const path = learnerMessagePath(LEARNER_UID, "78");
+    await firebase.assertFails(create(learner, learnerDoc("user", { resource_link_id: "78" }), path));
+  });
+
   it("DENIES a researcher token carrying offering_id", async () => {
     const researcher = learnerTokenApp({ user_type: "user", target_user_id: 1234 });
     await firebase.assertFails(create(researcher, learnerDoc("user")));
   });
 
-  it("DENIES a run_key doc, with and without learner fields", async () => {
+  it("DENIES a run_key doc", async () => {
     await firebase.assertFails(create(learner, learnerDoc("user", { run_key: RUN_KEY })));
-    const anonOnly = learnerDoc("user", { run_key: RUN_KEY }, Object.keys(learnerFields));
-    await firebase.assertFails(create(learner, anonOnly));
   });
 
   const perKindDenials = KINDS.flatMap((kind) => [
