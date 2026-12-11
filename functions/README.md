@@ -284,11 +284,11 @@ A provider can set `maxTurnsPerDrain`. Once an invocation has answered that many
 
 The drain owns the lock, the cursor and every write; a provider (`TutorProvider` in `src/chat/provider.ts`) gets one turn's unit, the conversation and its saved state, and returns a reply and its new state, which the drain commits with the cursor in one batch. The registry builds only the provider a turn needs, so a turn needs only that provider's secrets. The default provider is `openai`.
 
-A turn on a learner conversation is routed by the assistant entry matched from its activity's key (below): the unit's `activityId` on the host of its first doc's `activityUrl`, and a URL that does not parse or is not on an allowlisted authoring host matches no entry, so the turn goes to the default provider; anonymous and per-page conversations always use the default provider. An entry naming a provider this deploy does not implement fails the turn with `PROVIDER_UNAVAILABLE`; it never falls back to another provider.
+A turn on a learner conversation is routed by the assistant entry matched from its activity's key (below): the unit's `activityId` on the host of its first doc's `activityUrl`, and a URL that does not parse or is not on an allowlisted authoring host matches no entry, so the turn goes to the default provider; anonymous and per-page conversations always use the default provider. An entry naming a provider this deploy does not implement fails the turn with `PROVIDER_UNAVAILABLE`; it never falls back to another provider. The message is stepped over rather than held, so a missing provider never blocks the conversation's later messages behind an error on every trigger.
 
 Provider state is never written on a parent or a message. It lives in two server-only docs, which every client is denied:
 
-- `{parent}/server/session`, one per conversation: the conversation type and owner, the entry and provider of the last turn, and `providerState` keyed by provider id. OpenAI keeps one model conversation per page there, keyed `<activityId>/<pageId>` because page ids repeat across a sequence's activities. An anonymous or per-page conversation that predates the session doc keeps its `conversationId` and `promptInstalled` on the parent; the next successful turn on that page copies them into the session doc.
+- `{parent}/server/session`, one per conversation (the rules match only `messages` below a parent, so any server-only doc added under `{parent}/server/` is denied to clients without a rules change): the conversation type and owner, the entry and provider of the last turn, and `providerState` keyed by provider id. OpenAI keeps one model conversation per page there, keyed `<activityId>/<pageId>` because page ids repeat across a sequence's activities. An anonymous or per-page conversation that predates the session doc keeps its `conversationId` and `promptInstalled` on the parent; the next successful turn on that page copies them into the session doc.
 - `sources/{source}/chats/{uid}/classes/{context_id}`, one per student per class, for learner conversations only: `learnerId`, the id a provider sends for the student (`ap-` and a random UUID, created once and never derived from a portal id, name or email), and each provider's state per student per class.
 
 ### Error codes
@@ -314,10 +314,10 @@ A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a c
 | `enabled` | a disabled entry matches nothing |
 | `provider` | a provider id the code knows (`KNOWN_PROVIDER_IDS`) |
 | `activityUrls`, `sequenceUrls` | authoring URLs, in the Activity Player's or the authoring API's form; the seed expands each sequence into its activities |
-| `intro` | text `matchAssistant` returns for the sidebar; never sent to a model |
+| `intro` | text `matchAssistant` returns for the sidebar; never sent to a model. Student-facing, so left `null` until the activity's authors supply one |
 | `view`, `studentCanChooseView` | what the sidebar shows by default and whether the student may change it; display settings the backend ignores |
 | `forwardLogsWhileClosed` | whether the Activity Player sends logs while the sidebar is closed |
-| `pageIds` | optional page ids; when set, only those pages reach the provider |
+| `pageIds` | optional page ids; when set, only those pages reach the provider. The dev Wildfire entries list each sequence's visible pages that embed a `wildfire.concord.org` interactive |
 
 Every URL is keyed by one normalizer (`src/chat/normalize.ts`), shared by the seed, `matchAssistant` and turn routing, which is what keeps the lookup and routing in agreement.
 
@@ -332,15 +332,15 @@ npm run seed:chat-assistants -- --project report-service-dev
 npm run seed:chat-assistants -- --project report-service-dev --emulator  # localhost:9090
 ```
 
-The script validates every entry, fetches each sequence from its own authoring host, and refuses to write anything when an entry is malformed, a URL is not an authoring URL, a sequence cannot be fetched, a listed page is not visible, or two enabled entries claim the same activity or sequence. Re-run it when a listed sequence gains or loses an activity: until then `matchAssistant` matches the sequence, but turns on the new activity route to the default provider.
+Production gets the rules and functions in the normal release but no seed: its list is empty until an assistant is meant to run there. The script validates every entry, fetches each sequence from its own authoring host, and refuses to write anything when an entry is malformed, a URL is not an authoring URL, a sequence cannot be fetched, a listed page is not visible, or two enabled entries claim the same activity or sequence. Re-run it when a listed sequence gains or loses an activity: until then `matchAssistant` matches the sequence, but turns on the new activity route to the default provider.
 
 ### `matchAssistant`
 
-An HTTPS callable that refuses unauthenticated calls. It takes `{resourceUrl}` and returns `{provider, intro, view, studentCanChooseView, forwardLogsWhileClosed, pageIds?}` for the enabled entry whose sequence or activities include the URL, or `null`. It never throws for a URL it cannot match.
+A 1st-gen HTTPS callable in the default region, `us-central1`, that refuses unauthenticated calls. It takes `{resourceUrl}` and returns `{provider, intro, view, studentCanChooseView, forwardLogsWhileClosed, pageIds?}` for the enabled entry whose sequence or activities include the URL, or `null`. It never throws for a URL it cannot match.
 
 ### Deploying the chat tutor
 
-Deploy the rules and indexes before the functions, and never with `--force`, which would delete indexes the file does not list:
+Deploy the rules and indexes before the functions, and never with `--force`: `report-service-dev` has composite indexes the file does not list, and `--force` would delete them.
 
 ```
 firebase deploy --only firestore:rules,firestore:indexes
