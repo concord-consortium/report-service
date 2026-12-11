@@ -253,7 +253,7 @@ scripts/setup-researcher-dashboard-iam.sh revoke-operator report-service-dev use
 
 ## Chat tutor
 
-The Activity Player's chat sidebar writes message docs to Firestore, and three triggers in `src/chat-tutor.ts` answer them. The fields each doc carries are the Activity Player's chat contract, sections C1 to C11 of AP-156's spec (`specs/AP-156-foreverlearning-in-the-activity-player-chat/requirements.md` in activity-player); this section covers the backend's side.
+The Activity Player's chat sidebar writes message docs to Firestore, and three triggers in `src/chat-tutor.ts` answer them. The fields each doc carries are the Activity Player's chat contract, sections C1 to C11 of `docs/chat-firestore-contract.md` in activity-player; this section covers the backend's side.
 
 ### Conversations and who writes what
 

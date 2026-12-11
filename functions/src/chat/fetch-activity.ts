@@ -1,10 +1,11 @@
 // Server-side activity fetch + cache + legacy convert, with SSRF/content-swap hardening.
 //
-// The activityUrl + activityId ride on an ANONYMOUS-writable message doc, so the function is a confused
+// The activityUrl + activityId ride on a client-writable message doc, so the function is a confused
 // deputy unless it validates them before fetching. Hardening:
 //   - require https + an AUTHORING_HOSTS allowlist (reject arbitrary/internal/metadata hosts);
-//   - treat the PATH activityId (context.params) as authoritative and assert the message's copy matches;
-//   - build the fetch URL from the trusted host + path activityId (never the raw client string);
+//   - take the activityId from the caller (the path segment on the per-page path, the rules-checked
+//     integer field on the learner path) and assert the message's copy matches;
+//   - build the fetch URL from the trusted host + that activityId (never the raw client string);
 //   - guard the fetch with a timeout, a streamed size cap, a content-type check, and a minimal
 //     version/pages shape check before convert/assembly.
 // version===1 resources are run through the lifted convertLegacyResource; v2 pass through. Results are
@@ -34,7 +35,7 @@ export interface FetchedBody {
 }
 
 // Validate the client-supplied fetch target and return the SAFE canonical activity URL to fetch.
-// Throws on a non-URL, non-https, disallowed host, or an activityId that disagrees with the path param.
+// Throws on a non-URL, non-https, disallowed host, or an activityId that disagrees with the caller's.
 export function resolveActivityUrl(params: {
   activityUrl: string;
   messageActivityId: string;
@@ -58,7 +59,7 @@ export function resolveActivityUrl(params: {
   if (String(messageActivityId) !== String(paramActivityId)) {
     throw new PermanentUnitError("activityId mismatch", "ACTIVITY_FETCH_FAILED");
   }
-  // Path param is authoritative — build the URL from the trusted host + path id, not the raw client string.
+  // Build the URL from the trusted host + the caller's id, not the raw client string.
   return `https://${u.hostname}/api/v1/activities/${encodeURIComponent(paramActivityId)}.json`;
 }
 
