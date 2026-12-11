@@ -251,6 +251,104 @@ scripts/setup-researcher-dashboard-iam.sh revoke-operator report-service-dev use
 
 `deriveProfileWorker` deploys with `researcherDashboard` and must stay beside it: `derive-profile` queues its tasks on the `deriveProfileWorker` queue, which Firebase creates on the worker's first deploy, as it did for `taskWorker`. Each task carries an OIDC token for `researcher-dashboard@<project>`, the account `researcherDashboard` runs as. The worker's `invoker` option makes the deploy grant that account `run.invoker` on the worker and `cloudtasks.enqueuer` on its queue, and `setup-researcher-dashboard-iam.sh apply` grants it Service Account User on itself, which creating a task that names it requires. Under the emulator the derivation runs in the request's process instead, since Cloud Tasks cannot reach it.
 
+## Chat tutor
+
+The Activity Player's chat sidebar writes message docs to Firestore, and three triggers in `src/chat-tutor.ts` answer them. The fields each doc carries are the Activity Player's chat contract, sections C1 to C11 of AP-156's spec (`specs/AP-156-foreverlearning-in-the-activity-player-chat/requirements.md` in activity-player); this section covers the backend's side.
+
+### Conversations and who writes what
+
+All chat data lives under `sources/{source}/chats/`. A conversation is a parent doc with a `messages` subcollection:
+
+| Conversation | Parent path | Client-written kinds |
+|---|---|---|
+| learner | `{uid}/offerings/{offeringId}` | `user`, `log`, `recovery`, `receipt` |
+| anonymous (`run_key` docs) and older Activity Player builds | `{key}/activities/{activityId}/pages/{pageId}` | `user`, `log` |
+
+A learner conversation is one per student per offering, across every activity and page in it; each doc's `activityId` and `pageId` fields say where the student was. The other path is one conversation per page. A learner may write only in their own conversation: the path's `{uid}` is `request.auth.uid`, the token's `user_type` is `learner`, the path's `{offeringId}` and the doc's `resource_link_id` both equal the token's `offering_id`, and the doc carries no `run_key`. The rules (`../firestore.rules`) check each learner kind against its own field list (`chatUserKeys()`, `chatLogKeys()`, `chatRecoveryKeys()`, `chatReceiptKeys()`), so a new client field is added to that kind's list. Every learner doc must also carry `activityId` and `pageId` as positive integers and `pageVisitId` as a string of 1 to 64 characters, and every `user` and `log` doc an `activityUrl` string. The per-page path keeps its single field list, with `pageVisitId` optional because older builds write none. No client creates or updates a parent, writes `assistant` or `delivery` docs, or updates or deletes a message. The backend creates the parent when it first takes the lock.
+
+The old per-page learner path stays until every Activity Player deploy writes learner docs to the offering path; a cleanup PR then removes its rules and trigger handling.
+
+### Triggers and the drain
+
+| Export | Fires on |
+|---|---|
+| `chatTutorOnWrite` | a message on the per-page path |
+| `chatTutorLearner` | a message on the learner path |
+| `chatTutorWake` | a doc in the top-level `chatWakes` collection |
+
+All three act only on a doc's creation, so the backend's own updates never start work, and none retries. A `user` or `log` doc takes the conversation's lock (`status: "generating"` with `lockedAt`, stale after five minutes) and drains the queue in order from the parent's cursor; a `recovery` doc does the same with the control handed to the provider first; anything else is ignored. A doc whose owner fields differ from the conversation's is stepped over and logged, and never changes its `status`.
+
+A provider can set `maxTurnsPerDrain`. Once an invocation has answered that many `user` units through it, the drain frees the lock, leaves the status `generating`, and writes a `chatWakes` doc naming the conversation; `chatTutorWake` deletes that doc and drains the rest in a fresh invocation. Log units never count. Without the setting (OpenAI) the drain runs until the queue is empty, up to its turn limit.
+
+### Provider seam and server-only state
+
+The drain owns the lock, the cursor and every write; a provider (`TutorProvider` in `src/chat/provider.ts`) gets one turn's unit, the conversation and its saved state, and returns a reply and its new state, which the drain commits with the cursor in one batch. The registry builds only the provider a turn needs, so a turn needs only that provider's secrets. The default provider is `openai`.
+
+A turn on a learner conversation is routed by the assistant entry matched from its activity's key (below): the unit's `activityId` on the host of its first doc's `activityUrl`, and a URL that does not parse or is not on an allowlisted authoring host matches no entry, so the turn goes to the default provider; anonymous and per-page conversations always use the default provider. An entry naming a provider this deploy does not implement fails the turn with `PROVIDER_UNAVAILABLE`; it never falls back to another provider.
+
+Provider state is never written on a parent or a message. It lives in two server-only docs, which every client is denied:
+
+- `{parent}/server/session`, one per conversation: the conversation type and owner, the entry and provider of the last turn, and `providerState` keyed by provider id. OpenAI keeps one model conversation per page there, keyed `<activityId>/<pageId>` because page ids repeat across a sequence's activities. An anonymous or per-page conversation that predates the session doc keeps its `conversationId` and `promptInstalled` on the parent; the next successful turn on that page copies them into the session doc.
+- `sources/{source}/chats/{uid}/classes/{context_id}`, one per student per class, for learner conversations only: `learnerId`, the id a provider sends for the student (`ap-` and a random UUID, created once and never derived from a portal id, name or email), and each provider's state per student per class.
+
+### Error codes
+
+A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a conversation that settles to `idle` has them deleted. The Activity Player shows the code and never branches on it, so a new code is an addition.
+
+| Code | When |
+|---|---|
+| `ACTIVITY_FETCH_FAILED` | the activity URL is invalid, not https, not allowlisted, names another activity, or its fetch or parse fails |
+| `PAGE_NOT_FOUND` | the unit's page is not a visible page of its activity |
+| `PAGE_NOT_ENABLED` | a `user` doc's page is not in the entry's `pageIds` |
+| `PROVIDER_ERROR` | the provider call failed |
+| `PROVIDER_UNAVAILABLE` | the entry's provider has no implementation in this deploy |
+| `INTERNAL_ERROR` | anything else, including the drain's turn limit |
+
+### Assistant entries
+
+`chat-assistants.json` holds one list of entries per project, `{"report-service-dev": [...], "report-service-pro": [...]}`; the emulator uses the dev list. Each entry:
+
+| Field | Meaning |
+|---|---|
+| `id` | unique and stable; recorded on session docs |
+| `enabled` | a disabled entry matches nothing |
+| `provider` | a provider id the code knows (`KNOWN_PROVIDER_IDS`) |
+| `activityUrls`, `sequenceUrls` | authoring URLs, in the Activity Player's or the authoring API's form; the seed expands each sequence into its activities |
+| `intro` | text `matchAssistant` returns for the sidebar; never sent to a model |
+| `view`, `studentCanChooseView` | what the sidebar shows by default and whether the student may change it; display settings the backend ignores |
+| `forwardLogsWhileClosed` | whether the Activity Player sends logs while the sidebar is closed |
+| `pageIds` | optional page ids; when set, only those pages reach the provider |
+
+Every URL is keyed by one normalizer (`src/chat/normalize.ts`), shared by the seed, `matchAssistant` and turn routing, which is what keeps the lookup and routing in agreement.
+
+### Seeding the entries
+
+The entries take effect only once seeded into `config/chatAssistants`, which no client can read. Changing an entry is an edit to the file and a seed run, with no functions deploy; both readers cache the doc for a minute per instance.
+
+```
+gcloud auth application-default login
+npm run seed:chat-assistants -- --project report-service-dev --dry-run   # validate and print
+npm run seed:chat-assistants -- --project report-service-dev
+npm run seed:chat-assistants -- --project report-service-dev --emulator  # localhost:9090
+```
+
+The script validates every entry, fetches each sequence from its own authoring host, and refuses to write anything when an entry is malformed, a URL is not an authoring URL, a sequence cannot be fetched, a listed page is not visible, or two enabled entries claim the same activity or sequence. Re-run it when a listed sequence gains or loses an activity: until then `matchAssistant` matches the sequence, but turns on the new activity route to the default provider.
+
+### `matchAssistant`
+
+An HTTPS callable that refuses unauthenticated calls. It takes `{resourceUrl}` and returns `{provider, intro, view, studentCanChooseView, forwardLogsWhileClosed, pageIds?}` for the enabled entry whose sequence or activities include the URL, or `null`. It never throws for a URL it cannot match.
+
+### Deploying the chat tutor
+
+Deploy the rules and indexes before the functions, and never with `--force`, which would delete indexes the file does not list:
+
+```
+firebase deploy --only firestore:rules,firestore:indexes
+npm run deploy
+```
+
+After each deploy to `report-service-dev`, smoke-test OpenAI: run a published authoring activity anonymously with `?activity=<authoring activity URL>&chat=true`, ask one question, and check that it is answered and that the conversation's `server/session` doc and the `assistant` doc look right in the console. Use a published authoring activity, not a sample activity: a sample activity has no `id`, and its bare-name `activityUrl` is rejected as an invalid URL.
+
 ## Rules
 
 The firestore rules are maintained in `../firestore.rules`
