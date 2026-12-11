@@ -2,7 +2,8 @@
 // from the trigger wiring in ../chat-tutor.ts. This module imports firebase-admin (+ the chat
 // helpers), NOT firebase-functions, so the drain/lock/coalescing logic is unit-testable against the
 // Firestore emulator with a fake provider (importing firebase-functions would pull in its identity
-// module, which the jest resolver can't load). ../chat-tutor.ts registers the triggers and calls in here.
+// module, which the jest resolver can't load). ../chat-tutor.ts registers the triggers, and
+// ./handle-create.ts takes the lock and calls in here.
 import * as admin from "firebase-admin";
 
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
@@ -14,6 +15,7 @@ import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import { ChatUnit, ProviderRegistry } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
+import { runRecovery } from "./recovery";
 import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
 
 // reclaim a lock whose owner crashed mid-drain, so a conversation can't wedge forever.
@@ -44,6 +46,8 @@ export interface DrainContext {
   messagesCol: MsgCol;
   providers: ProviderRegistry;
   loadAssistants: () => Promise<AssistantIndex>;
+  // a recovery control to hand to the provider's recover before the queue drains
+  recovery?: MsgSnap;
 }
 
 // Take the next processing unit off the ordered pending list: a lone user message, or the leading run of
@@ -173,6 +177,22 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     learner = { ref, doc };
     return learner;
   };
+
+  if (ctx.recovery) {
+    let recoveryLearner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | null = null;
+    if (learnerPath) {
+      try {
+        recoveryLearner = await loadLearner();
+      } catch (e) {
+        if (!(e instanceof PermanentUnitError)) {
+          throw e;
+        }
+      }
+    }
+    await runRecovery(ctx, ctx.recovery, p0, session, recoveryLearner);
+    session = await readSession(sessionDocRef);
+    learner = undefined;
+  }
 
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
   // instead of a healthy-looking `idle` after dropping a student's turn. CLEARED by any later unit that

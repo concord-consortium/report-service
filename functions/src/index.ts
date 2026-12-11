@@ -29,7 +29,7 @@ import {
 import { submitTask } from "./tasks/submit-task";
 import { taskWorker } from "./tasks/task-worker";
 
-import { chatTutorOnWrite } from "./chat-tutor"; // per-page AI chat tutor trigger
+import { chatTutorLearner, chatTutorOnWrite } from "./chat-tutor"; // AI chat tutor triggers, old per-page and learner paths
 import { matchAssistant } from "./match-assistant";
 
 import { deriveProfileWorker, researcherDashboard, researcherDashboardActivity, researcherDashboardWatchdog } from "./researcher-dashboard"
@@ -94,7 +94,8 @@ module.exports = {
   syncToS3AfterSyncDocWritten,
   submitTask,
   taskWorker,
-  chatTutorOnWrite, // per-page AI chat tutor trigger
+  chatTutorOnWrite, // AI chat tutor trigger, old per-page path
+  chatTutorLearner, // AI chat tutor trigger, learner path
   matchAssistant,
   researcherDashboard,
   researcherDashboardWatchdog,

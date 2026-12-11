@@ -349,7 +349,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
   const AUTHORING = "https://authoring.concord.org";
 
   // A learner conversation whose parent the lock has just created, with its owner fields.
-  const learnerSetup = async (offering: string, owner = learnerOwner(offering), uid = `uid-${n++}`) => {
+  const learnerSetup = async (offering: string, owner = learnerOwner(offering), uid = `drain-uid-${n++}`) => {
     const conversation = learnerConversation({ source: "s", uid, offeringId: offering });
     const parentRef = db.doc(conversation.parentPath);
     await parentRef.set({ ...owner, status: "generating", lockedAt: admin.firestore.FieldValue.serverTimestamp() });
@@ -457,7 +457,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
         : { reply: { userText: "hi" }, state: {} };
     });
     const providers = createProviderRegistry({ openai: () => fake.provider });
-    const uid = `uid-${n++}`;
+    const uid = `drain-uid-${n++}`;
     for (const offering of ["77", "78"]) {
       const setup = await learnerSetup(offering, learnerOwner(offering), uid);
       await setup.messagesCol.doc(`u-${offering}`).set(learnerUser(setup.owner, 1, 11, BASE + 1));

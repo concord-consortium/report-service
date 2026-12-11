@@ -1,29 +1,22 @@
-// Per-page AI chat tutor trigger.
+// AI chat tutor triggers, registered in index.ts's module.exports object:
 //
-// A 1st-gen Firestore onWrite trigger (matching auto-importer.ts's runWith/firestore.document style;
-// registered in index.ts's module.exports object) on the per-page messages subcollection:
+//   chatTutorOnWrite   anonymous runs and older Activity Player builds, one conversation per page
+//   chatTutorLearner   a learner's conversation for an offering, across its activities and pages
 //
-//   /sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}
-//
-//   - self-trigger guard: act only on kind:"user" (student message) or kind:"log" (telemetry);
-//     ignore our own kind:"assistant" writes and deletes.
-//   - per-conversation single-in-flight lock (acquireLock) + drain (processAndDrain), both in
-//     ./chat/drain.ts (firebase-admin only, so that logic is emulator-testable without firebase-functions).
-//
-// This file is deliberately thin: it owns only the trigger registration + params/secret + path parsing,
-// and delegates every Firestore/OpenAI step to ./chat/drain.
+// Both act only on a doc's creation and hand it to ./chat/handle-create.ts, which takes the
+// per-conversation lock and runs the drain in ./chat/drain.ts (firebase-admin only, so that logic is
+// emulator-testable without firebase-functions). This file owns only the trigger registration, the
+// params and secret, and the provider registry.
 import * as functions from "firebase-functions";
 import { defineSecret, defineString } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 
 import { AssistantIndex, createAssistantLoader, firestoreAssistantReader } from "./chat/assistants";
-import { errorCodeOf } from "./chat/codes";
-import { legacyConversation } from "./chat/conversation";
+import { learnerConversation, legacyConversation } from "./chat/conversation";
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
+import { HandlerDeps, handleMessageCreate } from "./chat/handle-create";
 import { createOpenAIClient } from "./chat/openai";
 import { createOpenAIProvider } from "./chat/openai-provider";
-import { DrainContext, acquireLock, processAndDrain } from "./chat/drain";
-import { pickOwnerFields, sameOwner } from "./chat/owner";
 import { createProviderRegistry } from "./chat/provider";
 
 // Only the API key is a true secret (defineSecret). OPENAI_MODEL stays a defineString
@@ -47,62 +40,35 @@ const loadAssistants = () => {
   return assistantLoader();
 };
 
-const MESSAGES =
-  "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";
+const deps: HandlerDeps = {
+  providers: () => createProviderRegistry({
+    openai: () => createOpenAIProvider({
+      openai: createOpenAIClient(openaiKey.value()),
+      model: openaiModel.value(),
+      genericText: CHAT_GENERIC_PROMPT,
+      defaultAuthoringHost: authoringHost.value() || undefined,
+    }),
+  }),
+  loadAssistants,
+};
 
-export const chatTutorOnWrite = functions
-  .runWith({ secrets: [openaiKey] })
-  .firestore.document(MESSAGES)
-  .onWrite(async (change, context) => {
-    const doc = change.after.data();
-    if (!doc) return null; // delete → ignore
-    const kind = doc.kind;
-    // self-trigger guard: only user messages + logs start/continue a turn; ignore our own
-    // assistant writes (and any other kind).
-    if (kind !== "user" && kind !== "log") return null;
+const LEGACY_MESSAGES = "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";
+const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/messages/{messageId}";
 
-    const db = admin.firestore();
-    const { source, key, activityId, pageId } = context.params as Record<string, string>;
-    const conversation = legacyConversation({ source, key, activityId, pageId }, doc);
-    const parentRef = db.doc(conversation.parentPath);
-    const messagesCol = parentRef.collection("messages");
-    const ownerFields = pickOwnerFields(doc);
+// Must stay no-retry (no failurePolicy): a deterministic failure, such as a bad activityUrl, would
+// re-acquire and re-drain forever, burning fetch and provider calls.
+const tutorFunction = () => functions.runWith({ secrets: [openaiKey] }).firestore;
 
-    // acquire the per-conversation lock (compare-and-set idle→generating) with stale reclaim; a parent
-    // owned by someone else is refused.
-    const acquired = await acquireLock(parentRef, ownerFields, p => {
-      const same = sameOwner(pickOwnerFields(p), doc);
-      if (!same) {
-        console.warn(`[chat] doc ${change.after.id} is not owned by the conversation ${parentRef.path}; ignored`);
-      }
-      return same;
-    });
-    if (!acquired) return null;
-
-    const providers = createProviderRegistry({
-      openai: () => createOpenAIProvider({
-        openai: createOpenAIClient(openaiKey.value()),
-        model: openaiModel.value(),
-        genericText: CHAT_GENERIC_PROMPT,
-        defaultAuthoringHost: authoringHost.value() || undefined,
-      }),
-    });
-    const ctx: DrainContext = { conversation, parentRef, messagesCol, providers, loadAssistants };
-
-    try {
-      await processAndDrain(ctx);
-    } catch (e: any) {
-      // Record the error (status:"error" self-heals — acquire proceeds on anything != "generating") and
-      // re-throw only to surface it in the function logs. This trigger must run with the
-      // DEFAULT no-retry policy: with retries enabled, a deterministic failure (e.g. a bad activityUrl)
-      // would re-acquire and re-drain forever, burning fetch/OpenAI. Do not enable failurePolicy/retries.
-      // Accepted risk: the cursor only advances past a unit on success, so a queue-HEAD message that
-      // fails deterministically (removed page / bad client activityUrl) re-fails each trigger and blocks
-      // later messages in THAT one conversation — bounded, and it does surface status:"error" (not a silent
-      // stall). Transient failures self-heal on the next message; a poison-pill skip is a future item.
-      await parentRef.set({ status: "error", error: String(e?.message || e), errorCode: errorCodeOf(e) },
-        { merge: true });
-      throw e;
-    }
+// onWrite because a deployed function's trigger type cannot be changed in place; it acts only on a
+// creation, like chatTutorLearner.
+export const chatTutorOnWrite = tutorFunction().document(LEGACY_MESSAGES).onWrite((change, context) => {
+  if (change.before.exists || !change.after.exists) {
     return null;
-  });
+  }
+  const params = context.params as { source: string; key: string; activityId: string; pageId: string };
+  return handleMessageCreate(change.after, legacyConversation(params, change.after.data()), deps);
+});
+
+export const chatTutorLearner = tutorFunction().document(LEARNER_MESSAGES).onCreate((snap, context) =>
+  handleMessageCreate(snap, learnerConversation(context.params as { source: string; uid: string; offeringId: string }),
+    deps));

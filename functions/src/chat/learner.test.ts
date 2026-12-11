@@ -11,6 +11,9 @@ import { addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
+// The first emulator round trip of a run can take several seconds.
+jest.setTimeout(20000);
+
 const owner = {
   platform_id: "https://portal.concord.org", platform_user_id: "98765", context_id: "class-a", resource_link_id: "77",
 };
@@ -18,7 +21,7 @@ const owner = {
 describeEmu("learner class doc [emulator]", () => {
   let db: admin.firestore.Firestore;
   let n = 0;
-  const conv = () => learnerConversation({ source: "s", uid: `uid-${n++}`, offeringId: "77" });
+  const conv = () => learnerConversation({ source: "s", uid: `learner-uid-${n++}`, offeringId: "77" });
 
   beforeAll(() => {
     if (!admin.apps.length) {
@@ -34,7 +37,7 @@ describeEmu("learner class doc [emulator]", () => {
     expect(learnerRef(db, conv(), { ...owner, run_key: "rk" })).toBeNull();
     expect(learnerRef(db, conv(), { ...owner, context_id: "" })).toBeNull();
     expect(learnerRef(db, conv(), { ...owner, context_id: "a/b" })).toBeNull();
-    expect(learnerRef(db, conv(), owner)?.path).toMatch(/^sources\/s\/chats\/uid-\d+\/classes\/class-a$/);
+    expect(learnerRef(db, conv(), owner)?.path).toMatch(/^sources\/s\/chats\/learner-uid-\d+\/classes\/class-a$/);
   });
 
   it("creates a pseudonym once and returns it again", async () => {
