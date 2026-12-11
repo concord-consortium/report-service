@@ -196,7 +196,17 @@ service cloud.firestore {
               'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount',
               'interactive_id', 'interactive_url', 'action', 'value', 'data'])
         && (!('pageVisitId' in request.resource.data)
-            || chatPageVisitIdOk(request.resource.data.pageVisitId));
+            || chatPageVisitIdOk(request.resource.data.pageVisitId))
+        && (!('text' in request.resource.data) || chatTextOk(request.resource.data.text))
+        && (!('activityUrl' in request.resource.data) || chatActivityUrlOk(request.resource.data.activityUrl));
+    }
+
+    // The client contract's bounds on a typed message and on the activity URL the client writes.
+    function chatTextOk(t) {
+      return t is string && t.size() <= 4000;
+    }
+    function chatActivityUrlOk(u) {
+      return u is string && u.size() <= 2048;
     }
 
     // A `get` of a document that does not exist evaluates with `resource == null`, so every branch of
@@ -272,11 +282,11 @@ service cloud.firestore {
       let d = request.resource.data;
       return (d.kind == 'user'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatUserKeys()))
-               && d.text is string && d.text.size() > 0
-               && d.activityUrl is string)
+               && chatTextOk(d.text) && d.text.size() > 0
+               && chatActivityUrlOk(d.activityUrl))
         || (d.kind == 'log'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatLogKeys()))
-               && d.activityUrl is string)
+               && chatActivityUrlOk(d.activityUrl))
         || (d.kind == 'recovery'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatRecoveryKeys()))
                && d.action in ['retry', 'continue', 'new_session']

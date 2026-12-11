@@ -50,6 +50,12 @@ const wellFormedUserMsg = (owner) => ({
   activityCount: 3,
 });
 
+// An activity URL exactly n characters long.
+const urlOf = (n) => {
+  const prefix = "https://authoring.concord.org/";
+  return prefix + "x".repeat(n - prefix.length);
+};
+
 describe("chat rules: create whitelisting", () => {
   let anon, learner;
   beforeAll(() => { anon = anonApp(); learner = learnerApp(); });
@@ -214,6 +220,16 @@ describe("chat rules: old path pageVisitId", () => {
     await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, { pageVisitId })));
   });
 
+  const atLimit = [
+    ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
+    ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+  ];
+  it.each(atLimit)("ALLOWS an anonymous %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
+    await firebase.assertSucceeds(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, at)));
+    await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, over)));
+  });
+
   it("DENIES an anonymous receipt on the old path", async () => {
     await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add({
       ...wellFormedUserMsg({ run_key: RUN_KEY }), kind: "receipt",
@@ -349,6 +365,16 @@ describe("chat rules: learner path creates", () => {
   ]);
   it.each(perKindDenials)("DENIES a %s doc with %s", async (kind, _label, extra, drop) => {
     await firebase.assertFails(create(learner, learnerDoc(kind, extra, drop)));
+  });
+
+  const learnerAtLimit = [
+    ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
+    ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+  ];
+  it.each(learnerAtLimit)("ALLOWS a %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc(kind, at)));
+    await firebase.assertFails(create(learner, learnerDoc(kind, over)));
   });
 
   const otherDenials = [
