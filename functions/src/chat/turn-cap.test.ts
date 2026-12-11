@@ -87,6 +87,7 @@ describeEmu("per-provider turn cap and the wake trigger [emulator]", () => {
     expect(handedOff.lockedAt).toBeUndefined();
     const wakes = await wakesFor(conversation.parentPath);
     expect(wakes).toHaveLength(1);
+    expect(wakes[0].get("conversation.parentPath")).toBeUndefined();
 
     await handleWake(wakes[0], deps);
 

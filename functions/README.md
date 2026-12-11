@@ -276,9 +276,9 @@ The old per-page learner path stays until every Activity Player deploy writes le
 | `chatTutorLearner` | a message on the learner path |
 | `chatTutorWake` | a doc in the top-level `chatWakes` collection |
 
-All three act only on a doc's creation, so the backend's own updates never start work, and none retries. A `user` or `log` doc takes the conversation's lock (`status: "generating"` with `lockedAt`, stale after five minutes) and drains the queue in order from the parent's cursor; a `recovery` doc does the same with the control handed to the provider first; anything else is ignored. A doc whose owner fields differ from the conversation's is stepped over and logged, and never changes its `status`.
+All three act only on a doc's creation, so the backend's own updates never start work, and none retries. A `user` or `log` doc takes the conversation's lock (`status: "generating"` with `lockedAt`, stale after five minutes) and drains the queue in order from the parent's cursor; a `recovery` doc does the same, and the drain hands each unconsumed control to its provider's `recover` in order with the turns, including one written while another invocation held the lock; anything else is ignored. A doc whose owner fields differ from the conversation's is stepped over and logged, and never changes its `status`.
 
-A provider can set `maxTurnsPerDrain`. Once an invocation has answered that many `user` units through it, the drain frees the lock, leaves the status `generating`, and writes a `chatWakes` doc naming the conversation; `chatTutorWake` deletes that doc and drains the rest in a fresh invocation. Log units never count. Without the setting (OpenAI) the drain runs until the queue is empty, up to its turn limit.
+A provider can set `maxTurnsPerDrain`. Once an invocation has run that many `user` units through a provider, answered or stepped over, the drain frees the lock before the next `user` unit, leaves the status `generating`, and writes a `chatWakes` doc naming the conversation; `chatTutorWake` deletes that doc and drains the rest in a fresh invocation. Log units never count. Without the setting (OpenAI) the drain runs until the queue is empty, up to its turn limit.
 
 ### Provider seam and server-only state
 

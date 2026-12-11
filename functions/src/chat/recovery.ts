@@ -12,8 +12,8 @@ type DocumentReference = admin.firestore.DocumentReference;
 type Snap = admin.firestore.DocumentSnapshot;
 
 // A recovery control is consumed once: processedAt and disposition are set in a transaction that
-// first checks processedAt is absent, so a redelivered event changes nothing. Runs under the
-// conversation lock, before the drain's loop, so it is ordered with every turn.
+// first checks processedAt is absent. Runs under the conversation lock, in the drain's order with
+// every turn, and the drain takes only unconsumed controls, so a redelivered event changes nothing.
 export async function runRecovery(ctx: DrainContext, control: admin.firestore.QueryDocumentSnapshot,
                                   parent: Record<string, any>, session: Partial<SessionDoc>,
                                   learner: { ref: DocumentReference; doc: LearnerDoc } | null): Promise<void> {

@@ -1,4 +1,6 @@
-import { learnerConversation, legacyConversation, pageIdValue, placeOf, wakeConversation } from "./conversation";
+import {
+  inOffering, learnerConversation, legacyConversation, pageIdValue, placeOf, wakeConversation,
+} from "./conversation";
 
 const legacyParams = { source: "s.org", key: "k1", activityId: "9", pageId: "p-1" };
 
@@ -76,5 +78,24 @@ describe("wakeConversation", () => {
     ["an unknown type", { ...learner, type: "other" }],
   ])("is null for %s", (_name, data) => {
     expect(wakeConversation(data)).toBeNull();
+  });
+});
+
+describe("inOffering", () => {
+  const learner = learnerConversation({ source: "s.org", uid: "u1", offeringId: "77" });
+
+  it("accepts a learner doc naming the conversation's offering, as a string or a number", () => {
+    expect(inOffering(learner, { resource_link_id: "77" })).toBe(true);
+    expect(inOffering(learner, { resource_link_id: 77 })).toBe(true);
+  });
+
+  it("refuses a learner doc naming another offering or none", () => {
+    expect(inOffering(learner, { resource_link_id: "78" })).toBe(false);
+    expect(inOffering(learner, {})).toBe(false);
+    expect(inOffering(learner, undefined)).toBe(false);
+  });
+
+  it("accepts any doc on a per-page conversation", () => {
+    expect(inOffering(legacyConversation(legacyParams, { run_key: "rk-0123456789" }), {})).toBe(true);
   });
 });

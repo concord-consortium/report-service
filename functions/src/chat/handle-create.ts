@@ -4,7 +4,7 @@ import * as admin from "firebase-admin";
 
 import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
-import { Conversation, isLearnerConversation, wakeConversation } from "./conversation";
+import { Conversation, inOffering, wakeConversation } from "./conversation";
 import { DrainContext, acquireLock, processAndDrain } from "./drain";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
@@ -20,8 +20,7 @@ export interface HandlerDeps {
 // Takes the conversation lock (refusing a parent owned by someone else) and drains the queue, recording a
 // failure on the parent. `trigger` names the doc that started the work, for the logs.
 async function lockAndDrain(
-  conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string,
-  recovery?: admin.firestore.QueryDocumentSnapshot
+  conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string
 ): Promise<null> {
   const parentRef = admin.firestore().doc(conversation.parentPath);
   const acquired = await acquireLock(parentRef, ownerFields, p => {
@@ -32,9 +31,6 @@ async function lockAndDrain(
     return same;
   });
   if (!acquired) {
-    if (recovery) {
-      console.warn(`[chat] recovery ${recovery.id} left unconsumed: ${parentRef.path} is locked`);
-    }
     return null;
   }
 
@@ -44,7 +40,6 @@ async function lockAndDrain(
     messagesCol: parentRef.collection("messages"),
     providers: deps.providers(),
     loadAssistants: deps.loadAssistants,
-    recovery,
   };
   try {
     await processAndDrain(ctx);
@@ -58,19 +53,16 @@ async function lockAndDrain(
   return null;
 }
 
-// Handles one created message doc. user and log docs drain the queue; a recovery control drains it with
-// the control handed to the provider first; anything else (assistant docs, receipts) starts no work.
+// Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
+// order; anything else (assistant docs, receipts) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
   if (!doc) {
     return null;
   }
-  if (isLearnerConversation(conversation) && String(doc.resource_link_id) !== conversation.offeringId) {
+  if (!inOffering(conversation, doc)) {
     console.warn(`[chat] doc ${snap.id} names offering ${doc.resource_link_id}, not ${conversation.offeringId}; ignored`);
     return null;
-  }
-  if (doc.kind === "user" || doc.kind === "log") {
-    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`);
   }
   if (doc.kind === "recovery") {
     const parent = await admin.firestore().doc(conversation.parentPath).get();
@@ -78,7 +70,9 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
       await consumeControl(snap, "stale_or_invalid");
       return null;
     }
-    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, snap as admin.firestore.QueryDocumentSnapshot);
+  }
+  if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
+    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`);
   }
   return null;
 }

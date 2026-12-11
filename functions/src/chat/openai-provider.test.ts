@@ -130,6 +130,16 @@ describe("createOpenAIProvider", () => {
     expect(result.reply).toBeNull();
     expect(result.state.pages).toEqual({ "1/1000": { conversationId: "conv_1", promptInstalled: true } });
     expect(openai.calls.responses[0].input[0].role).toBe("developer");
+    expect(restore.urls).toEqual(["https://authoring.concord.org/api/v1/activities/1.json"]);
+  });
+
+  it("fetches a log-first page from the log's own activityUrl host", async () => {
+    const log = snap("l1", {
+      kind: "log", action: "SimulationStarted", activityId: 1, pageId: 1000,
+      activityUrl: "https://authoring.lara.staging.concord.org/api/v1/activities/1.json",
+    });
+    await provider(makeFakeOpenAI()).processTurn(turnFor({ unit: { kind: "log", docs: [log] } }));
+    expect(restore.urls).toEqual(["https://authoring.lara.staging.concord.org/api/v1/activities/1.json"]);
   });
 
   it("lets an OpenAI rejection propagate with its message", async () => {

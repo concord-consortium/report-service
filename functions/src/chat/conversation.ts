@@ -67,6 +67,11 @@ export function isLearnerConversation(c: Conversation): boolean {
   return c.type === "learner";
 }
 
+// Whether a doc belongs to the conversation's offering. Per-page conversations have no offering.
+export function inOffering(c: Conversation, data: Record<string, any> | undefined): boolean {
+  return !isLearnerConversation(c) || String(data?.resource_link_id) === c.offeringId;
+}
+
 export interface Place {
   activityId: string;
   pageKey: string;

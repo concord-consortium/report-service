@@ -8,14 +8,14 @@ import * as admin from "firebase-admin";
 
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError } from "./codes";
-import { Conversation, Place, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
+import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import { ChatUnit, ProviderRegistry, TutorProvider } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
-import { runRecovery } from "./recovery";
+import { consumeControl, runRecovery } from "./recovery";
 import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
 
 // reclaim a lock whose owner crashed mid-drain, so a conversation can't wedge forever.
@@ -48,8 +48,6 @@ export interface DrainContext {
   messagesCol: MsgCol;
   providers: ProviderRegistry;
   loadAssistants: () => Promise<AssistantIndex>;
-  // a recovery control to hand to the provider's recover before the queue drains
-  recovery?: MsgSnap;
 }
 
 // Take the next processing unit off the ordered pending list: a lone user message, or the leading run of
@@ -90,10 +88,11 @@ function activityHost(url: unknown): string | undefined {
   }
 }
 
-// The Conversation's defined string fields, as a wake doc stores them (the Admin SDK rejects undefined).
+// The Conversation's builder params, as a wake doc stores them (the Admin SDK rejects undefined).
+// parentPath is left out: wakeConversation rebuilds it from the params.
 function wakeFields(conversation: Conversation): Record<string, string> {
-  return Object.fromEntries(Object.entries(conversation).filter(([, v]) => typeof v === "string")) as
-    Record<string, string>;
+  return Object.fromEntries(Object.entries(conversation)
+    .filter(([k, v]) => k !== "parentPath" && typeof v === "string")) as Record<string, string>;
 }
 
 // Ends this invocation with work still queued: frees the lock (status stays "generating", so AP keeps
@@ -143,9 +142,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
     return q;
   };
+  // A recovery control is pending until consumed, so one written while another invocation held the
+  // lock is taken in order by the drain that holds it.
   const isPending = (d: MsgSnap) => {
     const k = d.get("kind");
-    return k === "user" || k === "log";
+    return k === "user" || k === "log" || (k === "recovery" && d.get("processedAt") === undefined);
   };
 
   // Load the persisted cursor so a cold start / re-trigger continues where the last invocation stopped.
@@ -165,8 +166,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   let index: AssistantIndex | undefined;
   let learner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | undefined;
 
-  const owned = (d: MsgSnap) => sameOwner(owner, d.data())
-    && (!learnerPath || String(d.get("resource_link_id")) === conversation.offeringId);
+  const owned = (d: MsgSnap) => sameOwner(owner, d.data()) && inOffering(conversation, d.data());
   const samePlace = (a: Place | null, b: Place | null) =>
     a !== null && b !== null && a.activityId === b.activityId && a.pageKey === b.pageKey;
   const sameUnit = (first: MsgSnap, next: MsgSnap) =>
@@ -199,7 +199,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return learner;
   };
 
-  if (ctx.recovery) {
+  // A transient provider error propagates with the cursor left on the control, so the next trigger
+  // retries it; a permanent one consumes it as stale_or_invalid.
+  const recover = async (control: MsgSnap) => {
     let recoveryLearner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | null = null;
     if (learnerPath) {
       try {
@@ -210,10 +212,19 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         }
       }
     }
-    await runRecovery(ctx, ctx.recovery, p0, session, recoveryLearner);
+    const parentNow = (await parentRef.get()).data() ?? {};
+    try {
+      await runRecovery(ctx, control, parentNow, session, recoveryLearner);
+    } catch (e) {
+      if (!(e instanceof PermanentUnitError)) {
+        throw e;
+      }
+      console.error(`[chat] recovery ${control.id} failed permanently: ${e.message}`);
+      await consumeControl(control, "stale_or_invalid");
+    }
     session = await readSession(sessionDocRef);
     learner = undefined;
-  }
+  };
 
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
   // instead of a healthy-looking `idle` after dropping a student's turn. CLEARED by any later unit that
@@ -280,6 +291,17 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
 
     const head = pending[0];
+    // The persisted cursor stays put: a control changes no cursor, and once consumed it is no
+    // longer pending, so a later drain scans past it.
+    if (head.get("kind") === "recovery") {
+      if (owned(head)) {
+        await recover(head);
+      } else {
+        await consumeControl(head, "stale_or_invalid");
+      }
+      lastSnap = head;
+      continue;
+    }
     if (!owned(head)) {
       console.error(`[chat] skipping doc ${head.id} not owned by the conversation`);
       await stepOver(head);

@@ -9,6 +9,7 @@ import { indexAssistants } from "./assistants";
 import { learnerConversation } from "./conversation";
 import { HandlerDeps, handleMessageCreate } from "./handle-create";
 import { ChatTurn, RecoveryRequest, RecoveryResult, TutorProvider, createProviderRegistry } from "./provider";
+import { PermanentUnitError } from "./permanent-error";
 import { consumeControl } from "./recovery";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -92,7 +93,7 @@ describeEmu("recovery controls [emulator]", () => {
     expect(after.lockedAt).toBeUndefined();
   });
 
-  it("drains a user doc queued before the control", async () => {
+  it("drains a user doc queued before the control, then the control", async () => {
     const { conversation, messagesCol } = await setup({ status: "idle" });
     await messagesCol.doc("u1").set({
       ...owner, kind: "user", text: "q", createdAt: ts(BASE + 1), activityId: 1, pageId: 11, pageVisitId: "pv",
@@ -106,6 +107,50 @@ describeEmu("recovery controls [emulator]", () => {
     expect(openai.calls.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
     const replies = await messagesCol.where("kind", "==", "assistant").get();
     expect(replies.docs.map(d => d.get("sourceMessageId"))).toEqual(["u1"]);
+    expect(openai.calls.recoveries.map(r => r.control.id)).toEqual(["c1"]);
+    expect((await messagesCol.doc("c1").get()).get("disposition")).toBe("stale_or_invalid");
+  });
+
+  it("calls recover once when the control's create event is delivered twice", async () => {
+    const { conversation, messagesCol } = await setup();
+    const openai = countingProvider("openai", () => ({ disposition: "accepted" }));
+    const snap = await create(messagesCol, "c1", control());
+
+    await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
+    await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
+
+    expect(openai.calls.recoveries).toHaveLength(1);
+    expect((await messagesCol.doc("c1").get()).get("disposition")).toBe("accepted");
+  });
+
+  it("consumes a control written during another doc's turn, in the drain that holds the lock", async () => {
+    const { conversation, messagesCol } = await setup();
+    const openai = countingProvider("openai");
+    const inner = openai.provider.processTurn;
+    openai.provider.processTurn = async (turn) => {
+      await messagesCol.doc("c1").set(control({ createdAt: ts(BASE + 20) }));
+      return inner(turn);
+    };
+    const user = await create(messagesCol, "u1", {
+      ...owner, kind: "user", text: "q", createdAt: ts(BASE + 1), activityId: 1, pageId: 11, pageVisitId: "pv",
+      activityUrl: "https://authoring.concord.org/api/v1/activities/1.json",
+    });
+
+    await handleMessageCreate(user, conversation, depsFor({ openai: () => openai.provider }));
+
+    expect(openai.calls.recoveries.map(r => r.control.id)).toEqual(["c1"]);
+    expect((await messagesCol.doc("c1").get()).get("processedAt")).toBeDefined();
+  });
+
+  it("consumes a control stale_or_invalid when recover fails permanently", async () => {
+    const { conversation, parentRef, messagesCol } = await setup();
+    const failing = countingProvider("openai", () => { throw new PermanentUnitError("bad control", "INTERNAL_ERROR"); });
+    const snap = await create(messagesCol, "c1", control());
+
+    await handleMessageCreate(snap, conversation, depsFor({ openai: () => failing.provider }));
+
+    expect((await messagesCol.doc("c1").get()).get("disposition")).toBe("stale_or_invalid");
+    expect((await parentRef.get()).get("status")).toBe("idle");
   });
 
   it("consumes a control only once", async () => {
@@ -149,7 +194,7 @@ describeEmu("recovery controls [emulator]", () => {
     expect(fake.calls.recoveries[0].learner?.learnerId).toBe(classDoc.learnerId);
   });
 
-  it("leaves a control unconsumed while another invocation holds the lock", async () => {
+  it("starts no work on a control while another invocation holds the lock", async () => {
     const lockedAt = admin.firestore.Timestamp.now();
     const { conversation, parentRef, messagesCol } = await setup({ status: "generating", lockedAt });
     const openai = countingProvider("openai");
@@ -166,7 +211,7 @@ describeEmu("recovery controls [emulator]", () => {
     expect(parent.lockedAt.isEqual(lockedAt)).toBe(true);
   });
 
-  it("records a throw from recover as PROVIDER_ERROR and leaves the control unconsumed", async () => {
+  it("records a throw from recover as PROVIDER_ERROR and leaves the control for the next trigger", async () => {
     const { conversation, parentRef, messagesCol } = await setup();
     const failing = countingProvider("openai", () => { throw new Error("boom"); });
     const snap = await create(messagesCol, "c1", control());
