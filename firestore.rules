@@ -183,33 +183,20 @@ service cloud.firestore {
         || !('platform_id' in request.resource.data);
     }
 
-    function chatParentCreate() {
-      // owner fields ONLY — rejects status / lockedAt / lastProcessedCreatedAt / lastProcessedMessageId /
-      // conversationId / promptInstalled (all Admin-written). hasOnly() permits a subset of the listed keys.
-      return studentWorkCreate()
-        && ownerFieldsNotMixed()
-        && request.resource.data.keys().hasOnly(
-             ['run_key', 'platform_user_id', 'platform_id', 'context_id']);
-    }
-
     function chatMessageCreate() {
       // kind:'user' (typed message) or kind:'log' (forwarded interactive telemetry) +
       // whitelisted payload keys only. Rejects kind:'assistant' (Admin-only) and any server-owned field.
       return studentWorkCreate()
         && ownerFieldsNotMixed()
         && (request.resource.data.kind == 'user' || request.resource.data.kind == 'log')
-        // require createdAt AND constrain it to an orderable type: the function's drain orders by it, so a
-        // doc that omits createdAt (excluded from that orderBy) or carries a non-orderable type (string/map/
-        // list) would silently burn a lock cycle with no reply, or wedge ordering for the conversation.
-        && ('createdAt' in request.resource.data)
-        && (request.resource.data.createdAt is timestamp
-            || request.resource.data.createdAt is int
-            || request.resource.data.createdAt is float)
+        && chatCreatedAtOk()
         && request.resource.data.keys().hasOnly(
              ['run_key', 'platform_user_id', 'platform_id', 'context_id',
-              'kind', 'text', 'createdAt', 'activityUrl', 'activityId', 'pageId',
+              'kind', 'text', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
               'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount',
-              'interactive_id', 'interactive_url', 'action', 'value', 'data']);
+              'interactive_id', 'interactive_url', 'action', 'value', 'data'])
+        && (!('pageVisitId' in request.resource.data)
+            || chatPageVisitIdOk(request.resource.data.pageVisitId));
     }
 
     // A `get` of a document that does not exist evaluates with `resource == null`, so every branch of
@@ -226,10 +213,102 @@ service cloud.firestore {
       return resource == null || studentWorkRead();
     }
 
+    // A learner conversation's path names its owner: {uid} is the caller's Firebase uid and
+    // {offeringId} the offering in the caller's learner token (an integer claim, a string in the
+    // path and in resource_link_id). learnerOwnerCreate() pins the other owner fields to the token.
+    function chatLearnerOwnerCreate(uid, offeringId) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.user_type == 'learner'
+        && string(request.auth.token.offering_id) == offeringId
+        && learnerOwnerCreate()
+        && !('run_key' in request.resource.data)
+        && request.resource.data.resource_link_id == offeringId;
+    }
+
+    // The drain orders by createdAt, so it must be present and orderable.
+    function chatCreatedAtOk() {
+      return ('createdAt' in request.resource.data)
+        && (request.resource.data.createdAt is timestamp
+            || request.resource.data.createdAt is int
+            || request.resource.data.createdAt is float);
+    }
+
+    // One field list per client-written kind. A field added to one kind goes in that kind's list only.
+    function chatLearnerOwnerKeys() {
+      return ['platform_user_id', 'platform_id', 'context_id', 'resource_link_id'];
+    }
+    function chatUserKeys() {
+      return ['kind', 'text', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
+              'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount'];
+    }
+    function chatLogKeys() {
+      return ['kind', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
+              'interactive_id', 'interactive_url', 'action', 'value', 'data'];
+    }
+    function chatRecoveryKeys() {
+      return ['kind', 'createdAt', 'action', 'recoveryId', 'activityId', 'pageId', 'pageVisitId'];
+    }
+    // mayPresent and relayedAt are backend-only, so they are not listed.
+    function chatReceiptKeys() {
+      return ['kind', 'createdAt', 'sourceMessageId', 'component', 'stepId', 'status',
+              'activityId', 'pageId', 'pageVisitId'];
+    }
+
+    // Every client doc names its activity, page and page visit. The path names none of them and
+    // nothing in Firestore lists an offering's activities, so only the type is checked; the backend
+    // fetches the activity by this id and rejects a page that is not one of its visible pages.
+    function chatPlaceOk() {
+      let d = request.resource.data;
+      return d.activityId is int && d.activityId > 0
+        && d.pageId is int && d.pageId > 0
+        && chatPageVisitIdOk(d.pageVisitId);
+    }
+
+    function chatPageVisitIdOk(v) {
+      return v is string && v.size() > 0 && v.size() <= 64;
+    }
+
+    function chatLearnerKindOk() {
+      let d = request.resource.data;
+      return (d.kind == 'user'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatUserKeys()))
+               && d.text is string && d.text.size() > 0
+               && d.activityUrl is string)
+        || (d.kind == 'log'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatLogKeys()))
+               && d.activityUrl is string)
+        || (d.kind == 'recovery'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatRecoveryKeys()))
+               && d.action in ['retry', 'continue', 'new_session']
+               && d.recoveryId is string && d.recoveryId.size() > 0 && d.recoveryId.size() <= 80)
+        || (d.kind == 'receipt'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatReceiptKeys()))
+               && d.sourceMessageId is string && d.sourceMessageId.size() > 0
+               && d.component is string && d.component.size() > 0
+               && d.stepId is string
+               && d.status in ['reserved', 'rendered', 'stale', 'unavailable', 'unknown']);
+    }
+
+    function chatLearnerMessageCreate(uid, offeringId) {
+      return chatLearnerOwnerCreate(uid, offeringId) && chatCreatedAtOk() && chatPlaceOk() && chatLearnerKindOk();
+    }
+
+    // A learner's conversation for an offering, across every activity in it. The parent is created
+    // and written only by the backend; {parent}/server/* is backend-only and falls to the default
+    // deny, since only messages are matched below the parent.
+    match /sources/{source}/chats/{uid}/offerings/{offeringId} {
+      allow read: if chatParentRead();
+
+      match /messages/{messageId} {
+        allow read:   if studentWorkRead();
+        allow create: if chatLearnerMessageCreate(uid, offeringId);
+      }
+    }
+
     match /sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId} {
       allow read:   if chatParentRead();       // existing parent must carry owner fields to be readable
-      allow create: if chatParentCreate();     // owner fields only — no server-owned fields
-      // no client update — lock/cursor/conversation fields are Admin-written (Admin bypasses rules)
+      // no client create or update: the backend creates the parent
 
       match /messages/{messageId} {
         allow read:   if studentWorkRead();     // Admin-written assistant docs must carry owner fields
