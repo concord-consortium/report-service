@@ -4,7 +4,7 @@
 // deputy unless it validates them before fetching. Hardening:
 //   - require https + an AUTHORING_HOSTS allowlist (reject arbitrary/internal/metadata hosts);
 //   - take the activityId from the caller (the path segment on the per-page path, the rules-checked
-//     integer field on the learner path) and assert the message's copy matches;
+//     integer field on the learner path) and, on the per-page path, assert the message's copy matches;
 //   - build the fetch URL from the trusted host + that activityId (never the raw client string);
 //   - guard the fetch with a timeout, a streamed size cap, a content-type check, and a minimal
 //     version/pages shape check before convert/assembly.

@@ -75,7 +75,7 @@ async function composePageSystemPrompt(
   const safeUrl = docData?.activityUrl
     ? resolveActivityUrl({
         activityUrl: String(docData.activityUrl),
-        messageActivityId: String(docData.activityId),
+        messageActivityId: String(docData.activityId ?? turn.activityId),
         paramActivityId: turn.activityId,
       })
     : defaultActivityUrl(turn.activityId, defaultAuthoringHost);

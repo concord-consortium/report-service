@@ -142,6 +142,17 @@ describe("createOpenAIProvider", () => {
     expect(restore.urls).toEqual(["https://authoring.lara.staging.concord.org/api/v1/activities/1.json"]);
   });
 
+  it("checks a per-page log with an activityUrl and no activityId against its path", async () => {
+    const log = snap("l1", {
+      kind: "log", action: "SimulationStarted",
+      activityUrl: "https://authoring.lara.staging.concord.org/api/v1/activities/9.json",
+    });
+    await provider(makeFakeOpenAI()).processTurn(turnFor({
+      conversation: anonymous, unit: { kind: "log", docs: [log] }, activityId: "9", pageKey: "1000",
+    }));
+    expect(restore.urls).toEqual(["https://authoring.lara.staging.concord.org/api/v1/activities/9.json"]);
+  });
+
   it("lets an OpenAI rejection propagate with its message", async () => {
     const openai = makeFakeOpenAI();
     openai.responses.create = async () => { throw new Error("503 upstream unavailable"); };

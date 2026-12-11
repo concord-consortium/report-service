@@ -297,7 +297,7 @@ A failed turn sets `status: "error"`, `error` and `errorCode` on the parent; a c
 
 | Code | When |
 |---|---|
-| `ACTIVITY_FETCH_FAILED` | the activity URL is invalid, not https, not allowlisted, names another activity, or its fetch or parse fails |
+| `ACTIVITY_FETCH_FAILED` | the activity URL is invalid, not https or not allowlisted, the doc's `activityId` differs from its per-page path, or the fetch or parse fails |
 | `PAGE_NOT_FOUND` | the unit's page is not a visible page of its activity |
 | `PAGE_NOT_ENABLED` | a `user` doc's page is not in the entry's `pageIds` |
 | `PROVIDER_ERROR` | the provider call failed |
