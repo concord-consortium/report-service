@@ -590,6 +590,33 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "ACTIVITY_FETCH_FAILED" });
   });
 
+  it("does not merge a log with no allowed activityUrl host into the valid log before it", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    const fake = fakeProvider();
+    const ctx = learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider }));
+
+    await messagesCol.doc("l1").set(learnerLog(owner, 5, 1, BASE + 1));
+    await messagesCol.doc("l2").set(learnerLog(owner, 5, 1, BASE + 2, ""));
+    await processAndDrain(ctx);
+    expect(fake.turns).toHaveLength(1);
+    expect(fake.turns[0].unit.docs.map(d => d.id)).toEqual(["l1"]);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "l2" });
+  });
+
+  it("splits same-page logs naming two allowed hosts into two units", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, owner } = setup;
+    const fake = fakeProvider();
+    const ctx = learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider }));
+
+    await messagesCol.doc("l1").set(learnerLog(owner, 5, 1, BASE + 1));
+    await messagesCol.doc("l2").set(learnerLog(owner, 5, 1, BASE + 2,
+      "https://authoring.lara.staging.concord.org/api/v1/activities/5.json"));
+    await processAndDrain(ctx);
+    expect(fake.turns.map(t => t.unit.docs.map(d => d.id))).toEqual([["l1"], ["l2"]]);
+  });
+
   it("keeps an earlier error when a later trigger's drain finds no work", async () => {
     const setup = await learnerSetup("77");
     const { messagesCol, parentRef, owner } = setup;

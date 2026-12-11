@@ -170,8 +170,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   const owned = (d: MsgSnap) => sameOwner(owner, d.data()) && inOffering(conversation, d.data());
   const samePlace = (a: Place | null, b: Place | null) =>
     a !== null && b !== null && a.activityId === b.activityId && a.pageKey === b.pageKey;
+  // On the learner path a unit routes by its first doc's host, so a doc naming another host (or none
+  // allowed) starts its own unit and is routed or refused on its own.
   const sameUnit = (first: MsgSnap, next: MsgSnap) =>
-    owned(next) && samePlace(placeOf(conversation, first.data()), placeOf(conversation, next.data()));
+    owned(next) && samePlace(placeOf(conversation, first.data()), placeOf(conversation, next.data()))
+    && (!learnerPath || activityHost(next.get("activityUrl")) === activityHost(first.get("activityUrl")));
 
   // Moves the cursor past docs that get no turn (not the conversation's owner's, or on a page the
   // assistant leaves out), without touching skippedError.
