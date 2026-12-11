@@ -54,11 +54,16 @@ export function buildLogBatchEnvelope(docs: admin.firestore.QueryDocumentSnapsho
   });
 }
 
+// The rules leave client-sent titles unbounded, so each is cut to this length before it enters the prompt.
+export const MAX_PROMPT_TITLE_CHARS = 200;
+const promptTitle = (title: unknown) =>
+  typeof title === "string" ? title.slice(0, MAX_PROMPT_TITLE_CHARS) : undefined;
+
 // display-only orientation hints off the user message (undefined for a log-only turn).
 function orientationHints(data: any): OrientationHints {
   return {
-    sequenceTitle: data?.sequenceTitle,
-    activityTitle: data?.activityTitle,
+    sequenceTitle: promptTitle(data?.sequenceTitle),
+    activityTitle: promptTitle(data?.activityTitle),
     activityIndex: data?.activityIndex,
     activityCount: data?.activityCount,
   };

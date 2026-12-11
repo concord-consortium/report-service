@@ -3,13 +3,13 @@
  */
 import { learnerConversation, legacyConversation } from "./conversation";
 import { clearActivityCache } from "./fetch-activity";
-import { createOpenAIProvider } from "./openai-provider";
+import { createOpenAIProvider, MAX_PROMPT_TITLE_CHARS } from "./openai-provider";
 import { PermanentUnitError } from "./permanent-error";
 import { ChatTurn } from "./provider";
 import { stubActivityFetch } from "./test-helpers";
 
 const makeFakeOpenAI = () => {
-  const calls = { conversations: 0, items: [] as string[], responses: [] as any[] };
+  const calls = { conversations: 0, items: [] as string[], prompts: [] as string[], responses: [] as any[] };
   return {
     calls,
     conversations: {
@@ -17,7 +17,12 @@ const makeFakeOpenAI = () => {
         calls.conversations++;
         return { id: `conv_${calls.conversations}` };
       },
-      items: { create: async (conversationId: string) => { calls.items.push(conversationId); } },
+      items: {
+        create: async (conversationId: string, params: any) => {
+          calls.items.push(conversationId);
+          calls.prompts.push(params.items[0].content);
+        },
+      },
     },
     responses: {
       create: async (params: any) => {
@@ -93,6 +98,21 @@ describe("createOpenAIProvider", () => {
       "1/1001": { conversationId: "conv_2", promptInstalled: true },
       "2/1000": { conversationId: "conv_3", promptInstalled: true },
     });
+  });
+
+  it("cuts each client-sent title to the cap in the installed prompt", async () => {
+    const openai = makeFakeOpenAI();
+    const longTitle = (c: string) => c.repeat(MAX_PROMPT_TITLE_CHARS) + "TAIL";
+    const doc = snap("m-titles", {
+      ...userDoc(1, 1000).data(),
+      sequenceTitle: longTitle("s"), activityTitle: longTitle("a"), activityIndex: 0, activityCount: 2,
+    });
+    await provider(openai).processTurn(turnFor({ unit: { kind: "user", docs: [doc] } }));
+    expect(openai.calls.prompts).toHaveLength(1);
+    const prompt = openai.calls.prompts[0];
+    expect(prompt).toContain(`Sequence: "${"s".repeat(MAX_PROMPT_TITLE_CHARS)}"`);
+    expect(prompt).toContain(`Activity 1 of 2: "${"a".repeat(MAX_PROMPT_TITLE_CHARS)}"`);
+    expect(prompt).not.toContain("TAIL");
   });
 
   it("makes no create or install call on a page with saved state", async () => {
