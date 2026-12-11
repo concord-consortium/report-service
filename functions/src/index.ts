@@ -30,6 +30,7 @@ import { submitTask } from "./tasks/submit-task";
 import { taskWorker } from "./tasks/task-worker";
 
 import { chatTutorOnWrite } from "./chat-tutor"; // per-page AI chat tutor trigger
+import { matchAssistant } from "./match-assistant";
 
 import { deriveProfileWorker, researcherDashboard, researcherDashboardActivity, researcherDashboardWatchdog } from "./researcher-dashboard"
 
@@ -94,6 +95,7 @@ module.exports = {
   submitTask,
   taskWorker,
   chatTutorOnWrite, // per-page AI chat tutor trigger
+  matchAssistant,
   researcherDashboard,
   researcherDashboardWatchdog,
   researcherDashboardActivity,
