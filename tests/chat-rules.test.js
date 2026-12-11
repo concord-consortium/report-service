@@ -383,11 +383,34 @@ describe("chat rules: learner path creates", () => {
     await firebase.assertFails(create(learner, learnerDoc(kind, extra, drop)));
   });
 
+  const mapOf = (n) => Object.fromEntries(Array.from({ length: n }, (_, k) => [`k${k}`, k]));
+  it.each([
+    ["absent", {}, ["value", "data"]], ["numbers", { value: 2.5, data: 7 }, []],
+    ["a boolean and null", { value: true, data: null }, []], ["a nested map", { data: { a: { b: [1, { c: "d" }] } } }, []],
+  ])("ALLOWS a log whose value and data are %s", async (_label, extra, drop) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("log", extra, drop)));
+  });
+  it.each([
+    ["interactive_id", 7], ["interactive_url", { u: 1 }], ["action", ["a"]],
+  ])("DENIES a log whose %s is not a string", async (key, bad) => {
+    await firebase.assertFails(create(learner, learnerDoc("log", { [key]: bad })));
+  });
+
   const learnerAtLimit = [
     ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
     ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
     ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
     ["recovery", "recoveryId", { recoveryId: "r".repeat(80) }, { recoveryId: "r".repeat(81) }],
+    ["log", "interactive_id", { interactive_id: "i".repeat(256) }, { interactive_id: "i".repeat(257) }],
+    ["log", "interactive_url", { interactive_url: urlOf(4096) }, { interactive_url: urlOf(4097) }],
+    ["log", "action", { action: "a".repeat(256) }, { action: "a".repeat(257) }],
+    ["log", "value", { value: "v".repeat(16384) }, { value: "v".repeat(16385) }],
+    ["log", "data", { data: "d".repeat(16384) }, { data: "d".repeat(16385) }],
+    ["log", "data map", { data: mapOf(100) }, { data: mapOf(101) }],
+    ["log", "value list", { value: Array(100).fill(1) }, { value: Array(101).fill(1) }],
+    ["receipt", "sourceMessageId", { sourceMessageId: "m".repeat(128) }, { sourceMessageId: "m".repeat(129) }],
+    ["receipt", "component", { component: "c".repeat(64) }, { component: "c".repeat(65) }],
+    ["receipt", "stepId", { stepId: "s".repeat(128) }, { stepId: "s".repeat(129) }],
   ];
   it.each(learnerAtLimit)("ALLOWS a %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
     await firebase.assertSucceeds(create(learner, learnerDoc(kind, at)));

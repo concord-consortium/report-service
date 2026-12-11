@@ -284,6 +284,19 @@ service cloud.firestore {
       return v is string && v.size() > 0 && v.size() <= 64;
     }
 
+    function chatOptionalStringOk(d, key, max) {
+      return !(key in d) || (d[key] is string && d[key].size() <= max);
+    }
+
+    // A log's value and data come from the interactive, so any JSON shape is allowed. Rules cannot measure
+    // a map's bytes: a string is capped by length and a map or list by its top-level entries, and
+    // Firestore's 1 MiB document limit bounds the rest.
+    function chatLogValueOk(v) {
+      return v == null || v is bool || v is int || v is float
+        || (v is string && v.size() <= 16384)
+        || ((v is map || v is list) && v.size() <= 100);
+    }
+
     function chatLearnerKindOk() {
       let d = request.resource.data;
       return (d.kind == 'user'
@@ -292,16 +305,21 @@ service cloud.firestore {
                && chatActivityUrlOk(d.activityUrl))
         || (d.kind == 'log'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatLogKeys()))
-               && chatActivityUrlOk(d.activityUrl))
+               && chatActivityUrlOk(d.activityUrl)
+               && chatOptionalStringOk(d, 'interactive_id', 256)
+               && chatOptionalStringOk(d, 'interactive_url', 4096)
+               && chatOptionalStringOk(d, 'action', 256)
+               && (!('value' in d) || chatLogValueOk(d.value))
+               && (!('data' in d) || chatLogValueOk(d.data)))
         || (d.kind == 'recovery'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatRecoveryKeys()))
                && d.action in ['retry', 'continue', 'new_session']
                && d.recoveryId is string && d.recoveryId.size() > 0 && d.recoveryId.size() <= 80)
         || (d.kind == 'receipt'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatReceiptKeys()))
-               && d.sourceMessageId is string && d.sourceMessageId.size() > 0
-               && d.component is string && d.component.size() > 0
-               && d.stepId is string
+               && d.sourceMessageId is string && d.sourceMessageId.size() > 0 && d.sourceMessageId.size() <= 128
+               && d.component is string && d.component.size() > 0 && d.component.size() <= 64
+               && d.stepId is string && d.stepId.size() <= 128
                && d.status in ['reserved', 'rendered', 'stale', 'unavailable', 'unknown']);
     }
 
