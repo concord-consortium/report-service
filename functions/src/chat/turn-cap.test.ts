@@ -190,6 +190,41 @@ describeEmu("per-provider turn cap and the wake trigger [emulator]", () => {
     expect((await wakeRef.get()).exists).toBe(false);
   });
 
+  it("keeps the wake doc until its drain has run", async () => {
+    const { conversation, parentRef } = await setup([["u1", "user"]]);
+    await parentRef.set({ run_key: RUN_KEY, status: "generating" });
+    const wakeRef = db.collection(WAKE_COLLECTION).doc();
+    await wakeRef.set({ conversation: { ...conversation }, createdAt: ts(BASE) });
+    const seen: boolean[] = [];
+    const stub = stubProvider(1);
+    const provider: TutorProvider = { ...stub.provider, processTurn: async (turn) => {
+      seen.push((await wakeRef.get()).exists);
+      return stub.provider.processTurn(turn);
+    } };
+
+    await handleWake(await wakeRef.get(), depsFor(provider));
+
+    expect(seen).toEqual([true]);
+    expect((await wakeRef.get()).exists).toBe(false);
+  });
+
+  it("records a failed wake drain on the parent without throwing, and deletes the wake doc", async () => {
+    const { conversation, parentRef } = await setup([["u1", "user"]]);
+    await parentRef.set({ run_key: RUN_KEY, status: "generating" });
+    const wakeRef = db.collection(WAKE_COLLECTION).doc();
+    await wakeRef.set({ conversation: { ...conversation }, createdAt: ts(BASE) });
+    const stub = stubProvider(1);
+    const provider: TutorProvider = { ...stub.provider, processTurn: async () => {
+      throw new Error("provider down");
+    } };
+
+    await expect(handleWake(await wakeRef.get(), depsFor(provider))).resolves.toBeNull();
+
+    expect((await parentRef.get()).get("status")).toBe("error");
+    expect((await parentRef.get()).get("error")).toBe("provider down");
+    expect((await wakeRef.get()).exists).toBe(false);
+  });
+
   it("does nothing on a wake while another invocation holds the lock", async () => {
     const { conversation, parentRef } = await setup([["u1", "user"]]);
     const lockedAt = admin.firestore.Timestamp.now();

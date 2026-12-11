@@ -49,9 +49,10 @@ const deps: HandlerDeps = {
 const LEGACY_MESSAGES = "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";
 const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/messages/{messageId}";
 
-// Must stay no-retry (no failurePolicy): a deterministic failure, such as a bad activityUrl, would
-// re-acquire and re-drain forever, burning fetch and provider calls.
-const tutorFunction = () => functions.runWith({ secrets: [openaiKey] }).firestore;
+// The message triggers must stay no-retry: a deterministic failure, such as a bad activityUrl, would
+// re-acquire and re-drain forever, burning fetch and provider calls. chatTutorWake retries: handleWake
+// records a drain failure instead of throwing it.
+const tutorFunction = (failurePolicy = false) => functions.runWith({ secrets: [openaiKey], failurePolicy }).firestore;
 
 // onWrite rather than onCreate: changing a deployed function's event type in place is untested. Acts
 // only on a creation, like chatTutorLearner.
@@ -67,5 +68,5 @@ export const chatTutorLearner = tutorFunction().document(LEARNER_MESSAGES).onCre
   handleMessageCreate(snap, learnerConversation(context.params as { source: string; uid: string; offeringId: string }),
     deps));
 
-export const chatTutorWake = tutorFunction().document(`${WAKE_COLLECTION}/{wakeId}`)
+export const chatTutorWake = tutorFunction(true).document(`${WAKE_COLLECTION}/{wakeId}`)
   .onCreate((snap) => handleWake(snap, deps));

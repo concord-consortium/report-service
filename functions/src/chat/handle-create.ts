@@ -20,7 +20,7 @@ export interface HandlerDeps {
 // Takes the conversation lock (refusing a parent owned by someone else) and drains the queue, recording a
 // failure on the parent. `trigger` names the doc that started the work, for the logs.
 async function lockAndDrain(
-  conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string
+  conversation: Conversation, ownerFields: Record<string, any>, deps: HandlerDeps, trigger: string, rethrow: boolean
 ): Promise<null> {
   const parentRef = admin.firestore().doc(conversation.parentPath);
   const acquired = await acquireLock(parentRef, ownerFields, p => {
@@ -44,11 +44,13 @@ async function lockAndDrain(
   try {
     await processAndDrain(ctx);
   } catch (e: any) {
-    // status:"error" self-heals: acquireLock proceeds on anything but "generating". Rethrown only to
-    // surface it in the function logs.
+    // status:"error" self-heals: acquireLock proceeds on anything but "generating".
     await parentRef.set({ status: "error", error: String(e?.message || e), errorCode: errorCodeOf(e) },
       { merge: true });
-    throw e;
+    if (rethrow) {
+      throw e;
+    }
+    console.error(`[chat] ${trigger} drain failed on ${parentRef.path}`, e);
   }
   return null;
 }
@@ -72,22 +74,22 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
     }
   }
   if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
-    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`);
+    return lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
   }
   return null;
 }
 
 // Drains a conversation an earlier invocation handed off at its provider's turn cap. A false from the lock
-// means another invocation holds it and will drain the queue.
+// means another invocation holds it and will drain the queue. chatTutorWake retries a throw, since nothing else
+// drains a handed-off queue, so a drain failure is recorded rather than thrown, and the wake doc goes last.
 export async function handleWake(snap: Snap, deps: HandlerDeps): Promise<null> {
-  await snap.ref.delete();
   const conversation = wakeConversation(snap.get("conversation"));
-  if (!conversation) {
-    return null;
+  if (conversation) {
+    const parent = await admin.firestore().doc(conversation.parentPath).get();
+    if (parent.exists) {
+      await lockAndDrain(conversation, pickOwnerFields(parent.data()), deps, `wake ${snap.id}`, false);
+    }
   }
-  const parent = await admin.firestore().doc(conversation.parentPath).get();
-  if (!parent.exists) {
-    return null;
-  }
-  return lockAndDrain(conversation, pickOwnerFields(parent.data()), deps, `wake ${snap.id}`);
+  await snap.ref.delete();
+  return null;
 }
