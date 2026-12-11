@@ -41,6 +41,9 @@ async function main() {
   if (emulator && project !== "report-service-dev") {
     throw new Error("--emulator seeds the emulator's project, report-service-dev");
   }
+  if (!emulator && process.env.FIRESTORE_EMULATOR_HOST) {
+    throw new Error("FIRESTORE_EMULATOR_HOST is set; pass --emulator or unset it");
+  }
   if (emulator && !process.env.FIRESTORE_EMULATOR_HOST) {
     process.env.FIRESTORE_EMULATOR_HOST = "localhost:9090";
   }

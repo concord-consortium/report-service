@@ -83,8 +83,8 @@ export function assistantSettings(entry: AssistantEntry): MatchAssistantResponse
   return out;
 }
 
-// One read of the config doc per instance per ASSISTANT_CACHE_MS, shared by matchAssistant and
-// the drain, so a seed reaches every instance within a minute with no deploy.
+// One read of the config doc per loader per ASSISTANT_CACHE_MS, so a seed reaches every instance
+// within a minute with no deploy.
 export function createAssistantLoader(
   read: () => Promise<AssistantConfigDoc | undefined>,
   opts: { ttlMs?: number; now?: () => number } = {}

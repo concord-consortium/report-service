@@ -1,4 +1,7 @@
-jest.mock("firebase-admin", () => ({ firestore: () => ({}) }));
+// The config doc is absent, so the wrapper's loader answers with an empty index.
+jest.mock("firebase-admin", () => ({
+  firestore: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
+}));
 jest.mock("firebase-functions", () => {
   class HttpsError extends Error {
     constructor(public code: string, message: string) {
@@ -31,9 +34,10 @@ describe("matchAssistantHandler", () => {
   });
 
   it("passes the callable context's auth to the handler", async () => {
-    const err = await (matchAssistant as any)({ resourceUrl: "https://authoring.concord.org/sequences/855" }, {})
-      .catch((e: any) => e);
+    const data = { resourceUrl: "https://authoring.concord.org/sequences/855" };
+    const err = await (matchAssistant as any)(data, {}).catch((e: any) => e);
     expect(err.code).toBe("unauthenticated");
+    await expect((matchAssistant as any)(data, { auth: AUTH })).resolves.toBeNull();
   });
 
   it("returns the matched entry's settings", async () => {

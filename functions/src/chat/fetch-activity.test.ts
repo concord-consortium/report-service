@@ -34,7 +34,7 @@ describe("resolveActivityUrl", () => {
     expect(url).toBe("https://authoring.concord.org/api/v1/activities/9.json");
   });
 
-  it("builds the fetch URL from the trusted host + PATH id, ignoring the raw client path", () => {
+  it("builds the fetch URL from the trusted host + the caller's activityId, ignoring the raw client path", () => {
     // even a weird client path resolves to the canonical api URL for the path-param id
     const url = resolveActivityUrl({ ...base, activityUrl: "https://authoring.concord.org/anything/here?x=1" });
     expect(url).toBe("https://authoring.concord.org/api/v1/activities/9.json");
@@ -75,7 +75,7 @@ describe("resolveActivityUrl", () => {
     expect(() => resolveActivityUrl({ ...base, activityUrl: "not a url" })).toThrow(/invalid activityUrl/);
   });
 
-  it("rejects a message activityId that disagrees with the path param", () => {
+  it("rejects a message activityId that disagrees with the caller's", () => {
     expect(() => resolveActivityUrl({
       activityUrl: "https://authoring.concord.org/activities/9",
       messageActivityId: "42",
