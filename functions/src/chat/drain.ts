@@ -310,12 +310,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         const host = activityHost(unit.docs[0].get("activityUrl"));
         assistant = host ? resolveAssistant(index, host, place.activityId) : null;
       }
-      const providerId = assistant?.provider ?? DEFAULT_PROVIDER_ID;
-      const provider = ctx.providers.get(providerId);
-      if (!provider) {
-        throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
-      }
-
       if (assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
         if (unit.kind === "log") {
           await stepOver(last);
@@ -323,6 +317,12 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         }
         throw new PermanentUnitError(`page ${place.pageKey} is not enabled for assistant ${assistant.id}`,
           "PAGE_NOT_ENABLED");
+      }
+
+      const providerId = assistant?.provider ?? DEFAULT_PROVIDER_ID;
+      const provider = ctx.providers.get(providerId);
+      if (!provider) {
+        throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;

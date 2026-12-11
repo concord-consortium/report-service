@@ -156,9 +156,11 @@ describe("buildAssistantConfig", () => {
     expect(Object.keys(file).sort()).toEqual(["report-service-dev", "report-service-pro"]);
     const dev = file["report-service-dev"];
     expect(dev).toHaveLength(2);
+    expect(file["report-service-pro"]).toEqual([]);
     for (const e of dev) {
-      expect(e.view).toBe("page");
-      expect(e.studentCanChooseView).toBe(false);
+      expect(e).toMatchObject({
+        provider: "foreverlearning", view: "page", studentCanChooseView: false, forwardLogsWhileClosed: true,
+      });
     }
     const fixture = (n: number) =>
       JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/sequence-${n}.json`), "utf8"));

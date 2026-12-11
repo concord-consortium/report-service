@@ -12,6 +12,7 @@ import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
 import { clearActivityCache } from "./fetch-activity";
+import { handleMessageCreate } from "./handle-create";
 import { buildLogBatchEnvelope, createOpenAIProvider } from "./openai-provider";
 import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
 import { stubActivityFetch } from "./test-helpers";
@@ -552,6 +553,49 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(openai.calls.responses).toBe(0);
     expect(openai.calls.conversations).toBe(0);
     expect((await setup.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PROVIDER_UNAVAILABLE" });
+  });
+
+  it("applies pageIds before looking up the provider", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    const ctx = learnerCtx(setup, createProviderRegistry({}), entryDoc("foreverlearning", 5, [1]));
+
+    await messagesCol.doc("l2").set(learnerLog(owner, 5, 2, BASE + 1));
+    await processAndDrain(ctx);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "l2" });
+
+    await parentRef.set({ status: "generating" }, { merge: true });
+    await messagesCol.doc("u2").set(learnerUser(owner, 5, 2, BASE + 2));
+    await processAndDrain(ctx);
+    expect((await parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "PAGE_NOT_ENABLED" });
+  });
+
+  it("records the routing entry and its provider on the session doc", async () => {
+    const setup = await learnerSetup("77");
+    await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+    const fake = fakeProvider("fake");
+    await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+    expect(fake.turns).toHaveLength(1);
+    const session = (await setup.parentRef.collection("server").doc("session").get()).data();
+    expect(session).toMatchObject({ assistantId: "entry-1", provider: "fake" });
+  });
+
+  it("leaves an existing parent untouched for a triggering doc with another owner's fields", async () => {
+    const setup = await learnerSetup("77");
+    await setup.parentRef.set({ ...setup.owner, status: "idle" });
+    const before = (await setup.parentRef.get()).data();
+    const foreign = learnerOwner("77", { platform_user_id: "9999" });
+    await setup.messagesCol.doc("u1").set(learnerUser(foreign, 5, 1, BASE + 1));
+    const fake = fakeProvider("fake");
+
+    await handleMessageCreate(await setup.messagesCol.doc("u1").get(), setup.conversation, {
+      providers: () => createProviderRegistry({ fake: () => fake.provider }),
+      loadAssistants: async () => indexAssistants(entryDoc("fake", 5)),
+    });
+
+    expect(fake.turns).toHaveLength(0);
+    expect((await setup.parentRef.get()).data()).toEqual(before);
   });
 
   it("routes a log-only unit by the log's own activityUrl host", async () => {
