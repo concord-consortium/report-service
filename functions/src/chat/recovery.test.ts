@@ -8,7 +8,9 @@ import * as admin from "firebase-admin";
 import { indexAssistants } from "./assistants";
 import { learnerConversation } from "./conversation";
 import { HandlerDeps, handleMessageCreate } from "./handle-create";
-import { ChatTurn, RecoveryRequest, RecoveryResult, TutorProvider, createProviderRegistry } from "./provider";
+import {
+  ChatTurn, RecoveryDisposition, RecoveryRequest, RecoveryResult, TutorProvider, createProviderRegistry,
+} from "./provider";
 import { PermanentUnitError } from "./permanent-error";
 import { consumeControl } from "./recovery";
 
@@ -91,6 +93,27 @@ describeEmu("recovery controls [emulator]", () => {
     const { status: s1, lockedAt: l1, ...restAfter } = after;
     expect(restAfter).toEqual(restBefore);
     expect(after.status).toBe("idle");
+    expect(after.lockedAt).toBeUndefined();
+  });
+
+  const recoveryOutcomes: Array<[string, RecoveryDisposition, "error" | "idle"]> = [
+    ["keeps the parent's error when the provider rejects the control", "stale_or_invalid", "error"],
+    ["clears the parent's error when the provider accepts the control", "accepted", "idle"],
+  ];
+  it.each(recoveryOutcomes)("%s", async (_label, disposition, status) => {
+    const { conversation, parentRef, messagesCol } = await setup({
+      status: "error", error: "provider failed", errorCode: "PROVIDER_ERROR",
+    });
+    await parentRef.collection("server").doc("session").set({ provider: "openai" });
+    const openai = countingProvider(() => ({ disposition }));
+    const snap = await create(messagesCol, "c1", control());
+
+    await handleMessageCreate(snap, conversation, depsFor({ openai: () => openai.provider }));
+
+    expect(openai.calls.recoveries).toHaveLength(1);
+    const after = (await parentRef.get()).data() as any;
+    expect(after.status).toBe(status);
+    expect(after.errorCode).toBe(status === "error" ? "PROVIDER_ERROR" : undefined);
     expect(after.lockedAt).toBeUndefined();
   });
 

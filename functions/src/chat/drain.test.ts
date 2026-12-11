@@ -634,6 +634,31 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(after.lockedAt).toBeUndefined();
   });
 
+  it("steps over a log whose entry names a provider this deploy lacks, without an error", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    await messagesCol.doc("l1").set(learnerLog(owner, 5, 1, BASE + 1));
+    await processAndDrain(learnerCtx(setup, createProviderRegistry({}), entryDoc("foreverlearning", 5, [1])));
+
+    const after = (await parentRef.get()).data() as any;
+    expect(after).toMatchObject({ status: "idle", lastProcessedMessageId: "l1" });
+    expect(after.errorCode).toBeUndefined();
+  });
+
+  it("writes a skipped unit's errorCode with its error before the drain goes on", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner } = setup;
+    await parentRef.set({ error: "an earlier failure", errorCode: "PROVIDER_ERROR" }, { merge: true });
+    await messagesCol.doc("u1").set(learnerUser(owner, 5, 2, BASE + 1));
+    await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+    const fake = fakeProvider();
+    await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }),
+      entryDoc("fake", 5, [1])));
+
+    expect(fake.turns).toHaveLength(1);
+    expect(fake.turns[0].parent).toMatchObject({ errorCode: "PAGE_NOT_ENABLED", lastProcessedMessageId: "u1" });
+  });
+
   it("records the routing entry and its provider on the session doc", async () => {
     const setup = await learnerSetup("77");
     await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
@@ -695,6 +720,57 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       .filter(d => d.get("conversation.uid") === conversation.uid);
     expect(wakes).toHaveLength(1);
   });
+
+  it("hands off only before a turn for the provider whose cap is reached", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, owner, conversation } = setup;
+    await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+    await messagesCol.doc("u2").set(learnerUser(owner, 6, 1, BASE + 2));
+    await messagesCol.doc("u3").set(learnerUser(owner, 5, 1, BASE + 3));
+    const uncapped = fakeProvider();
+    const capped = fakeProvider();
+    const providers = createProviderRegistry({
+      openai: () => uncapped.provider,
+      capped: () => ({ ...capped.provider, maxTurnsPerDrain: 1 }),
+    });
+
+    await processAndDrain(learnerCtx(setup, providers, entryDoc("capped", 5)));
+
+    expect(capped.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+    expect(uncapped.turns.map(t => t.unit.docs[0].id)).toEqual(["u2"]);
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+  });
+
+  it("hands a long run of stepped-over docs to a wake instead of failing", async () => {
+    const setup = await learnerSetup("77");
+    const { messagesCol, parentRef, owner, conversation } = setup;
+    const foreign = learnerOwner("77", { platform_user_id: "9999" });
+    for (let start = 0; start < 520; start += 260) {
+      const batch = db.batch();
+      for (let k = start; k < start + 260; k++) {
+        batch.set(messagesCol.doc(`f${String(k).padStart(3, "0")}`), learnerUser(foreign, 5, 1, BASE + k));
+      }
+      await batch.commit();
+    }
+    await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 600));
+    const fake = fakeProvider();
+    const ctx = learnerCtx(setup, createProviderRegistry({ openai: () => fake.provider }));
+
+    await processAndDrain(ctx);
+    const handedOff = (await parentRef.get()).data() as any;
+    expect(handedOff.status).toBe("generating");
+    expect(handedOff.error).toBeUndefined();
+    expect(fake.turns).toHaveLength(0);
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+
+    await processAndDrain(ctx);
+    expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+    expect((await parentRef.get()).get("status")).toBe("idle");
+  }, 60000);
 
   it("routes a log-only unit by the log's own activityUrl host", async () => {
     const run = async (activityUrl: string) => {

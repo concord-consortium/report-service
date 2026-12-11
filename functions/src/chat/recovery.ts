@@ -16,7 +16,8 @@ type Snap = admin.firestore.DocumentSnapshot;
 // every turn, and the drain takes only unconsumed controls, so a redelivered event changes nothing.
 export async function runRecovery(ctx: DrainContext, control: admin.firestore.QueryDocumentSnapshot,
                                   parent: Record<string, any>, session: Partial<SessionDoc>,
-                                  learner: { ref: DocumentReference; doc: LearnerDoc } | null): Promise<void> {
+                                  learner: { ref: DocumentReference; doc: LearnerDoc } | null
+): Promise<RecoveryDisposition> {
   const providerId = session.provider ?? DEFAULT_PROVIDER_ID;
   const provider = ctx.providers.get(providerId);
   const result: RecoveryResult = provider
@@ -36,6 +37,7 @@ export async function runRecovery(ctx: DrainContext, control: admin.firestore.Qu
   await consumeControl(control, result.disposition, providerId,
     result.state && sessionRef(ctx.parentRef), result.state,
     result.learnerState && learner?.ref, result.learnerState);
+  return result.disposition;
 }
 
 export async function consumeControl(control: Snap, disposition: RecoveryDisposition,

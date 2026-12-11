@@ -13,7 +13,7 @@ import { AUTHORING_HOSTS } from "./fetch-activity";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
-import { ChatUnit, ProviderRegistry, TutorProvider } from "./provider";
+import { ChatUnit, ProviderRegistry, RecoveryDisposition, TutorProvider } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
 import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
@@ -31,8 +31,11 @@ const STALE_LOCK_MS = 5 * 60 * 1000;
 // full block instead of going idle), so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS
 // relationship.
 const DRAIN_BATCH = 200;
-// Safety valve against a pathological drain loop (see the throw at the end of processAndDrain).
+// Safety valve against a pathological drain loop: an invocation runs at most this many provider turns.
 const MAX_DRAIN_TURNS = 100;
+// Steps that call no provider (stepped-over docs, recovery controls, scans past non-pending docs) have
+// their own budget; reaching it hands the rest to a wake rather than failing the conversation.
+const MAX_DRAIN_SKIPS = 500;
 // cap logs coalesced into one billed turn so a client log burst can't blow up the OpenAI
 // request; the overflow drains as the next turn.
 const MAX_COALESCED_LOGS = 20;
@@ -205,7 +208,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
   // A transient provider error propagates and leaves the control unconsumed, so the next trigger retries
   // it; a permanent one consumes it as stale_or_invalid.
-  const recover = async (control: MsgSnap) => {
+  const recover = async (control: MsgSnap): Promise<RecoveryDisposition> => {
     let recoveryLearner: { ref: admin.firestore.DocumentReference; doc: LearnerDoc } | null = null;
     if (learnerPath) {
       try {
@@ -217,17 +220,20 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
     }
     const parentNow = (await parentRef.get()).data() ?? {};
+    let disposition: RecoveryDisposition;
     try {
-      await runRecovery(ctx, control, parentNow, session, recoveryLearner);
+      disposition = await runRecovery(ctx, control, parentNow, session, recoveryLearner);
     } catch (e) {
       if (!(e instanceof PermanentUnitError)) {
         throw e;
       }
       console.error(`[chat] recovery ${control.id} failed permanently: ${e.message}`);
       await consumeControl(control, "stale_or_invalid");
+      disposition = "stale_or_invalid";
     }
     session = await readSession(sessionDocRef);
     learner = undefined;
+    return disposition;
   };
 
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
@@ -237,18 +243,30 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
-  // Set once a turn succeeds or an owned control is handled. A drain with neither (a late trigger for a doc
-  // an earlier drain already handled, or only stepped-over docs) leaves the parent's error in place.
+  // Set once a turn succeeds or a provider accepts a recovery control. A drain with neither (a late trigger
+  // for a doc an earlier drain already handled, a rejected control, or only stepped-over docs) leaves the
+  // parent's error in place.
   let worked = false;
   // User turns each provider has run in this invocation. Log units never count: a provider can take
   // them in without calling anything.
-  const turns = new Map<TutorProvider, number>();
-  const countTurn = (provider: TutorProvider) => {
-    turns.set(provider, (turns.get(provider) ?? 0) + 1);
+  const turns = new Map<string, number>();
+  const countTurn = (providerId: string) => {
+    turns.set(providerId, (turns.get(providerId) ?? 0) + 1);
   };
-  const capReached = () => [...turns].some(([p, n]) => p.maxTurnsPerDrain !== undefined && n >= p.maxTurnsPerDrain);
+  let steps = 0;
+  let providerTurns = 0;
 
-  for (let i = 0; i < MAX_DRAIN_TURNS; i++) {
+  for (;;) {
+    // Pathological drain length. Throw so the catch sets status:"error" (self-heals: acquire proceeds on
+    // anything != "generating"); the persisted cursor means the next trigger continues in order.
+    if (providerTurns >= MAX_DRAIN_TURNS) {
+      throw new Error("chat drain exceeded MAX_DRAIN_TURNS");
+    }
+    if (steps - providerTurns >= MAX_DRAIN_SKIPS) {
+      await handOff(ctx);
+      return;
+    }
+    steps++;
     const batch = await afterCursorQuery(lastSnap).get();
     const pending = batch.docs.filter(isPending);
 
@@ -305,8 +323,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     // longer pending, so a later drain scans past it.
     if (head.get("kind") === "recovery") {
       if (owned(head)) {
-        worked = true;
-        await recover(head);
+        if (await recover(head) === "accepted") {
+          worked = true;
+        }
       } else {
         await consumeControl(head, "stale_or_invalid");
       }
@@ -321,13 +340,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
     const unit = extractUnit(pending, sameUnit);
     const last = unit.docs[unit.docs.length - 1];
-    if (unit.kind === "user" && capReached()) {
-      await handOff(ctx);
-      return;
-    }
 
     let committed;
-    let calledProvider: TutorProvider | undefined;
+    let calledProviderId: string | undefined;
     try {
       const place = placeOf(conversation, unit.docs[0].data());
       if (!place) {
@@ -359,12 +374,22 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       const providerId = assistant?.provider ?? DEFAULT_PROVIDER_ID;
       const provider = ctx.providers.get(providerId);
       if (!provider) {
+        if (unit.kind === "log") {
+          await stepOver(last);
+          continue;
+        }
         throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
+      }
+      const cap = provider.maxTurnsPerDrain;
+      if (unit.kind === "user" && cap !== undefined && (turns.get(providerId) ?? 0) >= cap) {
+        await handOff(ctx);
+        return;
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;
       const parentNow = (await parentRef.get()).data() ?? {};
-      calledProvider = provider;
+      calledProviderId = providerId;
+      providerTurns++;
       const result = await asProviderError(() => provider.processTurn({
         conversation,
         unit,
@@ -387,8 +412,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (!(e instanceof PermanentUnitError)) {
         throw e;
       }
-      if (unit.kind === "user" && calledProvider) {
-        countTurn(calledProvider);
+      if (unit.kind === "user" && calledProviderId) {
+        countTurn(calledProviderId);
       }
       // Poison pill: this unit fails identically forever, and the cursor only advances on success, so
       // leaving it at the head wedges the whole conversation (every later message blocked behind it).
@@ -398,12 +423,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       skippedError = message;
       skippedCode = errorCodeOf(e);
       lastSnap = last;
-      // Persist the reason + the cursor advance, but deliberately NOT `status` or `errorCode`. We still
-      // hold the lock and are about to keep draining, and acquireLock only backs off while
+      // Persist the reason, its code and the cursor advance, but deliberately NOT `status`. We still hold
+      // the lock and are about to keep draining, and acquireLock only backs off while
       // status === "generating": flipping it to "error" here would let a concurrent trigger win the lock
       // and run a SECOND drain on this conversation. The final status is decided once, at the idle commit.
       await parentRef.set({
         error: message,
+        errorCode: skippedCode,
         lastProcessedCreatedAt: last.get("createdAt"),
         lastProcessedMessageId: last.id,
       }, { merge: true });
@@ -461,18 +487,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         providerState: { ...turnLearner.doc.providerState, [turnProviderId]: turnResult.learnerState },
       };
     }
-    if (unit.kind === "user" && calledProvider) {
-      countTurn(calledProvider);
+    if (unit.kind === "user" && calledProviderId) {
+      countTurn(calledProviderId);
     }
     // A successful turn supersedes an earlier skip: the conversation is demonstrably working again.
     worked = true;
     skippedError = undefined;
     skippedCode = undefined;
   }
-
-  // Pathological drain length. Throw so the catch sets status:"error" (self-heals — acquire proceeds on
-  // anything != "generating"); the persisted cursor means the next trigger continues in order.
-  throw new Error("chat drain exceeded MAX_DRAIN_TURNS");
 }
 
 // acquire the per-conversation lock: compare-and-set idle→generating in a transaction, reclaiming
