@@ -1,6 +1,8 @@
 ## Compiled JavaScript files
 **/*.js
 **/*.js.map
+# Hand-written Node scripts, run against the build
+!scripts/*.js
 
 # Build output (tsc outDir; also holds non-JS assets copied into the build, e.g. *.json fixtures)
 lib/

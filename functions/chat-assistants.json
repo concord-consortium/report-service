@@ -1,0 +1,29 @@
+{
+  "report-service-dev": [
+    {
+      "id": "wildfire-855",
+      "enabled": true,
+      "provider": "foreverlearning",
+      "activityUrls": [],
+      "sequenceUrls": ["https://authoring.concord.org/api/v1/sequences/855.json"],
+      "intro": null,
+      "view": "page",
+      "studentCanChooseView": false,
+      "forwardLogsWhileClosed": true,
+      "pageIds": [164319, 164320, 164321, 164327, 164328, 164329, 164330, 164335, 164338, 164340, 164347]
+    },
+    {
+      "id": "wildfire-856",
+      "enabled": true,
+      "provider": "foreverlearning",
+      "activityUrls": [],
+      "sequenceUrls": ["https://authoring.concord.org/api/v1/sequences/856.json"],
+      "intro": null,
+      "view": "page",
+      "studentCanChooseView": false,
+      "forwardLogsWhileClosed": true,
+      "pageIds": [164362, 164363, 164364, 164369, 164370, 164371, 164372, 164378, 164380, 164382, 164387]
+    }
+  ],
+  "report-service-pro": []
+}

@@ -1,0 +1,43 @@
+import { PermanentUnitError } from "./permanent-error";
+
+// The errorCode values the backend writes on a parent with status:"error". AP shows any code
+// verbatim and never branches on it, so a new code is an addition, not a contract change.
+export type ChatErrorCode =
+  | "ACTIVITY_FETCH_FAILED"
+  | "PAGE_NOT_FOUND"
+  | "PAGE_NOT_ENABLED"
+  | "PROVIDER_ERROR"
+  | "PROVIDER_UNAVAILABLE"
+  | "INTERNAL_ERROR";
+
+// A failed turn that a retry may fix: the drain propagates it and leaves the cursor in place.
+export class ChatTurnError extends Error {
+  constructor(public readonly code: ChatErrorCode, message: string) {
+    super(message);
+    this.name = "ChatTurnError";
+    Object.setPrototypeOf(this, ChatTurnError.prototype);
+  }
+}
+
+export function errorCodeOf(e: unknown): ChatErrorCode {
+  if (e instanceof ChatTurnError) {
+    return e.code;
+  }
+  if (e instanceof PermanentUnitError && e.code) {
+    return e.code;
+  }
+  return "INTERNAL_ERROR";
+}
+
+// Runs a provider call: a coded error passes through, anything else becomes PROVIDER_ERROR with the
+// same message.
+export async function asProviderError<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e: any) {
+    if (e instanceof ChatTurnError || e instanceof PermanentUnitError) {
+      throw e;
+    }
+    throw new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));
+  }
+}

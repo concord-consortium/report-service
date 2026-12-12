@@ -12,8 +12,10 @@
 // failure (OpenAI 5xx, cold-start timeout, network) MUST be retried rather than skipped: skipping one
 // would silently swallow a student's message with no reply and no error, which is worse than a
 // visible stuck state. Only throw this where the input itself is the problem.
+import type { ChatErrorCode } from "./codes";
+
 export class PermanentUnitError extends Error {
-  constructor(message: string) {
+  constructor(message: string, public readonly code?: ChatErrorCode) {
     super(message);
     this.name = "PermanentUnitError";
     // Error subclassing across the TS/ES5 target boundary breaks `instanceof` without this.

@@ -1,7 +1,7 @@
 // Thin OpenAI wrapper (Responses + Conversations API).
 //
-// Conversation state lives on OpenAI: a conversation object holds every turn, its id is stored on the
-// per-page parent doc, and only the NEW message is sent as `input` each turn (no replay). The page
+// Conversation state lives on OpenAI: a conversation object holds every turn, the caller keeps its id
+// in the provider's state, and only the NEW message is sent as `input` each turn (no replay). The page
 // system prompt is installed ONCE as a persistent developer-role conversation ITEM (NOT via
 // `instructions`, which is per-request and not carried across turns). Assistant replies are structured:
 // text.format json_schema/strict with a nullable `userText`; the model returns userText:null for
@@ -39,8 +39,8 @@ export function createOpenAIClient(apiKey: string): OpenAI {
   return new OpenAI({ apiKey });
 }
 
-// Create a fresh conversation object and return its id (conv_…). The caller persists it on the parent
-// doc only AFTER the first response succeeds.
+// Create a fresh conversation object and return its id (conv_…). The caller keeps it in the provider's
+// state, saved only AFTER the first response succeeds.
 export async function createConversation(openai: OpenAI): Promise<string> {
   const conv = await openai.conversations.create();
   return conv.id;

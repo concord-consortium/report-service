@@ -1,11 +1,12 @@
-// chat security rules against the Firestore emulator.
+// Chat security rules against the Firestore emulator: the old per-page path (anonymous and learner
+// docs under chats/{key}/activities/{activityId}/pages/{pageId}), the learner path
+// (chats/{uid}/offerings/{offeringId}), and the backend-only docs (server/session, the learner class
+// doc, config/chatAssistants, chatWakes).
 //
 // Run from tests/ with:  npx firebase -c ../firebase.json emulators:exec --only firestore "npm test"
-// (uses the same @firebase/rules-unit-testing v1 harness as student-work-rules.test.js — `auth` is the token.)
-//
-// Verifies the field-whitelisting create helpers and the read-path (owner fields must
-// ride on function-written docs or the client can't read them). Admin app writes bypass rules, mirroring
-// the report-service function's Admin SDK writes.
+// (the emulator from firebase-tools on Node 22, jest on Node 18; the @firebase/rules-unit-testing v1
+// harness, where `auth` is the token). Admin app writes bypass rules, mirroring the report-service
+// function's Admin SDK writes.
 const firebase = require("@firebase/rules-unit-testing");
 
 const PROJECT = "report-service-dev";
@@ -42,11 +43,18 @@ const wellFormedUserMsg = (owner) => ({
   activityUrl: "https://authoring.concord.org/api/v1/activities/9.json",
   activityId: "9",
   pageId: "page-1",
+  pageVisitId: "pv-0123",
   sequenceTitle: "Wildfire",
   activityTitle: "Fire Spread",
   activityIndex: 1,
   activityCount: 3,
 });
+
+// An activity URL exactly n characters long.
+const urlOf = (n) => {
+  const prefix = "https://authoring.concord.org/";
+  return prefix + "x".repeat(n - prefix.length);
+};
 
 describe("chat rules: create whitelisting", () => {
   let anon, learner;
@@ -69,9 +77,9 @@ describe("chat rules: create whitelisting", () => {
       wellFormedUserMsg({ ...learnerOwner, run_key: RUN_KEY })));
   });
 
-  it("DENIES a learner parent create that also carries run_key", async () => {
-    const { parent } = chatPaths();
-    await firebase.assertFails(learner.firestore().doc(parent).set({ ...learnerOwner, run_key: RUN_KEY }));
+  it("DENIES a client parent create (anonymous and learner fields)", async () => {
+    await firebase.assertFails(anon.firestore().doc(chatPaths().parent).set({ run_key: RUN_KEY }));
+    await firebase.assertFails(learner.firestore().doc(chatPaths().parent).set(learnerOwner));
   });
 
   it("ALLOWS a well-formed anonymous kind:'log' message", async () => {
@@ -94,21 +102,6 @@ describe("chat rules: create whitelisting", () => {
       run_key: RUN_KEY, kind: "log", createdAt: Date.now(), interactive_id: "int-1",
       interactive_url: "https://wildfire.concord.org/x", action: "change", status: "generating",
     }));
-  });
-
-  it("ALLOWS an anonymous parent create with owner fields only", async () => {
-    const { parent } = chatPaths();
-    await firebase.assertSucceeds(anon.firestore().doc(parent).set({ run_key: RUN_KEY }));
-  });
-
-  it("DENIES a parent create carrying a server-owned field (status)", async () => {
-    const { parent } = chatPaths();
-    await firebase.assertFails(anon.firestore().doc(parent).set({ run_key: RUN_KEY, status: "idle" }));
-  });
-
-  it("DENIES a parent create carrying promptInstalled", async () => {
-    const { parent } = chatPaths();
-    await firebase.assertFails(anon.firestore().doc(parent).set({ run_key: RUN_KEY, promptInstalled: true }));
   });
 
   it("DENIES a client kind:'assistant' message (forged tutor reply)", async () => {
@@ -191,5 +184,335 @@ describe("chat read path: owner fields required on function-written docs", () =>
     const snap = await firebase.assertSucceeds(
       anon.firestore().collection(messages).where("run_key", "==", RUN_KEY).get());
     expect(snap.size).toBe(1); // only the user doc — the assistant reply is invisible
+  });
+});
+
+describe("chat rules: old path pageVisitId", () => {
+  let anon;
+  beforeAll(() => { anon = anonApp(); });
+  afterAll(async () => { await anon.delete(); });
+
+  const anonDoc = (kind, extra) => (kind === "user"
+    ? { ...wellFormedUserMsg({ run_key: RUN_KEY }), ...extra }
+    : { run_key: RUN_KEY, kind: "log", createdAt: Date.now(), action: "change", ...extra });
+  const withoutPageVisitId = (kind) => {
+    const doc = anonDoc(kind, {});
+    delete doc.pageVisitId;
+    return doc;
+  };
+
+  const allowed = [
+    ["user", "64 characters", anonDoc("user", { pageVisitId: "x".repeat(64) })],
+    ["log", "64 characters", anonDoc("log", { pageVisitId: "x".repeat(64) })],
+    ["user", "none", withoutPageVisitId("user")],
+    ["log", "none", withoutPageVisitId("log")],
+  ];
+  it.each(allowed)("ALLOWS an anonymous %s doc with a pageVisitId of %s", async (_kind, _label, doc) => {
+    await firebase.assertSucceeds(anon.firestore().collection(chatPaths().messages).add(doc));
+  });
+
+  const denied = [
+    ["user", "empty", ""], ["log", "empty", ""],
+    ["user", "65 characters", "x".repeat(65)], ["log", "65 characters", "x".repeat(65)],
+    ["user", "a number", 12], ["log", "a number", 12],
+  ];
+  it.each(denied)("DENIES an anonymous %s doc whose pageVisitId is %s", async (kind, _label, pageVisitId) => {
+    await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, { pageVisitId })));
+  });
+
+  const atLimit = [
+    ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
+    ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+  ];
+  it.each(atLimit)("ALLOWS an anonymous %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
+    await firebase.assertSucceeds(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, at)));
+    await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add(anonDoc(kind, over)));
+  });
+
+  it("DENIES an anonymous receipt on the old path", async () => {
+    await firebase.assertFails(anon.firestore().collection(chatPaths().messages).add({
+      ...wellFormedUserMsg({ run_key: RUN_KEY }), kind: "receipt",
+    }));
+  });
+});
+
+const LEARNER_UID = "learner-uid-1";
+const PLATFORM_ID = "https://portal.concord.org";
+const learnerTokenApp = (over = {}) => firebase.initializeTestApp({
+  projectId: PROJECT,
+  auth: {
+    uid: LEARNER_UID, user_type: "learner", platform_id: PLATFORM_ID, platform_user_id: 1234,
+    class_hash: "ctx-1", offering_id: 77, ...over,
+  },
+});
+
+const serverTime = () => firebase.firestore.FieldValue.serverTimestamp();
+
+let learnerCounter = 0;
+const offeringPath = (uid = LEARNER_UID, offering = "77") => `sources/example.com/chats/${uid}/offerings/${offering}`;
+const learnerMessagePath = (uid, offering) => `${offeringPath(uid, offering)}/messages/m-${learnerCounter++}`;
+
+const learnerFields = {
+  platform_id: PLATFORM_ID, platform_user_id: "1234", context_id: "ctx-1", resource_link_id: "77",
+};
+const place = { activityId: 14384, pageId: 164319, pageVisitId: "pv-0123" };
+const learnerDocs = {
+  user: () => ({
+    ...learnerFields, ...place, kind: "user", text: "why does the fire spread uphill?", createdAt: serverTime(),
+    activityUrl: "https://authoring.concord.org/api/v1/activities/14384.json",
+    sequenceTitle: "Wildfire", activityTitle: "Fire Spread", activityIndex: 1, activityCount: 3,
+  }),
+  log: () => ({
+    ...learnerFields, ...place, kind: "log", createdAt: serverTime(),
+    activityUrl: "https://authoring.concord.org/api/v1/activities/14384.json",
+    interactive_id: "int-1", interactive_url: "https://wildfire.concord.org/index.html",
+    action: "SimulationStarted", value: 3, data: { speed: 2 },
+  }),
+  recovery: () => ({
+    ...learnerFields, ...place, kind: "recovery", createdAt: serverTime(), action: "retry", recoveryId: "rec-1",
+  }),
+  receipt: () => ({
+    ...learnerFields, ...place, kind: "receipt", createdAt: serverTime(), sourceMessageId: "m-1",
+    component: "message", stepId: "", status: "rendered",
+  }),
+};
+const KINDS = ["user", "log", "recovery", "receipt"];
+const learnerDoc = (kind, extra = {}, drop = []) => {
+  const doc = { ...learnerDocs[kind](), ...extra };
+  drop.forEach((key) => { delete doc[key]; });
+  return doc;
+};
+
+describe("chat rules: learner path creates", () => {
+  let learner;
+  beforeAll(() => { learner = learnerTokenApp(); });
+  afterAll(async () => { await Promise.all(firebase.apps().map((app) => app.delete())); });
+
+  const create = (app, doc, path = learnerMessagePath()) => app.firestore().doc(path).set(doc);
+
+  it.each(KINDS)("ALLOWS an own %s doc", async (kind) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc(kind)));
+  });
+
+  it.each(["reserved", "rendered", "stale", "unavailable", "unknown"])("ALLOWS a receipt with status %s", async (status) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("receipt", { status })));
+  });
+
+  it("ALLOWS a user doc from a second activity and page in the same offering", async () => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("user", {
+      activityId: 14385, pageId: 164327, activityUrl: "https://authoring.concord.org/api/v1/activities/14385.json",
+    })));
+  });
+
+  it.each([["1 character", "a"], ["64 characters", "x".repeat(64)]])(
+    "ALLOWS a pageVisitId of %s on each kind", async (_label, pageVisitId) => {
+      for (const kind of KINDS) {
+        await firebase.assertSucceeds(create(learner, learnerDoc(kind, { pageVisitId })));
+      }
+    });
+
+  const receiptDenials = [
+    ["status dismissed", { status: "dismissed" }, []],
+    ["an empty sourceMessageId", { sourceMessageId: "" }, []],
+    ["an empty component", { component: "" }, []],
+    ["a numeric stepId", { stepId: 3 }, []],
+    ["a client mayPresent", { mayPresent: true }, []],
+    ["a client relayedAt", { relayedAt: Date.now() }, []],
+    ["no pageVisitId", {}, ["pageVisitId"]],
+  ];
+  it.each(receiptDenials)("DENIES a receipt with %s", async (_label, extra, drop) => {
+    await firebase.assertFails(create(learner, learnerDoc("receipt", extra, drop)));
+  });
+
+  const pathDenials = [
+    ["a foreign uid", () => learnerMessagePath("someone-else")],
+    ["a foreign offering", () => learnerMessagePath(LEARNER_UID, "78")],
+  ];
+  it.each(pathDenials)("DENIES a user doc under %s", async (_label, path) => {
+    await firebase.assertFails(create(learner, learnerDoc("user"), path()));
+  });
+
+  const identityDenials = [
+    ["a classmate's platform_user_id", { platform_user_id: "9999" }],
+    ["another class's context_id", { context_id: "ctx-2" }],
+    ["another portal's platform_id", { platform_id: "https://other.portal" }],
+  ];
+  it.each(identityDenials)("DENIES a user doc carrying %s", async (_label, extra) => {
+    await firebase.assertFails(create(learner, learnerDoc("user", extra)));
+  });
+
+  it.each([["a number", () => Date.now()], ["a client timestamp", () => firebase.firestore.Timestamp.now()]])(
+    "DENIES a createdAt of %s", async (_label, createdAt) => {
+      await firebase.assertFails(create(learner, learnerDoc("user", { createdAt: createdAt() })));
+    });
+
+  it("DENIES resource_link_id 78 and a missing resource_link_id", async () => {
+    await firebase.assertFails(create(learner, learnerDoc("user", { resource_link_id: "78" })));
+    await firebase.assertFails(create(learner, learnerDoc("user", {}, ["resource_link_id"])));
+  });
+
+  it("DENIES a doc under another offering whose resource_link_id matches that offering", async () => {
+    const path = learnerMessagePath(LEARNER_UID, "78");
+    await firebase.assertFails(create(learner, learnerDoc("user", { resource_link_id: "78" }), path));
+  });
+
+  it("DENIES a researcher token carrying offering_id", async () => {
+    const researcher = learnerTokenApp({ user_type: "user", target_user_id: 1234 });
+    await firebase.assertFails(create(researcher, learnerDoc("user")));
+  });
+
+  it("DENIES a run_key doc", async () => {
+    await firebase.assertFails(create(learner, learnerDoc("user", { run_key: RUN_KEY })));
+  });
+
+  const perKindDenials = KINDS.flatMap((kind) => [
+    [kind, "an extra field", { unexpected: true }, []],
+    [kind, "no activityId", {}, ["activityId"]],
+    [kind, "no pageId", {}, ["pageId"]],
+    [kind, "no pageVisitId", {}, ["pageVisitId"]],
+    [kind, "a numeric pageVisitId", { pageVisitId: 12 }, []],
+    [kind, "an empty pageVisitId", { pageVisitId: "" }, []],
+    [kind, "a 65-character pageVisitId", { pageVisitId: "x".repeat(65) }, []],
+    [kind, "a string activityId", { activityId: "14384" }, []],
+    [kind, "a fractional pageId", { pageId: 1.5 }, []],
+    [kind, "a zero activityId", { activityId: 0 }, []],
+    [kind, "a negative pageId", { pageId: -1 }, []],
+  ]);
+  it.each(perKindDenials)("DENIES a %s doc with %s", async (kind, _label, extra, drop) => {
+    await firebase.assertFails(create(learner, learnerDoc(kind, extra, drop)));
+  });
+
+  const mapOf = (n) => Object.fromEntries(Array.from({ length: n }, (_, k) => [`k${k}`, k]));
+  it.each([
+    ["absent", {}, ["value", "data"]], ["numbers", { value: 2.5, data: 7 }, []],
+    ["a boolean and null", { value: true, data: null }, []], ["a nested map", { data: { a: { b: [1, { c: "d" }] } } }, []],
+  ])("ALLOWS a log whose value and data are %s", async (_label, extra, drop) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("log", extra, drop)));
+  });
+  it.each([
+    ["interactive_id", 7], ["interactive_url", { u: 1 }], ["action", ["a"]],
+  ])("DENIES a log whose %s is not a string", async (key, bad) => {
+    await firebase.assertFails(create(learner, learnerDoc("log", { [key]: bad })));
+  });
+
+  const learnerAtLimit = [
+    ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
+    ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
+    ["recovery", "recoveryId", { recoveryId: "r".repeat(80) }, { recoveryId: "r".repeat(81) }],
+    ["log", "interactive_id", { interactive_id: "i".repeat(256) }, { interactive_id: "i".repeat(257) }],
+    ["log", "interactive_url", { interactive_url: urlOf(4096) }, { interactive_url: urlOf(4097) }],
+    ["log", "action", { action: "a".repeat(256) }, { action: "a".repeat(257) }],
+    ["log", "value", { value: "v".repeat(16384) }, { value: "v".repeat(16385) }],
+    ["log", "data", { data: "d".repeat(16384) }, { data: "d".repeat(16385) }],
+    ["log", "data map", { data: mapOf(100) }, { data: mapOf(101) }],
+    ["log", "value list", { value: Array(100).fill(1) }, { value: Array(101).fill(1) }],
+    ["receipt", "sourceMessageId", { sourceMessageId: "m".repeat(128) }, { sourceMessageId: "m".repeat(129) }],
+    ["receipt", "component", { component: "c".repeat(64) }, { component: "c".repeat(65) }],
+    ["receipt", "stepId", { stepId: "s".repeat(128) }, { stepId: "s".repeat(129) }],
+  ];
+  it.each(learnerAtLimit)("ALLOWS a %s doc whose %s is at its limit, DENIES one over it", async (kind, _f, at, over) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc(kind, at)));
+    await firebase.assertFails(create(learner, learnerDoc(kind, over)));
+  });
+
+  const otherDenials = [
+    ["a user doc without activityUrl", learnerDoc("user", {}, ["activityUrl"])],
+    ["a user doc with empty text", learnerDoc("user", { text: "" })],
+    ["a log doc without activityUrl", learnerDoc("log", {}, ["activityUrl"])],
+    ["a recovery doc with a bad action", learnerDoc("recovery", { action: "restart" })],
+    ["a recovery doc with an empty recoveryId", learnerDoc("recovery", { recoveryId: "" })],
+    ["a recovery doc with a numeric recoveryId", learnerDoc("recovery", { recoveryId: 7 })],
+    ["a recovery doc with a client processedAt", learnerDoc("recovery", { processedAt: Date.now() })],
+    ["an assistant doc", { ...learnerFields, ...place, kind: "assistant", userText: "the answer", createdAt: serverTime() }],
+    ["a delivery doc", { ...learnerFields, ...place, kind: "delivery", createdAt: serverTime() }],
+  ];
+  it.each(otherDenials)("DENIES %s", async (_label, doc) => {
+    await firebase.assertFails(create(learner, doc));
+  });
+
+  it.each(["retry", "continue", "new_session"])("ALLOWS a recovery doc whose action is %s", async (action) => {
+    await firebase.assertSucceeds(create(learner, learnerDoc("recovery", { action })));
+  });
+
+  it("DENIES a parent create", async () => {
+    await firebase.assertFails(learner.firestore().doc(offeringPath()).set({ ...learnerFields }));
+  });
+
+  it("DENIES docs under activities paths below the offering", async () => {
+    await firebase.assertFails(learner.firestore()
+      .doc(`${offeringPath()}/activities/14384/messages/m-${learnerCounter++}`).set(learnerDoc("user")));
+    await firebase.assertFails(learner.firestore()
+      .doc(`${offeringPath()}/activities/14384/pages/164319/messages/m-${learnerCounter++}`).set(learnerDoc("user")));
+  });
+
+  it("DENIES an update of the learner's own message", async () => {
+    const path = learnerMessagePath();
+    await firebase.assertSucceeds(create(learner, learnerDoc("user"), path));
+    await firebase.assertFails(learner.firestore().doc(path).update({ text: "edited" }));
+  });
+
+  // AP writes a reply's final receipt at a fixed id so that, of two tabs deciding the same reply,
+  // only the first write lands.
+  it("DENIES a second set of a receipt at the same id", async () => {
+    const path = `${offeringPath()}/messages/reply-${learnerCounter++}-final`;
+    await firebase.assertSucceeds(create(learner, learnerDoc("receipt", { status: "rendered" }), path));
+    await firebase.assertFails(create(learner, learnerDoc("receipt", { status: "stale" }), path));
+  });
+});
+
+describe("chat rules: learner path reads and backend-only docs", () => {
+  let learner;
+  beforeAll(() => { learner = learnerTokenApp(); });
+  afterAll(async () => { await Promise.all(firebase.apps().map((app) => app.delete())); });
+
+  it("ALLOWS reading a missing parent", async () => {
+    const snap = await firebase.assertSucceeds(learner.firestore().doc(offeringPath(LEARNER_UID, "missing-1")).get());
+    expect(snap.exists).toBe(false);
+  });
+
+  it("ALLOWS AP's owner query over an admin-written reply", async () => {
+    const offering = `owner-query-${learnerCounter++}`;
+    const messages = `${offeringPath(LEARNER_UID, offering)}/messages`;
+    await adminDb().collection(messages).add({ ...learnerFields, kind: "assistant", userText: "a hint", createdAt: 2 });
+    const snap = await firebase.assertSucceeds(learner.firestore().collection(messages)
+      .where("platform_user_id", "==", "1234")
+      .where("platform_id", "==", PLATFORM_ID)
+      .orderBy("createdAt").get());
+    expect(snap.size).toBe(1);
+  });
+
+  it("DENIES a classmate and an anonymous reader the parent and its messages", async () => {
+    const offering = `foreign-read-${learnerCounter++}`;
+    const parent = offeringPath(LEARNER_UID, offering);
+    const reply = `${parent}/messages/a-1`;
+    await adminDb().doc(parent).set({ ...learnerFields, status: "idle" });
+    await adminDb().doc(reply).set({ ...learnerFields, kind: "assistant", userText: "a hint", createdAt: 2 });
+    const classmate = learnerTokenApp({ uid: "classmate-uid", platform_user_id: 9999 });
+    for (const app of [classmate, anonApp()]) {
+      await firebase.assertFails(app.firestore().doc(parent).get());
+      await firebase.assertFails(app.firestore().doc(reply).get());
+    }
+  });
+
+  it("DENIES the owner reading or writing the session doc and the learner class doc", async () => {
+    const session = `${offeringPath()}/server/session`;
+    const classDoc = `sources/example.com/chats/${LEARNER_UID}/classes/ctx-1`;
+    await adminDb().doc(session).set({ ...learnerFields, provider: "openai" });
+    await adminDb().doc(classDoc).set({ owner: learnerFields, learnerId: "ap-1" });
+    await firebase.assertFails(learner.firestore().doc(session).get());
+    await firebase.assertFails(learner.firestore().doc(session).set({ provider: "x" }));
+    await firebase.assertFails(learner.firestore().doc(classDoc).get());
+    await firebase.assertFails(learner.firestore().doc(classDoc).set({ learnerId: "ap-2" }));
+  });
+
+  it("DENIES reading and writing config/chatAssistants and a chatWakes doc", async () => {
+    await adminDb().doc("config/chatAssistants").set({ entries: [] });
+    await adminDb().doc("chatWakes/w1").set({ conversation: {} });
+    await firebase.assertFails(learner.firestore().doc("config/chatAssistants").get());
+    await firebase.assertFails(learner.firestore().doc("chatWakes/w1").get());
+    await firebase.assertFails(learner.firestore().doc("config/chatAssistants").set({ entries: [] }));
+    await firebase.assertFails(learner.firestore().doc("chatWakes/w2").set({ conversation: {} }));
   });
 });
