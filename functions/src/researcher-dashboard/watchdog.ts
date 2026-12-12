@@ -1,5 +1,5 @@
 import { MAXIMUM_DURATION_SECONDS, reason, VmDoc, VmStepError, wakeSuspended } from "./ensure-vm"
-import { resultPath, runnerPath, vmPath } from "./firestore-paths"
+import { packageKey, resultPath, runnerPath, vmPath } from "./firestore-paths"
 import { MicrovmApi } from "./microvm"
 import { prune, readQueue, runningOn, toMillis, withStanding } from "./queue"
 import { Db, DocRef, Researcher, Transaction } from "./run-package"
@@ -22,8 +22,15 @@ export const BUDGET_MS = 30 * 1000
 // Past this, every VM that could have claimed work queued before it is gone
 export const VM_LIFE_MS = MAXIMUM_DURATION_SECONDS * 1000 + MARGIN_MS
 
+// researcher-dashboard's app/src/shell/errors.ts recognizes these by their opening words, so a
+// change to how one starts needs the matching change there
 export const MACHINE_STOPPED = "The machine running it stopped before the run finished; run it again."
 export const NOT_CLAIMED = "No VM took this package before its VM's life ended; run it again"
+export const NOT_STARTED = "The machine for this run stopped before the run could start; run it again."
+// run-package queues work and then claims a launch in the same request, inside the function's
+// 60-second timeout; a queue submitted to more recently than this may still have a launch coming,
+// including for work already queued, whose result that submission leaves as it was
+export const QUEUE_SETTLE_MS = 2 * 60 * 1000
 
 // A VM being terminated may still run its /terminate hook, which writes the run's result itself
 const GONE = [null, "TERMINATED"]
@@ -72,12 +79,16 @@ const researcher = (portal: string, platformUserId: string): Researcher =>
 interface RunnerDoc {
   microvm_id?: unknown
   state?: unknown
+  error?: unknown
   current_package?: { class_hash?: unknown; package_key?: unknown } | null
   updated_at?: unknown
 }
 
 const isHeartbeat = (value: unknown): value is number =>
   Number.isInteger(value) && (value as number) >= HEARTBEAT_MIN_SECONDS && (value as number) <= HEARTBEAT_MAX_SECONDS
+
+// What failing a result writes, merged over it so `previous` and the rest are kept
+const failure = (error: string, now: unknown) => ({ status: "failed", error, finished_at: now, updated_at: now })
 
 const isTerminal = (runner: RunnerDoc | undefined) => TERMINAL_RUNNER_STATES.includes(runner?.state as string)
 
@@ -236,8 +247,8 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<string[]> {
   }
 
   // The VMs that can still exist: idle ones, suspended ones with work queued behind the suspend,
-  // which are resumed, or terminated when on an older image version, and gone ones whose runner
-  // document still claims a session
+  // which are resumed, or terminated when on an older image version, and gone ones, whose runner
+  // document still claims a session and whose queued work no VM will now take
   for (const vm of await deps.queries.vmsLaunchedAfter(started - VM_LIFE_MS)) {
     if (!inBudget()) {
       break
@@ -262,11 +273,31 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<string[]> {
           : undefined
         const currentRunning = currentResult?.status === "running" && currentResult.microvm_id === vm.microvmId
         const q = await readQueue(deps.db, tx, who)
+        // Undefined unless the VM is gone, so no other VM's queued work is failed
+        const recorded = gone
+          ? (await tx.get(deps.db.doc(vmPath(vm.portal, vm.platformUserId)))).data() as VmDoc | undefined
+          : undefined
         prune(tx, q)
         const ended = gone && endRunner(tx, runnerRef, runner, vm.microvmId, now)
-        return { q, runner, currentRunning, ended }
+        const settled = started - QUEUE_SETTLE_MS
+        const notStarted = recorded?.microvm_id === vm.microvmId && !((recorded.launching_until ?? 0) > deps.now())
+          && !(toMillis(q.work?.updated_at) >= settled)
+          ? q.entries.filter(e => e.result?.status === "queued" && toMillis(e.result.updated_at) < settled)
+          : []
+        // A runner that wrote itself failed on this VM said why it stopped
+        const why = runner?.microvm_id === vm.microvmId && runner.state === "failed" && typeof runner.error === "string" && runner.error.trim()
+          ? `${NOT_STARTED} ${runner.error.trim()}`
+          : NOT_STARTED
+        for (const { entry } of notStarted) {
+          tx.set(deps.db.doc(resultPath(vm.portal, entry.class_hash, vm.platformUserId, packageKey(entry.identity))),
+            failure(why, now), { merge: true })
+        }
+        return { q, runner, currentRunning, ended, notStarted: notStarted.map(e => e.entry) }
       })
       if (gone) {
+        for (const entry of seen.notStarted) {
+          act("watchdog.result_failed", { ...data, classHash: entry.class_hash, packageKey: packageKey(entry.identity), cause: "not_started" })
+        }
         if (seen.ended) {
           act("watchdog.runner_terminated", { ...data, state })
         }
@@ -290,8 +321,8 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<string[]> {
           if (wake === "resumed") {
             act("watchdog.vm_resumed", { ...data, queued })
           } else if (wake === "replace" && inBudget()) {
-            // The watchdog cannot launch, so the queued work waits for the next run request; the
-            // runner document is marked terminated once the VM is gone
+            // The watchdog cannot launch; once the VM is gone a later pass marks the runner document
+            // terminated and fails the queued work, which the researcher can run again
             try {
               await deps.microvms.terminate(vm.microvmId)
               act("watchdog.vm_terminated", { ...data, reason: "old_image" })
@@ -353,7 +384,7 @@ export async function failResult(
     if (launchedBefore !== undefined && (toMillis(vm?.launched_at) >= launchedBefore || (vm?.launching_until ?? 0) > deps.now())) {
       return { failed: false, runnerEnded: false }
     }
-    tx.set(ref, { status: "failed", error, finished_at: now, updated_at: now }, { merge: true })
+    tx.set(ref, failure(error, now), { merge: true })
     return { failed: true, runnerEnded: goneVm !== undefined && endRunner(tx, runnerRef, runner, goneVm, now) }
   })
 }

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "fs"
 import { join } from "path"
 import { FakeDb } from "../test/researcher-dashboard-fake-db"
-import { IDLE_SWEEP_MS, MACHINE_STOPPED, NOT_CLAIMED, runWatchdog, StaleResult, WatchdogDeps } from "./watchdog"
+import { IDLE_SWEEP_MS, MACHINE_STOPPED, NOT_CLAIMED, NOT_STARTED, QUEUE_SETTLE_MS, runWatchdog, StaleResult, WatchdogDeps } from "./watchdog"
 
 const PORTAL = "learn_portal_staging_concord_org"
 const ROOT = `researcher_dashboard/${PORTAL}`
@@ -589,7 +589,9 @@ describe("idle and suspended VMs", () => {
       expect(deps.microvms.resume).not.toHaveBeenCalled()
     })
 
-    it("terminates a suspended VM with work queued, writing nothing, and leaves its runner document to the next pass", async () => {
+    it("terminates a suspended VM with work queued, writing nothing, and on the next pass marks its runner document terminated and fails the work queued behind it", async () => {
+      db.docs.set(WORK, { packages: [queued("users/1/q")], updated_at: NOW - 30 * MIN })
+      db.docs.set(`${ROOT}/classes/${CLASS}/researchers/42/results/users__1__q`, { status: "queued", updated_at: NOW - 30 * MIN })
       db.docs.set(`${ROOT}/runners/42`, { microvm_id: "vm-1", state: "suspended", current_package: null, queue: [{ class_hash: CLASS, package_key: "users__1__q" }] })
       const before = JSON.stringify([...db.docs.entries()])
 
@@ -600,8 +602,9 @@ describe("idle and suspended VMs", () => {
       expect(JSON.stringify([...db.docs.entries()])).toBe(before)
 
       states["vm-1"] = "TERMINATED"
-      expect(await runWatchdog(deps)).toEqual(["watchdog.runner_terminated"])
+      expect(await runWatchdog(deps)).toEqual(["watchdog.result_failed", "watchdog.runner_terminated"])
       expect(db.read(`${ROOT}/runners/42`)).toMatchObject({ state: "terminated", queue: [{ class_hash: CLASS, package_key: "users__1__q" }] })
+      expect(db.read(`${ROOT}/classes/${CLASS}/researchers/42/results/users__1__q`)).toMatchObject({ status: "failed", error: NOT_STARTED })
     })
 
     it("resumes a VM that a running result names", async () => {
@@ -727,6 +730,118 @@ describe("idle and suspended VMs", () => {
       db.docs.set(RUNNER, { microvm_id: "vm-2", state: "starting" })
       expect(await runWatchdog(deps)).toEqual([])
       expect(db.read(RUNNER)).toEqual({ microvm_id: "vm-2", state: "starting" })
+    })
+
+    describe("queued work behind it", () => {
+      const KEY = "users__1__q"
+      const Q = `${ROOT}/classes/${CLASS}/researchers/42/results/${KEY}`
+      const REASON = "Saved data could not be restored: ran out of time."
+      const entry = (identity: string, classHash = CLASS) => ({ identity, version: "1", checksum: "c", catalog_id: 1, class_hash: classHash })
+      beforeEach(() => {
+        states["vm-1"] = "TERMINATED"
+        db.docs.set(`${ROOT}/vms/42`, { microvm_id: "vm-1" })
+        db.docs.set(RUNNER, { microvm_id: "vm-1", state: "starting" })
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q")], scopes: {} })
+        db.docs.set(Q, { status: "queued", updated_at: NOW - 30 * MIN, platform_id: "p", previous: { summary: "earlier" } })
+      })
+
+      it.each<[string, string | null]>([["TERMINATED", "TERMINATED"], ["not known", null]])("fails it at once when the VM is %s", async (_, state) => {
+        states["vm-1"] = state
+        expect(await runWatchdog(deps)).toEqual(["watchdog.result_failed", "watchdog.runner_terminated"])
+        expect(db.read(Q)).toEqual({ status: "failed", error: NOT_STARTED, finished_at: TS, updated_at: TS, platform_id: "p", previous: { summary: "earlier" } })
+        logged("watchdog.result_failed", { cause: "not_started", classHash: CLASS, packageKey: KEY, microvmId: "vm-1" })
+      })
+
+      it("fails every queued entry, in every class, and leaves done and running ones", async () => {
+        const other = "c".repeat(48)
+        const queued2 = `${ROOT}/classes/${other}/researchers/42/results/users__1__r`
+        const done = `${ROOT}/classes/${CLASS}/researchers/42/results/users__1__d`
+        const running = `${ROOT}/classes/${CLASS}/researchers/42/results/users__1__g`
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q"), entry("users/1/r", other), entry("users/1/d"), entry("users/1/g")], scopes: {} })
+        db.docs.set(queued2, { status: "queued", updated_at: NOW - 30 * MIN })
+        db.docs.set(done, { status: "done", updated_at: NOW - 30 * MIN })
+        db.docs.set(running, { status: "running", updated_at: NOW - MIN, microvm_id: "vm-1" })
+        expect(await runWatchdog(deps)).toEqual(["watchdog.result_failed", "watchdog.result_failed", "watchdog.runner_terminated"])
+        logged("watchdog.result_failed", { cause: "not_started", classHash: CLASS, packageKey: KEY })
+        logged("watchdog.result_failed", { cause: "not_started", classHash: other, packageKey: "users__1__r" })
+        expect(db.read(Q)).toMatchObject({ status: "failed", error: NOT_STARTED })
+        expect(db.read(queued2)).toMatchObject({ status: "failed", error: NOT_STARTED })
+        expect(db.read(done)).toEqual({ status: "done", updated_at: NOW - 30 * MIN })
+        expect(db.read(running)).toEqual({ status: "running", updated_at: NOW - MIN, microvm_id: "vm-1" })
+      })
+
+      it("fails it with the reason of a runner document already failed on the VM, which it leaves", async () => {
+        db.docs.set(RUNNER, { microvm_id: "vm-1", state: "failed", error: REASON, updated_at: "<earlier>" })
+        expect(await runWatchdog(deps)).toEqual(["watchdog.result_failed"])
+        expect(db.read(Q)).toMatchObject({ status: "failed", error: `${NOT_STARTED} ${REASON}` })
+        expect(db.read(RUNNER)).toEqual({ microvm_id: "vm-1", state: "failed", error: REASON, updated_at: "<earlier>" })
+      })
+
+      it.each<[string, Record<string, unknown>]>([
+        ["failed on another VM", { microvm_id: "vm-0", state: "failed", error: REASON }],
+        ["terminated with a stale error", { microvm_id: "vm-1", state: "terminated", error: REASON }],
+        ["failed with a blank error", { microvm_id: "vm-1", state: "failed", error: "  " }]
+      ])("adds no reason from a runner document %s", async (_, runner) => {
+        db.docs.set(RUNNER, runner)
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "failed", error: NOT_STARTED })
+      })
+
+      it.each(["PENDING", "RUNNING", "TERMINATING", "SUSPENDING", "SUSPENDED"])("leaves it while the VM is %s", async state => {
+        states["vm-1"] = state
+        const actions = await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+        if (state === "SUSPENDED") {
+          expect(actions).toEqual(["watchdog.vm_resumed"])
+        }
+      })
+
+      it("leaves it once another VM is recorded", async () => {
+        db.docs.set(`${ROOT}/vms/42`, { microvm_id: "vm-2" })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+      })
+
+      it("leaves it while a launch is under way, and fails it once that claim has lapsed", async () => {
+        db.docs.set(`${ROOT}/vms/42`, { microvm_id: "vm-1", launching_until: NOW + 30 * SEC })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+        db.docs.set(`${ROOT}/vms/42`, { microvm_id: "vm-1", launching_until: NOW - SEC })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "failed" })
+      })
+
+      it("leaves work queued within the settle period, and fails it past it", async () => {
+        db.docs.set(Q, { status: "queued", updated_at: NOW - QUEUE_SETTLE_MS + 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+        db.docs.set(Q, { status: "queued", updated_at: NOW - QUEUE_SETTLE_MS - 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "failed" })
+      })
+
+      it("leaves it while the queue was submitted to within the settle period, as a request to run it again does", async () => {
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q")], scopes: {}, updated_at: NOW - QUEUE_SETTLE_MS + 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "queued" })
+        db.docs.set(`${ROOT}/work/42`, { packages: [entry("users/1/q")], scopes: {}, updated_at: NOW - QUEUE_SETTLE_MS - 1 })
+        await runWatchdog(deps)
+        expect(db.read(Q)).toMatchObject({ status: "failed" })
+      })
+
+      it("fails nothing on the next pass, which prunes the failed entry from the queue", async () => {
+        await runWatchdog(deps)
+        const failed = db.read(Q)
+        expect(await runWatchdog(deps)).toEqual([])
+        expect(db.read(Q)).toEqual(failed)
+        expect(db.read(`${ROOT}/work/42`)).toMatchObject({ packages: [] })
+      })
+
+      it("writes nothing for an entry with no result", async () => {
+        db.docs.delete(Q)
+        expect(await runWatchdog(deps)).toEqual(["watchdog.runner_terminated"])
+        expect(db.read(Q)).toBeUndefined()
+      })
     })
 
     it.each(["terminated", "failed"])("does not rewrite a runner document already %s, nor log", async runnerState => {
