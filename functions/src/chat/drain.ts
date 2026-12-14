@@ -551,6 +551,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       lastProcessedCreatedAt: last.get("createdAt"),
       lastProcessedMessageId: last.id,
       delivery: admin.firestore.FieldValue.delete(),
+      // an old per-page parent's OpenAI state, which the session write in this batch holds
+      conversationId: admin.firestore.FieldValue.delete(),
+      promptInstalled: admin.firestore.FieldValue.delete(),
     }, { merge: true });
     await writeBatch.commit();
 

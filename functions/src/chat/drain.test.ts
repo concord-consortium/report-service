@@ -444,6 +444,10 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const session = (await parentRef.collection("server").doc("session").get()).data() as any;
     expect(session.providerState.openai.pages[`${activityId}/${pageId}`].conversationId).toBe("conv_legacy");
     expect(session).toMatchObject({ conversationType: "anonymous", activityId, pageId, provider: "openai" });
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent).toHaveProperty("lastProcessedMessageId", "u1");
+    expect(parent).not.toHaveProperty("conversationId");
+    expect(parent).not.toHaveProperty("promptInstalled");
     expect((await db.collection("sources/s/chats/k/classes").get()).empty).toBe(true);
     const [reply] = await assistantDocs(messagesCol);
     expect(reply).toMatchObject({ activityId, pageId, sourceMessageId: "u1", run_key: "anon-run-0123456789" });
