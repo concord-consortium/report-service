@@ -4,16 +4,12 @@ import * as fs from "fs";
 import * as admin from "firebase-admin";
 import * as path from "path";
 
-import { AssistantConfigDoc, indexAssistants } from "../assistants";
-import { learnerConversation, legacyConversation } from "../conversation";
+import { legacyConversation } from "../conversation";
 import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
-import { HandlerDeps, handleMessageCreate, handleWake } from "../handle-create";
-import { ChatTurn, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "../provider";
+import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { createFlClient } from "./client";
-import { createForeverLearningProvider } from "./provider";
-import { LeaseBudget } from "./lease";
+import { BASE, FIXTURES, assistants, entry, fakeOpenAI, flHarness, serveActivities, ts } from "./emulator-harness";
 import { FlStub, startFlStub } from "./stub";
 import { validateContext } from "./validate";
 
@@ -22,62 +18,10 @@ const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(30000);
 
-const FIXTURES = path.join(__dirname, "__fixtures__");
-const realFetch: typeof fetch = globalThis.fetch.bind(globalThis);
-const SEQUENCE_URL = "https://authoring.concord.org/sequences/855";
-const ts = (ms: number) => admin.firestore.Timestamp.fromMillis(ms);
-const BASE = 1_700_000_000_000;
-
-const entry = (id: string, provider: string, over: Record<string, unknown> = {}) => ({
-  id, enabled: true, provider, intro: null, view: "page" as const, studentCanChooseView: false,
-  forwardLogsWhileClosed: true, ...over,
-});
-const assistants = (flOver: Record<string, unknown> = {}): AssistantConfigDoc => ({
-  assistants: [entry("wildfire-855", "foreverlearning", flOver), entry("plain", "openai")],
-  resources: [
-    { key: "authoring.concord.org/activities/14384", assistantId: "wildfire-855" },
-    { key: "authoring.concord.org/activities/14385", assistantId: "wildfire-855" },
-    { key: "authoring.concord.org/activities/999", assistantId: "plain" },
-  ],
-});
-
-// Serves the committed activity JSON for authoring URLs and passes everything else to the network.
-const serveActivities = () => {
-  const g = globalThis as any;
-  const previous = g.fetch;
-  g.fetch = async (url: string, init?: RequestInit) => {
-    const id = /^https:\/\/authoring\.concord\.org\/api\/v1\/activities\/(\d+)\.json$/.exec(url)?.[1];
-    if (id) {
-      const file = path.join(FIXTURES, `activity-${id}.json`);
-      return fs.existsSync(file)
-        ? new Response(fs.readFileSync(file, "utf8"), { status: 200, headers: { "Content-Type": "application/json" } })
-        : new Response("", { status: 404 });
-    }
-    return realFetch(url, init);
-  };
-  return () => {
-    g.fetch = previous;
-  };
-};
-
-const fakeOpenAI = () => {
-  const turns: ChatTurn[] = [];
-  const provider: TutorProvider = {
-    id: "openai",
-    recover: noDeliveryRecovery,
-    processTurn: async turn => {
-      turns.push(turn);
-      return { reply: turn.unit.kind === "user" ? { userText: "openai" } : null, state: {} };
-    },
-  };
-  return { provider, turns };
-};
-
 describeEmu("the ForeverLearning provider [emulator]", () => {
   let db: admin.firestore.Firestore;
   let stub: FlStub;
   let restoreFetch: () => void;
-  let n = 0;
 
   beforeAll(() => {
     if (!admin.apps.length) {
@@ -98,56 +42,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     clearCatalogCache();
   });
 
-  const clientFor = (opts: { chatTimeoutMs?: number } = {}) =>
-    createFlClient({ baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: realFetch, ...opts });
-
-  const depsFor = (opts: {
-    chatTimeoutMs?: number; config?: AssistantConfigDoc; openai?: TutorProvider; newBudget?: () => LeaseBudget;
-  } = {}) => {
-    const provider = createForeverLearningProvider({ client: clientFor(opts), db, newBudget: opts.newBudget });
-    const deps: HandlerDeps = {
-      providers: () => createProviderRegistry({
-        foreverlearning: () => provider,
-        openai: () => opts.openai ?? fakeOpenAI().provider,
-      }),
-      loadAssistants: async () => indexAssistants(opts.config ?? assistants()),
-    };
-    return { deps, provider };
-  };
-
-  // One student, so every offering below shares the student's class doc.
-  const student = () => {
-    const uid = `fl-uid-${n++}`;
-    const classRef = db.doc(`sources/s/chats/${uid}/classes/class-a`);
-    let at = BASE;
-    const offering = (offeringId: string) => {
-      const conversation = learnerConversation({ source: "s", uid, offeringId });
-      const parentRef = db.doc(conversation.parentPath);
-      const messagesCol = parentRef.collection("messages");
-      const owner = {
-        platform_id: "https://portal.concord.org", platform_user_id: "1234", context_id: "class-a",
-        resource_link_id: offeringId,
-      };
-      const docFor = (kind: "user" | "log", activityId: number, pageId: number, text = "Why does wind matter?") => {
-        at += 1;
-        return {
-          ...owner, kind, createdAt: ts(at), activityId, pageId, pageVisitId: `pv-${pageId}`, activityUrl: SEQUENCE_URL,
-          ...(kind === "user" ? { text } : { action: "SimulationStarted" }),
-        };
-      };
-      const send = async (id: string, activityId = 14384, pageId = 164319, kind: "user" | "log" = "user") => {
-        await messagesCol.doc(id).set(docFor(kind, activityId, pageId));
-        return messagesCol.doc(id).get();
-      };
-      return { conversation, parentRef, messagesCol, owner, docFor, send };
-    };
-    return { uid, classRef, offering };
-  };
-
-  const chats = () => stub.requests.filter(r => r.route === "chat");
-  const bodyOf = (r: { body: string }) => JSON.parse(r.body);
-  const replies = async (messagesCol: admin.firestore.CollectionReference) =>
-    (await messagesCol.where("kind", "==", "assistant").orderBy("createdAt").get()).docs;
+  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-uid");
 
   it("answers a typed message on a sequence page with one prepare and one chat", async () => {
     const { classRef, offering } = student();

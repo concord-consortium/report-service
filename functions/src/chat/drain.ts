@@ -9,7 +9,7 @@ import * as admin from "firebase-admin";
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
-import { RecordedDelivery, deliveryFence, recordFailure, recordPending } from "./delivery";
+import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { STALE_LOCK_MS } from "./fl/constants";
 import { DeliveryFailure } from "./fl/errors";
@@ -28,7 +28,7 @@ import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session"
 // queue is empty. The idle branch handles this with an explicit window-saturation guard (scan past a
 // full block instead of going idle), so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS
 // relationship.
-const DRAIN_BATCH = 200;
+export const DRAIN_BATCH = 200;
 // Safety valve against a pathological drain loop: an invocation runs at most this many provider turns.
 const MAX_DRAIN_TURNS = 100;
 // Steps that call no provider (stepped-over docs, recovery controls, scans past non-pending docs) have
@@ -234,8 +234,43 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return disposition;
   };
 
+  // Set once a turn succeeds or a provider accepts a recovery control. A drain with neither (a late trigger
+  // for a doc an earlier drain already handled, a rejected control, or only stepped-over docs) leaves the
+  // parent's error in place.
+  let worked = false;
+
+  // While a recorded delivery failure holds the queue, its recovery controls are the only docs that
+  // run: each is taken in order from behind the held turns, until one clears the delivery.
+  let parentHeld: Record<string, any> = p0;
+  let scan = lastSnap;
+  while (parentHeld.delivery) {
+    const window = await afterCursorQuery(scan).get();
+    const control = window.docs.find(d => d.get("kind") === "recovery" && d.get("processedAt") === undefined);
+    if (control) {
+      if (owned(control)) {
+        if (await recover(control) === "accepted") {
+          worked = true;
+        }
+      } else {
+        await consumeControl(control, "stale_or_invalid");
+      }
+      parentHeld = (await parentRef.get()).data() ?? {};
+      scan = control;
+    } else if (window.docs.length === DRAIN_BATCH) {
+      scan = window.docs[window.docs.length - 1];
+    } else {
+      break;
+    }
+  }
+  // A control that consumed the failed turn moved the cursor past it.
+  if (parentHeld.lastProcessedMessageId && parentHeld.lastProcessedMessageId !== p0.lastProcessedMessageId) {
+    const cursorSnap = await messagesCol.doc(parentHeld.lastProcessedMessageId).get();
+    if (cursorSnap.exists) {
+      lastSnap = cursorSnap as MsgSnap;
+    }
+  }
   // A recorded delivery failure holds every later message until it is resolved.
-  if (await deliveryFence(ctx, p0) === "held") {
+  if (await deliveryFence(ctx, parentHeld) === "held") {
     return;
   }
 
@@ -246,10 +281,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
-  // Set once a turn succeeds or a provider accepts a recovery control. A drain with neither (a late trigger
-  // for a doc an earlier drain already handled, a rejected control, or only stepped-over docs) leaves the
-  // parent's error in place.
-  let worked = false;
   // User turns each provider has run in this invocation. Log units never count: a provider can take
   // them in without calling anything.
   const turns = new Map<string, number>();
@@ -322,8 +353,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
 
     const head = pending[0];
-    // The persisted cursor stays put: a control changes no cursor, and once consumed it is no
-    // longer pending, so a later drain scans past it.
+    // Once consumed, a control is no longer pending, so a later drain scans past it.
     if (head.get("kind") === "recovery") {
       if (owned(head)) {
         if (await recover(head) === "accepted") {
@@ -396,6 +426,12 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         || (session.assistantId ?? null) !== (assistant?.id ?? null);
       calledProviderId = providerId;
       providerTurns++;
+      const turnState = matchChanged ? {} : session.providerState?.[providerId] ?? {};
+      const deliverySession: DeliverySession = {
+        fields: { ...sessionIdentity(conversation), owner, assistantId: assistant?.id ?? null, provider: providerId },
+        providerId,
+        state: turnState,
+      };
       const result = await asProviderError(() => provider.processTurn({
         conversation,
         unit,
@@ -405,14 +441,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         owner,
         parent: parentNow,
         session,
-        state: matchChanged ? {} : session.providerState?.[providerId] ?? {},
+        state: turnState,
         learner: learnerNow && {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
-        markPending: requestId => recordPending(ctx, unit, requestId),
+        markPending: requestId => recordPending(ctx, unit, deliverySession, requestId),
       }));
-      committed = { place, assistant, providerId, result, learnerNow };
+      committed = { place, assistant, providerId, result, learnerNow, deliverySession };
     } catch (e) {
       // A failed delivery is recorded for the student to recover, never stepped over or retried here.
       if (e instanceof DeliveryFailure) {
@@ -449,7 +485,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
     const {
       place: turnPlace, assistant: turnAssistant, providerId: turnProviderId, result: turnResult,
-      learnerNow: turnLearner,
+      learnerNow: turnLearner, deliverySession: { fields: sessionFields },
     } = committed;
 
     lastSnap = last;
@@ -497,12 +533,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         writeBatch.update(noticeRef, { resolved: true, resolution: turnResult.resolvesNotice.resolution });
       }
     }
-    const sessionFields = {
-      ...sessionIdentity(conversation),
-      owner,
-      assistantId: turnAssistant?.id ?? null,
-      provider: turnProviderId,
-    };
     addSessionWrite(writeBatch, sessionDocRef, sessionFields, turnProviderId, turnResult.state);
     if (turnLearner && turnResult.learnerState) {
       addLearnerStateWrite(writeBatch, turnLearner.ref, turnProviderId, turnResult.learnerState);

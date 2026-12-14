@@ -6,7 +6,7 @@
 
 ## Implementation Plan
 
-The plan builds on REPORT-213's code, which this branch sits on (local branch `REPORT-213`; the "Chat tutor" section of `functions/README.md` describes it), all under `functions/src/chat/`: `codes.ts` (`ChatErrorCode`, `ChatTurnError`, `errorCodeOf`, `asProviderError`), `owner.ts` (`pickOwnerFields`, `sameOwner`), `conversation.ts` (`Conversation`, `placeOf`), `session.ts` (`SessionDoc`, `sessionRef`, `addSessionWrite`), `learner.ts` (`learnerRef`, `ensureLearner`, `providerStateWrite`), `provider.ts` (`TutorProvider`, `ChatTurn`, `TurnResult`, `RecoveryRequest`, `RecoveryResult`, `createProviderRegistry`), `assistants.ts` (`resolveAssistant`), `normalize.ts` (`normalizeResourceUrl`, `activityKey`), `find-page.ts`, `handle-create.ts` (`handleMessageCreate`, `handleWake`, and `lockAndDrain(conversation, ownerFields, deps, trigger, recovery?)`), `recovery.ts` (`runRecovery`, `consumeControl`) and `drain.ts` (`processAndDrain`, `acquireLock`, the per-provider turn cap with `chatTutorWake`). Where this plan changes one of those files it says so; everything new lives under `functions/src/chat/fl/`. Code follows the repo's brace style (every `if` and `return` in braces).
+The plan builds on REPORT-213's code, which this branch sits on (local branch `REPORT-213`; the "Chat tutor" section of `functions/README.md` describes it), all under `functions/src/chat/`: `codes.ts` (`ChatErrorCode`, `ChatTurnError`, `errorCodeOf`, `asProviderError`), `owner.ts` (`pickOwnerFields`, `sameOwner`), `conversation.ts` (`Conversation`, `placeOf`), `session.ts` (`SessionDoc`, `sessionRef`, `addSessionWrite`), `learner.ts` (`learnerRef`, `ensureLearner`, `providerStateWrite`), `provider.ts` (`TutorProvider`, `ChatTurn`, `TurnResult`, `RecoveryRequest`, `RecoveryResult`, `createProviderRegistry`), `assistants.ts` (`resolveAssistant`), `normalize.ts` (`normalizeResourceUrl`, `activityKey`), `find-page.ts`, `handle-create.ts` (`handleMessageCreate`, `handleWake`, and `lockAndDrain(conversation, ownerFields, deps, trigger)`), `recovery.ts` (`runRecovery`, `consumeControl`) and `drain.ts` (`processAndDrain`, `acquireLock`, the per-provider turn cap with `chatTutorWake`, and recovery controls taken in the loop in `createdAt` order with the turns, a control unconsumed until it has `processedAt`). Where this plan changes one of those files it says so; everything new lives under `functions/src/chat/fl/`. Code follows the repo's brace style (every `if` and `return` in braces).
 
 Run the unit tests with `cd functions && npx jest <file>`; the emulator tests (`*.emulator.test.ts`, as REPORT-213's) with `npx firebase emulators:exec --only firestore "cd functions && npx jest <file>"`.
 
@@ -333,7 +333,7 @@ export interface ChatTurn {
 ```
 
 `drain.ts`:
-- **Fence (R25).** After `runRecovery`, the parent is read again (REPORT-213's drain re-reads only the session there, `drain.ts:213-214`, and a control's effects change the parent's `delivery`), and `deliveryFence(parent)`: no `delivery` lets the loop run; a `delivery` whose `code` is `REQUEST_PENDING` (a drain that died after dispatch, whose lock was reclaimed) is turned into a recorded `unknown` failure with `DELIVERY_UNCONFIRMED` for its `messageId` and the drain returns (unless that message no longer exists: then there is nothing to recover, so the `delivery` is deleted and the drain runs); any other `delivery` leaves the queue untouched and the drain settles the parent to `status: "error"` (the row stays) and returns.
+- **Fence (R25).** Before the loop, `deliveryFence(parent)` on the parent the drain read at its start (the Recovery step first runs a held queue's recovery controls and fences on the parent as they leave it): no `delivery` lets the loop run; a `delivery` whose `code` is `REQUEST_PENDING` (a drain that died after dispatch, whose lock was reclaimed) is turned into a recorded `unknown` failure with `DELIVERY_UNCONFIRMED` for its `messageId` and the drain returns (unless that message no longer exists: then there is nothing to recover, so the `delivery` is deleted and the drain runs); any other `delivery` leaves the queue untouched and the drain settles the parent to `status: "error"` (the row stays) and returns.
 - **Reset (R2).** `state` passed to `processTurn` is `{}` when `session.provider !== providerId || (session.assistantId ?? null) !== (assistant?.id ?? null)`, and the session's `providerState[providerId]` is replaced by the result's state as usual.
 - **Commit.** The assistant doc is created with a known id (`const replyRef = messagesCol.doc()`); the batch adds `needsReservation`, `historyOnly` when true, highlight entries as returned, `server/reply-${replyRef.id}` from `replyRecord`, each `serverDocs` entry, the notice update from `resolvesNotice` (left out when that notice does not exist, so a missing notice never costs the reply), and `delivery: FieldValue.delete()` on the parent beside the cursor (a no-op for OpenAI conversations, which never have one).
 - **Failure.** A `DeliveryFailure` from `processTurn` is not a skip: the drain's catch (`drain.ts:344-371`) handles it before its rethrow of non-permanent errors: it calls `recordFailure(ctx, unit, failure)` and throws `RecordedDelivery`, which `lockAndDrain`'s catch (`handle-create.ts:49-57`) logs without writing `status` or `errorCode` (the failure already released the lock; a recovery invocation may own the conversation by then).
@@ -567,6 +567,8 @@ Tests (`provider.emulator.test.ts`, the stub on a random port, a learner convers
 **Files affected**:
 - `functions/src/chat/provider.ts`: `RecoveryResult` gains `effects`.
 - `functions/src/chat/recovery.ts`: applies `effects` in the control's transaction.
+- `functions/src/chat/drain.ts`: a held queue's recovery controls run before the fence; `delivery.ts`: `recordPending` writes the session doc.
+- `functions/src/chat/fl/emulator-harness.ts` (new): the provider and recovery emulator tests' shared setup.
 - `functions/src/chat/fl/provider.ts`: `recover`.
 - `functions/src/chat/fl/recovery.emulator.test.ts` (new).
 
@@ -584,7 +586,11 @@ export interface RecoveryEffects {
 // RecoveryResult gains effects?: RecoveryEffects
 ```
 
-`consumeControl(control, disposition, providerId?, sessionDoc?, state?, learnerDoc?, learnerState?)` gains trailing `parentRef` and `effects` arguments, which `runRecovery` passes (`ctx.parentRef` and `result.effects`), and applies `effects` in its transaction, after its `processedAt` check, so a redelivered control changes nothing twice. The drain then runs as REPORT-213 describes; with the delivery cleared the fence lets it, and the head unit (the failed turn, still before the cursor) goes to `processTurn`, which finds the reservation and resends per its `resend` mode.
+`consumeControl(control, disposition, providerId?, sessionDoc?, state?, learnerDoc?, learnerState?)` gains trailing `parentRef` and `effects` arguments, which `runRecovery` passes (`ctx.parentRef` and, for an accepted control only, `result.effects`), and applies `effects` in its transaction, after its `processedAt` check, so a redelivered control changes nothing twice.
+
+REPORT-213's drain takes recovery controls in its loop, in `createdAt` order with the turns, but a held queue's failed turn sits ahead of the control that recovers it. So while the parent has a `delivery`, the drain first scans the docs after the cursor for unconsumed recovery controls and runs each in order through the loop's own recovery helper (another owner's is consumed `stale_or_invalid`), re-reading the parent after each, until one clears the `delivery` or none is left. When a control moved the cursor (`continue`), the drain's scan starts from the new cursor. Then the fence runs on that parent; with the delivery cleared it lets the drain run, and the head unit (the failed turn, still before the cursor) goes to `processTurn`, which finds the reservation and resends per its `resend` mode.
+
+`runRecovery` hands a control to the session doc's provider, so `recordPending` writes the session doc (identity, owner, assistant entry, provider, and the provider state the turn was given) in the batch that sets the pending `delivery`: the session names ForeverLearning even when the failed turn is the conversation's first, or the first after its match changed. A failure before dispatch (`SESSION_CLOSED`) can only follow a turn that already wrote the session, so `recordFailure` writes none.
 
 `recover(req)` validates the control (owner fields equal the parent's, `recoveryId === parent.delivery.id`, `action` the one C5 offers for `delivery.state`); otherwise `{disposition: "stale_or_invalid"}`. Then, by state:
 - `retryable` + `retry`: `serverDocs: {request: {...reservation, resend: "new_key", noticeId}}`, `clearDelivery`, where `noticeId` is `"delivery-" + delivery.id`; the notice itself is left as it is (R26).
@@ -604,6 +610,9 @@ Tests (`recovery.emulator.test.ts`, the stub):
 - Closed: then `new_session` writes the notice, the head message is sent on a new session, and the queue drains.
 - Retry fails again: a 409 `REQUEST_FAILED`, `retry`, then another 409: two notices, the first unchanged (`resolved: false`), the second `resolved: false` under the new `delivery.id`; a third `retry` that succeeds marks only the second `recovered`.
 - A stale `recoveryId`, a wrong action for the state, and another owner's control are each `stale_or_invalid` with the delivery unchanged.
+- A conversation that moved from OpenAI and whose first ForeverLearning turn fails: its `retry` reaches ForeverLearning and is answered.
+- A stale control queued ahead of a valid one behind the held turn: the first is `stale_or_invalid`, the second `accepted` and consumed after it, and the turn is answered.
+- A control behind more docs than one scan window (`DRAIN_BATCH` log docs queued after the held turn) is found and accepted.
 
 ---
 
@@ -678,10 +687,10 @@ Roles: Commit reviewer, Test writer, Senior Engineer, Contract consumer (AP-156 
 ### Senior Engineer
 
 #### RESOLVED: the fence read a parent from before the recovery
-REPORT-213's drain reads `p0` before `runRecovery` and re-reads only the session afterward. A valid control clears `delivery` in its transaction, so a fence on `p0` would still see the cleared delivery and refuse to drain the very turn the student asked to retry. The seam step now re-reads the parent after `runRecovery` and fences on that.
+A valid control clears `delivery` in its transaction, so a fence on the parent read before it would still see the delivery and refuse to drain the very turn the student asked to retry. The fence reads the parent the held queue's controls leave.
 
 #### RESOLVED: the whole turn could outlast AP's 75-second wait
-With a 60-second chat timeout after up to 38 seconds of fetch, prepare and catalog, the drain could still hold the lock when AP's reply timeout shows the recovery row, and REPORT-213's `lockAndDrain` leaves a control sent then unconsumed (it logs and returns when the lock is held), so the student's "Check for reply" click would do nothing. The timeouts are now 50 seconds for the chat and 5 for every other request (prepare took about 2 s and the rest under 1 s in the probes), the budget is asserted below AP's 75 seconds, and R31 says so. A cold start's few seconds of trigger latency still come before the budget; a click in that window is the case B3 already describes, and the next click works.
+With a 60-second chat timeout after up to 38 seconds of fetch, prepare and catalog, the drain could still hold the lock when AP's reply timeout shows the recovery row, and a control sent then would wait on a turn the student already gave up on. The timeouts are now 50 seconds for the chat and 5 for every other request (prepare took about 2 s and the rest under 1 s in the probes), the budget is asserted below AP's 75 seconds, and R31 says so. A cold start's few seconds of trigger latency still come before the budget; a click in that window is the case B3 already describes, and the next click works.
 
 #### RESOLVED: the closed-session check was stated two ways
 Step 4 of `processTurn` listed two conditions that are one fact under ForeverLearning's one-open-session rule (probe phase 5): a class doc naming a different session means the conversation's closed. It is now one condition.

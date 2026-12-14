@@ -119,8 +119,8 @@ export async function startFlStub(port = 0): Promise<FlStub> {
       const sse = "sseText" in answer ? answer.sseText : read(answer.sse ?? "replays/hosted-new-http-1.sse");
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       if ("cutAfter" in answer) {
-        res.write(sse.slice(0, sse.indexOf("\n\n") + 2));
-        res.destroy();
+        // Destroyed once the first event is flushed, so the client reads it before the connection drops.
+        res.write(sse.slice(0, sse.indexOf("\n\n") + 2), () => setTimeout(() => res.destroy(), 20));
         return;
       }
       res.end(sse);

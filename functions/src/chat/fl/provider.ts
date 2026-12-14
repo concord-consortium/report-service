@@ -6,7 +6,8 @@ import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
 import { findPage } from "../find-page";
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
-import { ChatTurn, TurnResult, TutorProvider, noDeliveryRecovery } from "../provider";
+import { sameOwner } from "../owner";
+import { ChatTurn, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { cachedCatalog } from "./catalog";
 import { FlClient } from "./client";
@@ -36,6 +37,9 @@ const stateOf = (state: Record<string, unknown>): FlConversationState =>
   typeof state.investigationId === "string"
     ? state as unknown as FlConversationState
     : { investigationId: randomUUID(), turn: 0, interval: newInterval(randomUUID()) };
+
+// The one action each delivery state offers; blocked offers none.
+const OFFERED: Record<string, string> = { retryable: "retry", unknown: "retry", failed: "continue", closed: "new_session" };
 
 export interface FlProviderDeps {
   client: FlClient;
@@ -157,9 +161,42 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
     };
   };
 
+  const recover = async (req: RecoveryRequest): Promise<RecoveryResult> => {
+    const control = req.control.data();
+    const delivery = req.parent.delivery;
+    if (!delivery || !sameOwner(req.owner, control) || control.recoveryId !== delivery.id
+        || OFFERED[delivery.state] !== control.action) {
+      return { disposition: "stale_or_invalid" };
+    }
+    const noticeId = `delivery-${delivery.id}`;
+    if (control.action === "retry") {
+      const saved = (await reservationRef(db.doc(req.conversation.parentPath)).get()).data();
+      const resend = delivery.state === "retryable" ? "new_key" : "same_key";
+      return {
+        disposition: "accepted",
+        effects: { clearDelivery: true, ...(saved ? { serverDocs: { request: { ...saved, resend, noticeId } } } : {}) },
+      };
+    }
+    if (control.action === "continue") {
+      return {
+        disposition: "accepted",
+        effects: {
+          clearDelivery: true, advancePastMessageId: delivery.messageId, serverDocs: { request: null },
+          resolveNotice: { noticeId, resolution: "continued" },
+        },
+      };
+    }
+    const { sessionId, ...rest } = req.state;
+    return {
+      disposition: "accepted",
+      state: rest,
+      effects: { clearDelivery: true, serverDocs: { request: null }, newSessionNotice: true },
+    };
+  };
+
   return {
     maxTurnsPerDrain: 1,
     processTurn,
-    recover: noDeliveryRecovery,
+    recover,
   };
 }

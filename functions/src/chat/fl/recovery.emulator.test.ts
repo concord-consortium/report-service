@@ -1,0 +1,295 @@
+// Recovery controls on ForeverLearning deliveries, against a stub ForeverLearning. Runs under
+// `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
+import * as admin from "firebase-admin";
+
+import { DRAIN_BATCH, WAKE_COLLECTION } from "../drain";
+import { clearActivityCache } from "../fetch-activity";
+import { handleMessageCreate, handleWake } from "../handle-create";
+import { clearCatalogCache } from "./catalog";
+import { flHarness, serveActivities } from "./emulator-harness";
+import { FlStub, startFlStub } from "./stub";
+
+const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
+const describeEmu = HAS_EMULATOR ? describe : describe.skip;
+
+jest.setTimeout(30000);
+
+const LOST_REQUEST_ID = "req_d7134599b5a248fdf1f3c67d46e3660f407a33de31b5c9a2b2d635b53b344780";
+const policyBlocked = [
+  `data: ${JSON.stringify({ type: "metadata", request_id: "req_blocked", sessionId: "s" })}`,
+  `data: ${JSON.stringify({ type: "error", error: true, code: "DEVELOPER_POLICY_BLOCKED", message: "blocked", request_id: "req_blocked" })}`,
+  "", "",
+].join("\n\n");
+
+describeEmu("ForeverLearning recovery [emulator]", () => {
+  let db: admin.firestore.Firestore;
+  let stub: FlStub;
+  let restoreFetch: () => void;
+  let controls = 0;
+
+  beforeAll(() => {
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: "report-service-dev" });
+    }
+    db = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    stub = await startFlStub();
+    restoreFetch = serveActivities();
+  });
+
+  afterEach(async () => {
+    restoreFetch();
+    await stub.close();
+    clearActivityCache();
+    clearCatalogCache();
+  });
+
+  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-recovery-uid");
+
+  type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
+
+  const parentOf = async (o: Offering) => (await o.parentRef.get()).data() as any;
+  const notices = async (o: Offering) =>
+    (await o.messagesCol.where("kind", "==", "delivery").get()).docs.map(d => ({ id: d.id, ...d.data() } as any));
+
+  // Writes and handles a recovery control; recoveryId defaults to the parent's current delivery id.
+  const control = async (o: Offering, action: string, over: Record<string, unknown> = {},
+                         deps = depsFor().deps) => {
+    const id = `r${controls++}`;
+    await o.messagesCol.doc(id).set({
+      ...o.owner, kind: "recovery", createdAt: admin.firestore.Timestamp.now(), action,
+      recoveryId: (await parentOf(o)).delivery?.id ?? "none", activityId: 14384, pageId: 164319, pageVisitId: "pv-164319",
+      ...over,
+    });
+    await handleMessageCreate(await o.messagesCol.doc(id).get(), o.conversation, deps);
+    return (await o.messagesCol.doc(id).get()).data() as any;
+  };
+
+  it("resends a lost stream's saved body under its own key and takes the replayed reply", async () => {
+    const o = student().offering("201");
+    const { deps } = depsFor();
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { sse: "replays/hosted-replay-http-1.sse" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const failed = (await parentOf(o)).delivery;
+    expect(failed).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: LOST_REQUEST_ID });
+
+    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    const [first, second] = chats();
+    expect(second.body).toBe(first.body);
+    expect(second.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    const parent = await parentOf(o);
+    expect(parent.delivery).toBeUndefined();
+    expect(parent.lastProcessedMessageId).toBe("u1");
+    expect(await notices(o)).toEqual([expect.objectContaining({
+      id: `delivery-${failed.id}`, resolved: true, resolution: "recovered",
+    })]);
+    expect((await o.messagesCol.doc("delivery-u1").get()).exists).toBe(false);
+    expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
+  });
+
+  it("resends under the same key when the failure came before any request id", async () => {
+    const o = student().offering("202");
+    const { deps } = depsFor({ chatTimeoutMs: 200 });
+    stub.script("chat", { hang: true });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    expect((await parentOf(o)).delivery.requestId).toBeUndefined();
+
+    await control(o, "retry", {}, deps);
+
+    const [first, second] = chats();
+    expect(second.body).toBe(first.body);
+    expect(second.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("stays unknown, with a new notice, when the resend is still in progress", async () => {
+    const o = student().offering("203");
+    const { deps } = depsFor();
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { json: "synthetic/refusal-409-request-in-progress.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const first = (await parentOf(o)).delivery;
+
+    await control(o, "retry", {}, deps);
+
+    const parent = await parentOf(o);
+    expect(parent.delivery).toMatchObject({ state: "unknown", code: "REQUEST_IN_PROGRESS" });
+    expect(parent.delivery.id).not.toBe(first.id);
+    expect((await notices(o)).map(n => [n.id, n.resolved]).sort())
+      .toEqual([[`delivery-${first.id}`, false], [`delivery-${parent.delivery.id}`, false]].sort());
+    expect(await replies(o.messagesCol)).toHaveLength(0);
+  });
+
+  it("resends a refused request's body under a new key", async () => {
+    const o = student().offering("204");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const failed = (await parentOf(o)).delivery;
+    expect(failed).toMatchObject({ state: "retryable", code: "REQUEST_FAILED" });
+
+    await control(o, "retry", {}, deps);
+
+    const [first, second] = chats();
+    expect(second.body).toBe(first.body);
+    expect(second.headers["idempotency-key"]).not.toBe(first.headers["idempotency-key"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect(await notices(o)).toEqual([expect.objectContaining({ resolved: true, resolution: "recovered" })]);
+  });
+
+  it("continues past a failed turn and answers the message queued behind it", async () => {
+    const o = student().offering("205");
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: policyBlocked });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const failed = (await parentOf(o)).delivery;
+    expect(failed).toMatchObject({ state: "failed", code: "DEVELOPER_POLICY_BLOCKED" });
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+    expect(chats()).toHaveLength(1);
+
+    await control(o, "continue", {}, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect(bodyOf(chats()[1]).context.activity_context).toMatchObject({ activity_id: "14385", page_id: "164327" });
+    const docs = await replies(o.messagesCol);
+    expect(docs.map(d => d.get("sourceMessageId"))).toEqual(["u2"]);
+    const parent = await parentOf(o);
+    expect(parent.delivery).toBeUndefined();
+    expect(parent.lastProcessedMessageId).toBe("u2");
+    expect(await notices(o)).toEqual([expect.objectContaining({
+      id: `delivery-${failed.id}`, resolved: true, resolution: "continued",
+    })]);
+  });
+
+  it("starts a new session for a closed one and drains the queue on it", async () => {
+    const { classRef, offering } = student();
+    const o = offering("206");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
+    stub.script("status", { json: "probes/status-closed.json" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
+    const closedSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    await control(o, "new_session", { activityId: 14385, pageId: 164327 }, deps);
+    expect(chats()).toHaveLength(2);
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.offeringId") === "206");
+    expect(wakes).toHaveLength(1);
+    await handleWake(wakes[0], deps);
+
+    const sessions = chats().map(r => bodyOf(r).session_id);
+    expect(sessions).toHaveLength(3);
+    expect(sessions[1]).not.toBe(closedSession);
+    expect(sessions[2]).toBe(sessions[1]);
+    expect(chats()[1].body).not.toBe(chats()[0].body);
+    expect((await replies(o.messagesCol)).map(d => d.get("sourceMessageId"))).toEqual(["u1", "u2"]);
+    const fresh = (await notices(o)).find(n => n.notice === "new_session");
+    expect(fresh).toMatchObject({ resolved: true, activityId: 14385, pageId: 164327, resource_link_id: "206" });
+    expect(fresh.sourceMessageId).toBeUndefined();
+  });
+
+  it("keeps each failed retry's notice and marks only the last one recovered", async () => {
+    const o = student().offering("207");
+    const { deps } = depsFor();
+    const refused = { json: "synthetic/refusal-409-request-failed.json", status: 409 };
+    stub.script("chat", refused, refused);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const first = (await parentOf(o)).delivery;
+
+    await control(o, "retry", {}, deps);
+    const second = (await parentOf(o)).delivery;
+    expect(second).toMatchObject({ state: "retryable" });
+    expect(second.id).not.toBe(first.id);
+
+    await control(o, "retry", {}, deps);
+
+    expect(chats()).toHaveLength(3);
+    expect(new Set(chats().map(r => r.headers["idempotency-key"])).size).toBe(3);
+    const byId = Object.fromEntries((await notices(o)).map(n => [n.id, n]));
+    expect(byId[`delivery-${first.id}`]).toMatchObject({ resolved: false });
+    expect(byId[`delivery-${first.id}`].resolution).toBeUndefined();
+    expect(byId[`delivery-${second.id}`]).toMatchObject({ resolved: true, resolution: "recovered" });
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("hands a control to ForeverLearning when the failed turn was the first after a move from OpenAI", async () => {
+    const o = student().offering("209");
+    await o.parentRef.collection("server").doc("session").set({ provider: "openai", assistantId: "plain", providerState: {} });
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()).toHaveLength(2);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("takes the held queue's controls in order, past a stale one to a valid one", async () => {
+    const o = student().offering("210");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const id = (await parentOf(o)).delivery.id;
+    const at = admin.firestore.Timestamp.now();
+    const fields = { ...o.owner, kind: "recovery", action: "retry", activityId: 14384, pageId: 164319, pageVisitId: "pv-164319" };
+    await o.messagesCol.doc("stale").set({ ...fields, createdAt: at, recoveryId: "old" });
+    await o.messagesCol.doc("valid").set({ ...fields, createdAt: admin.firestore.Timestamp.fromMillis(at.toMillis() + 1), recoveryId: id });
+
+    await handleMessageCreate(await o.messagesCol.doc("valid").get(), o.conversation, deps);
+
+    const stale = (await o.messagesCol.doc("stale").get()).data() as any;
+    const valid = (await o.messagesCol.doc("valid").get()).data() as any;
+    expect(stale.disposition).toBe("stale_or_invalid");
+    expect(valid.disposition).toBe("accepted");
+    expect(stale.processedAt.toMillis()).toBeLessThanOrEqual(valid.processedAt.toMillis());
+    expect(chats()).toHaveLength(2);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("finds a held queue's control behind more docs than one scan window holds", async () => {
+    const o = student().offering("211");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const logs = db.batch();
+    for (let i = 0; i < DRAIN_BATCH; i++) {
+      logs.set(o.messagesCol.doc(`l${String(i).padStart(3, "0")}`), o.docFor("log", 14384, 164319));
+    }
+    await logs.commit();
+
+    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()).toHaveLength(2);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it.each([
+    ["a stale recovery id", "retry", { recoveryId: "old" }],
+    ["the wrong action for the state", "continue", {}],
+    ["another student's control", "retry", { platform_user_id: "9999" }],
+  ] as Array<[string, string, Record<string, unknown>]>)("changes nothing for %s", async (_, action, over) => {
+    const o = student().offering(`208-${action}-${Object.keys(over).join("")}`);
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const before = await parentOf(o);
+    const saved = (await o.parentRef.collection("server").doc("request").get()).data();
+
+    expect(await control(o, action, over, deps)).toMatchObject({ disposition: "stale_or_invalid" });
+
+    const after = await parentOf(o);
+    expect(after.delivery).toEqual(before.delivery);
+    expect(after.lastProcessedMessageId).toEqual(before.lastProcessedMessageId);
+    expect((await o.parentRef.collection("server").doc("request").get()).data()).toEqual(saved);
+    expect(chats()).toHaveLength(1);
+  });
+});

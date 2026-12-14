@@ -7,6 +7,7 @@ import type { DrainContext } from "./drain";
 import { DeliveryFailure } from "./fl/errors";
 import { pickOwnerFields } from "./owner";
 import { ChatUnit } from "./provider";
+import { SessionDoc, addSessionWrite, sessionRef } from "./session";
 
 const FieldValue = admin.firestore.FieldValue;
 
@@ -27,9 +28,20 @@ const newDelivery = (messageId: string, state: string, code: string, requestId?:
   id: randomUUID(), messageId, state, code, ...(requestId ? { requestId } : {}),
 });
 
-export async function recordPending(ctx: DrainContext, unit: ChatUnit, requestId?: string): Promise<void> {
-  await ctx.parentRef.set({ delivery: newDelivery(sourceOf(unit).id, "unknown", "REQUEST_PENDING", requestId) },
+// Written at dispatch so the session names the provider a recovery control goes to.
+export interface DeliverySession {
+  fields: Omit<SessionDoc, "providerState">;
+  providerId: string;
+  state: Record<string, unknown>;
+}
+
+export async function recordPending(ctx: DrainContext, unit: ChatUnit, turnSession: DeliverySession,
+                                    requestId?: string): Promise<void> {
+  const batch = admin.firestore().batch();
+  batch.set(ctx.parentRef, { delivery: newDelivery(sourceOf(unit).id, "unknown", "REQUEST_PENDING", requestId) },
     { merge: true });
+  addSessionWrite(batch, sessionRef(ctx.parentRef), turnSession.fields, turnSession.providerId, turnSession.state);
+  await batch.commit();
 }
 
 // One batch: the delivery, status "error", the lock's release and a new notice keyed by the delivery's

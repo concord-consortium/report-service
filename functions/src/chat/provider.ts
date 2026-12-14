@@ -79,10 +79,26 @@ export interface RecoveryRequest {
 
 export type RecoveryDisposition = "accepted" | "stale_or_invalid";
 
+// What an accepted control changes besides provider state, written in the transaction that consumes
+// the control, so a redelivered control changes nothing twice.
+export interface RecoveryEffects {
+  // delete the parent's delivery, so the drain's fence lets the queue run
+  clearDelivery?: boolean;
+  // move the cursor past this message, consuming the failed turn
+  advancePastMessageId?: string;
+  resolveNotice?: { noticeId: string; resolution: "continued" };
+  // write a resolved new_session notice placed at the control's activity and page
+  newSessionNotice?: boolean;
+  // {parent}/server docs by id: data to set, or null to delete
+  serverDocs?: Record<string, Record<string, unknown> | null>;
+}
+
 export interface RecoveryResult {
   disposition: RecoveryDisposition;
   state?: Record<string, unknown>;
   learnerState?: Record<string, unknown>;
+  // applied only when the disposition is "accepted"
+  effects?: RecoveryEffects;
 }
 
 export interface TutorProvider {
