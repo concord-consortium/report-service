@@ -456,7 +456,9 @@ export async function withClassLease<T>(classRef: DocumentReference, callTimeout
   try {
     return await call();
   } finally {
-    await releaseClassLease(classRef, holder);   // deletes the lease only while `holder` still holds it
+    // deletes the lease only while `holder` still holds it; a failed release is logged, not thrown,
+    // since the lease expires on its own and the call's result must not be lost
+    await releaseClassLease(classRef, holder).catch(logReleaseFailure);
   }
 }
 ```
