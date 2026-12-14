@@ -263,7 +263,7 @@ export const MAX_TASK_PROMPT = 1500;
 export function taskPrompt(activity: Activity, page: Page): string { /* ... */ }
 ```
 
-It walks `getVisibleSections` and `getVisibleEmbeddables` (as `assemblePageContext` does), takes `prompt` from a question's parsed `authored_state` and `content` from an `Embeddable::Xhtml`, strips tags and decodes the five XML entities and `&nbsp;`, and collapses whitespace. When the question prompts alone exceed 1,500 characters they are cut on a word boundary and no text block is added (R16). Tests on `activity-14384.json`: page 164319 (2,059 characters of text and prompts) keeps all four question prompts and comes out at most 1,500 characters ending on a word; a synthetic page with 1,600 characters of prompts comes out at most 1,500 characters ending on a word; page 164321 (777) is the whole text in authored order; page 164325 (nothing) gives its page name; a prompt containing `<b>` and `&amp;` comes out as plain text.
+It walks `getVisibleSections` and `getVisibleEmbeddables` (as `assemblePageContext` does), takes `prompt` from a question's parsed `authored_state` and `content` from an `Embeddable::Xhtml`, strips tags (inline tags such as `<b>` and `<sub>` join their text to its neighbors, any other tag separates like a space), decodes numeric entities, the five XML entities, `&nbsp;` and the typographic ones authored text uses (`&rsquo;`, `&mdash;` and the like; activity 14385 has them), leaves an unknown entity as written, and collapses whitespace. When the question prompts alone exceed 1,500 characters they are cut on a word boundary and no text block is added (R16). Tests on `activity-14384.json`: page 164319 (2,059 characters of text and prompts) keeps all four question prompts and comes out at most 1,500 characters ending on a word; a synthetic page with 1,600 characters of prompts comes out at most 1,500 characters ending on a word; page 164321 (775) is the whole text in authored order; page 164325 (nothing) gives its page name; a prompt containing `<b>`, `<sub>`, `&amp;`, `&rsquo;` and numeric entities comes out as plain text; a text block whose first word does not fit the room left is left out rather than cut mid-word.
 
 ```ts
 // fl/packet.ts
@@ -282,7 +282,7 @@ export interface ContextInput {
 export function buildContext(input: ContextInput): object { /* ... */ }
 ```
 
-`sequence_id` is the doc's `activityUrl` sequence id (via REPORT-213's `normalizeResourceUrl`) when the catalog activity lists it, else the activity's first `sequence_ids` entry. Tests: the built packet for page 164319 with the catalog capture validates (`validateContext`) and equals the expected object; a sequence URL picks 855; a standalone activity URL picks the catalog's first; an activity missing from the catalog, a page missing from it, and a page whose `task_ids` lack `page:<id>` each throw `CATALOG_MISMATCH`.
+`sequence_id` is the doc's `activityUrl` sequence id (via REPORT-213's `normalizeResourceUrl`) when the catalog activity lists it, else the activity's first `sequence_ids` entry. Tests: the built packet for page 164319 with the catalog capture validates (`validateContext`) and equals the expected object; a sequence URL picks 855; a standalone activity URL picks the catalog's first; an activity missing from the catalog, a page missing from it, a page whose `task_ids` lack `page:<id>` and a catalog activity with no `sequence_ids` each throw `CATALOG_MISMATCH`.
 
 ---
 
