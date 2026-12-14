@@ -236,6 +236,22 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     })]);
   });
 
+  it("settles to idle, clearing an earlier error, once a continue is accepted with nothing queued", async () => {
+    const o = student().offering("218");
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: policyBlocked });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await o.parentRef.set({ error: "an earlier skipped message", errorCode: "PAGE_NOT_ENABLED" }, { merge: true });
+
+    expect(await control(o, "continue", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    const parent = await parentOf(o);
+    expect(parent.delivery).toBeUndefined();
+    expect(parent).toMatchObject({ status: "idle" });
+    expect(parent.error).toBeUndefined();
+    expect(parent.errorCode).toBeUndefined();
+  });
+
   it("starts a new session for a closed one and drains the queue on it", async () => {
     const { classRef, offering } = student();
     const o = offering("206");
