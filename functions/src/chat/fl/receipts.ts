@@ -6,7 +6,8 @@ import * as admin from "firebase-admin";
 import { Conversation } from "../conversation";
 import { learnerRef } from "../learner";
 import { pickOwnerFields, sameOwner } from "../owner";
-import { ApDeliveryRequest, FlClient } from "./client";
+import { ApDeliveryRequest, FlClient, isRefusal } from "./client";
+import { FL_DELIVERY_ATTEMPTS, FL_DELIVERY_RETRY_DELAY_MS } from "./constants";
 
 type Snap = admin.firestore.DocumentSnapshot;
 type Binding = Pick<ApDeliveryRequest["binding"], "interactive_id" | "basis">;
@@ -53,10 +54,31 @@ async function claim(snap: Snap): Promise<boolean> {
   });
 }
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 // On a reserved receipt ForeverLearning's may_present is written back as mayPresent, and a reserved
 // receipt that cannot be relayed gets mayPresent false, so the Activity Player never waits on it. Each
-// receipt is relayed at most once, whatever happens to the attempt.
-export function createReceiptRelay(client: FlClient, db: admin.firestore.Firestore): ReceiptRelay {
+// receipt doc is relayed at most once. Within that relay, a delivery call that errors or times out is
+// made again identically, since the first may have landed; a refusal is not, since none was created.
+// A reservation whose repeated call answers false had landed on an earlier call, so the reply is not
+// presented and the backend closes it as unavailable: the Activity Player writes nothing more for a
+// reply it may not present.
+export function createReceiptRelay(client: FlClient, db: admin.firestore.Firestore,
+                                   opts: { retryDelayMs?: number } = {}): ReceiptRelay {
+  const retryDelayMs = opts.retryDelayMs ?? FL_DELIVERY_RETRY_DELAY_MS;
+  const deliver = async (learnerId: string, sessionId: string, request: ApDeliveryRequest) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return { ...await client.delivery(learnerId, sessionId, request), repeated: attempt > 1 };
+      } catch (e) {
+        if (attempt >= FL_DELIVERY_ATTEMPTS || isRefusal(e)) {
+          throw e;
+        }
+        await sleep(retryDelayMs);
+      }
+    }
+  };
+
   return async (snap, conversation) => {
     const receipt = snap.data();
     if (!receipt) {
@@ -105,14 +127,18 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
         await notRelayed("no learner class doc");
         return;
       }
-      const { mayPresent } = await client.delivery(learnerId, record.sessionId, {
+      const request: ApDeliveryRequest = {
         request_id: record.requestId, component, step_id: stepId, status: receipt.status,
         binding: { page_visit_id: receipt.pageVisitId, ...binding },
-      });
+      };
+      const { mayPresent, repeated } = await deliver(learnerId, record.sessionId, request);
       await snap.ref.update({
         relayedAt: admin.firestore.FieldValue.serverTimestamp(),
         ...(reserved ? { mayPresent } : {}),
       });
+      if (reserved && repeated && !mayPresent) {
+        await deliver(learnerId, record.sessionId, { ...request, status: "unavailable" });
+      }
     } catch (e: any) {
       await notRelayed(e?.message ?? String(e));
     }

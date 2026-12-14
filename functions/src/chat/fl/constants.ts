@@ -5,6 +5,13 @@ export const FL_API_VERSION = "2026-12-01";
 export const AP_REPLY_TIMEOUT_MS = 75_000;
 export const FL_CHAT_TIMEOUT_MS = 50_000;
 export const FL_REQUEST_TIMEOUT_MS = 5_000;
+// A delivery call that errors or times out is made again, identically, up to this many calls in all,
+// this long apart.
+export const FL_DELIVERY_ATTEMPTS = 3;
+export const FL_DELIVERY_RETRY_DELAY_MS = 500;
+// The longest a receipt's delivery calls can take, all attempts failing.
+export const FL_DELIVERY_BUDGET_MS = FL_DELIVERY_ATTEMPTS * FL_REQUEST_TIMEOUT_MS
+  + (FL_DELIVERY_ATTEMPTS - 1) * FL_DELIVERY_RETRY_DELAY_MS;
 // The longest one invocation can spend on a ForeverLearning turn: the activity fetch, prepare,
 // catalog, then the chat. The status check after a refusal is not counted: a refusal at the door
 // answers at once, and one late in a stream can end a turn a few seconds past AP's wait.

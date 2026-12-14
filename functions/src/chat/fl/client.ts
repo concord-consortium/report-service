@@ -52,6 +52,23 @@ const readJson = async (res: Response): Promise<any> => {
   }
 };
 
+// A failed request other than chat. status is the HTTP status of an answer that was not ok, and
+// undefined when no answer came (a network error or a timeout).
+export class FlRequestError extends ChatTurnError {
+  constructor(message: string, public readonly status?: number) {
+    super("PROVIDER_ERROR", message);
+    this.name = "FlRequestError";
+    Object.setPrototypeOf(this, FlRequestError.prototype);
+  }
+}
+
+// A refusal is ForeverLearning answering no to the request itself (400, 403, 422 and the like):
+// repeating it changes nothing. A timeout, a network error, a 408, a 429 and any 5xx may not have
+// been decided, so the identical call can be repeated.
+export const isRefusal = (e: unknown): boolean =>
+  e instanceof FlRequestError && e.status !== undefined && e.status >= 400 && e.status < 500
+  && e.status !== 408 && e.status !== 429;
+
 const logRefusal = (path: string, status: number, json: any) => {
   console.warn(`[fl] ${path} refused: ${status} ${json?.code ?? ""}`
     + (json?.field ? ` field=${json.field}` : "") + (json?.issue ? ` issue=${json.issue}` : ""));
@@ -71,7 +88,8 @@ export function createFlClient(config: FlConfig): FlClient {
     ...extra,
   });
 
-  // A request other than chat: any failure, a refusal included, throws PROVIDER_ERROR.
+  // A request other than chat: any failure, a refusal included, throws an FlRequestError, which is
+  // PROVIDER_ERROR.
   const request = async (method: string, path: string, userId: string, opts: { body?: object; key?: string } = {}) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
@@ -94,11 +112,11 @@ export function createFlClient(config: FlConfig): FlClient {
         });
         json = await readJson(res);
       } catch (e: any) {
-        throw new ChatTurnError("PROVIDER_ERROR", `ForeverLearning ${path} failed: ${e?.name ?? e}`);
+        throw new FlRequestError(`ForeverLearning ${path} failed: ${e?.name ?? e}`);
       }
       if (!res.ok) {
         logRefusal(path, res.status, json);
-        throw new ChatTurnError("PROVIDER_ERROR", `ForeverLearning ${path} answered ${res.status} ${json?.code ?? ""}`.trim());
+        throw new FlRequestError(`ForeverLearning ${path} answered ${res.status} ${json?.code ?? ""}`.trim(), res.status);
       }
       return json;
     } finally {

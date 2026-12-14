@@ -71,6 +71,7 @@ export const fakeOpenAI = () => {
 
 export interface DepsOptions {
   chatTimeoutMs?: number;
+  requestTimeoutMs?: number;
   config?: AssistantConfigDoc;
   openai?: TutorProvider;
   newBudget?: () => LeaseBudget;
@@ -80,8 +81,10 @@ export interface DepsOptions {
 export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStub, uidPrefix: string) {
   let n = 0;
 
-  const clientFor = (opts: { chatTimeoutMs?: number } = {}) =>
-    createFlClient({ baseUrl: stub().url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: realFetch, ...opts });
+  const clientFor = (opts: { chatTimeoutMs?: number; requestTimeoutMs?: number } = {}) => createFlClient({
+    baseUrl: stub().url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: realFetch,
+    chatTimeoutMs: opts.chatTimeoutMs, requestTimeoutMs: opts.requestTimeoutMs,
+  });
 
   const depsFor = (opts: DepsOptions = {}) => {
     const client = clientFor(opts);
@@ -92,7 +95,7 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
         openai: () => opts.openai ?? fakeOpenAI().provider,
       }),
       loadAssistants: async () => indexAssistants(opts.config ?? assistants()),
-      relayReceipt: createReceiptRelay(client, db()),
+      relayReceipt: createReceiptRelay(client, db(), { retryDelayMs: 10 }),
     };
     return { deps, provider };
   };

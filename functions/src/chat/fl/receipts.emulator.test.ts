@@ -248,17 +248,60 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     expect(doc.relayedAt).toBeUndefined();
   });
 
-  it("refuses a reservation whose delivery call times out", async () => {
+  it("makes a timed-out delivery call again identically, and refuses the reservation when every call fails", async () => {
     const o = student().offering("313");
-    const { deps, replyId } = await answered(o);
-    stub.script("delivery", { hang: true });
+    const { replyId } = await answered(o);
+    const { deps } = depsFor({ requestTimeoutMs: 200 });
+    stub.script("delivery", { hang: true }, { hang: true }, { hang: true });
 
     const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
 
     expect(doc.mayPresent).toBe(false);
     expect(doc.relayedAt).toBeUndefined();
-    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()).toHaveLength(3);
+    expect(new Set(deliveries().map(r => r.body)).size).toBe(1);
   });
+
+  it("presents a reservation whose repeated call answers true", async () => {
+    const o = student().offering("315");
+    const { deps, replyId } = await answered(o);
+    stub.script("delivery", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(true);
+    expect(doc.relayedAt).toBeDefined();
+    expect(deliveries()).toHaveLength(2);
+    expect(deliveries()[1].body).toBe(deliveries()[0].body);
+  });
+
+  it("closes a reservation as unavailable when its repeated call answers false", async () => {
+    const o = student().offering("316");
+    const { deps, replyId, record } = await answered(o);
+    stub.script("delivery", { json: "synthetic/refusal-503-unavailable.json", status: 503 },
+      { json: "probes/delivery-reserved-after-rendered.json" }, { json: "probes/delivery-rendered.json" });
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(false);
+    expect(doc.relayedAt).toBeDefined();
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "reserved", "unavailable"]);
+    expect(bodyOf(deliveries()[2])).toEqual({ ...bodyOf(deliveries()[0]), status: "unavailable" });
+    expect(bodyOf(deliveries()[2]).request_id).toBe(record.requestId);
+  });
+
+  it.each([[400, "probes/refusal-400-context.json"], [422, "synthetic/refusal-422-idempotency-key-reused.json"]] as
+    Array<[number, string]>)(
+    "makes a delivery call ForeverLearning refuses with %i once", async (status, json) => {
+      const o = student().offering(`317-${status}`);
+      const { deps, replyId } = await answered(o);
+      stub.script("delivery", { json, status });
+
+      const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+      expect(doc.mayPresent).toBe(false);
+      expect(deliveries()).toHaveLength(1);
+    });
 
   it("relays while the conversation's lock and the class's lease are held", async () => {
     const { classRef, offering } = student();

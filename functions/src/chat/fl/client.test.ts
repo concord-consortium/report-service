@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { ChatTurnError } from "../codes";
-import { createFlClient } from "./client";
+import { FlRequestError, createFlClient, isRefusal } from "./client";
 import { DeliveryFailure, SessionRefused } from "./errors";
 
 const fixtures = path.join(__dirname, "__fixtures__");
@@ -265,5 +265,25 @@ describe("the other requests", () => {
     expect(calls[0].url).toBe("https://fl.test/v1/activity-player/sessions/s1/delivery");
     expect(JSON.parse(calls[0].init.body as string)).toEqual(request);
     expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it.each([
+    [400, true], [403, true], [422, true], [408, false], [429, false], [500, false], [503, false],
+  ] as Array<[number, boolean]>)("counts a delivery answered %i as a refusal: %s", async (status, refused) => {
+    const { client } = setup(() => json("{}", status));
+    const error = await caught(client.delivery("u", "s1", {
+      request_id: "req_1", component: "message", step_id: "", status: "reserved",
+      binding: { page_visit_id: "pv-1", interactive_id: null, basis: null },
+    }));
+    expect(error).toBeInstanceOf(FlRequestError);
+    expect(error).toMatchObject({ code: "PROVIDER_ERROR", status });
+    expect(isRefusal(error)).toBe(refused);
+  });
+
+  it("does not count a timeout or a failed fetch as a refusal", async () => {
+    const timedOut = await caught(setup(hangs, { requestTimeoutMs: 50 }).client.catalog("u", "s"));
+    const failed = await caught(setup(() => { throw new TypeError("fetch failed"); }).client.catalog("u", "s"));
+    expect([timedOut, failed].map(e => [e instanceof FlRequestError, e.status, isRefusal(e)]))
+      .toEqual([[true, undefined, false], [true, undefined, false]]);
   });
 });
