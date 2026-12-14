@@ -1,3 +1,4 @@
+import { DeliveryFailure } from "./fl/errors";
 import { PermanentUnitError } from "./permanent-error";
 
 // The errorCode values the backend writes on a parent with status:"error". AP shows any code
@@ -32,13 +33,13 @@ export function errorCodeOf(e: unknown): ChatErrorCode {
   return "INTERNAL_ERROR";
 }
 
-// Runs a provider call: a coded error passes through, anything else becomes PROVIDER_ERROR with the
-// same message.
+// Runs a provider call: a coded error or a delivery failure passes through, anything else becomes
+// PROVIDER_ERROR with the same message.
 export async function asProviderError<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e: any) {
-    if (e instanceof ChatTurnError || e instanceof PermanentUnitError) {
+    if (e instanceof ChatTurnError || e instanceof PermanentUnitError || e instanceof DeliveryFailure) {
       throw e;
     }
     throw new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));

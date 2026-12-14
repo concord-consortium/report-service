@@ -5,6 +5,7 @@ import * as admin from "firebase-admin";
 import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
 import { Conversation, inOffering, wakeConversation } from "./conversation";
+import { RecordedDelivery } from "./delivery";
 import { DrainContext, acquireLock, processAndDrain } from "./drain";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
@@ -47,6 +48,10 @@ async function lockAndDrain(
   try {
     await processAndDrain(ctx);
   } catch (e: any) {
+    if (e instanceof RecordedDelivery) {
+      console.warn(`[chat] ${parentRef.path}: ${e.message}`);
+      return "drained";
+    }
     // status:"error" self-heals: acquireLock proceeds on anything but "generating".
     await parentRef.set({ status: "error", error: String(e?.message || e), errorCode: errorCodeOf(e) },
       { merge: true });

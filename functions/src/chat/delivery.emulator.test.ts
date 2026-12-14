@@ -1,0 +1,277 @@
+// The drain's delivery seam with a fake provider. Runs under `npm run test:emulator`; self-skips without
+// FIRESTORE_EMULATOR_HOST.
+import * as admin from "firebase-admin";
+
+import { AssistantConfigDoc, indexAssistants } from "./assistants";
+import { learnerConversation } from "./conversation";
+import { DeliveryFailure } from "./fl/errors";
+import { HandlerDeps, handleMessageCreate } from "./handle-create";
+import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
+
+const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
+const describeEmu = HAS_EMULATOR ? describe : describe.skip;
+
+jest.setTimeout(20000);
+
+const ts = (ms: number) => admin.firestore.Timestamp.fromMillis(ms);
+const BASE = 1_700_000_000_000;
+const AUTHORING = "https://authoring.concord.org";
+const FAKE_ACTIVITY = 5;
+const OTHER_ACTIVITY = 6;
+const SECOND_FAKE_ACTIVITY = 7;
+
+const owner = (offering: string) => ({
+  platform_id: "https://portal.concord.org", platform_user_id: "1234", context_id: "class-a", resource_link_id: offering,
+});
+
+const entry = (id: string) => ({
+  id, enabled: true, provider: "fake", intro: null, view: "page" as const, studentCanChooseView: false,
+  forwardLogsWhileClosed: true,
+});
+const entryDoc: AssistantConfigDoc = {
+  assistants: [entry("entry-fake"), entry("entry-fake-2")],
+  resources: [
+    { key: `authoring.concord.org/activities/${FAKE_ACTIVITY}`, assistantId: "entry-fake" },
+    { key: `authoring.concord.org/activities/${SECOND_FAKE_ACTIVITY}`, assistantId: "entry-fake-2" },
+  ],
+};
+
+type Respond = (turn: ChatTurn) => Promise<TurnResult>;
+const fakeProvider = (respond: Respond = async () => ({ reply: { userText: "fake" }, state: {} })) => {
+  const turns: ChatTurn[] = [];
+  const provider: TutorProvider = {
+    recover: noDeliveryRecovery,
+    processTurn: async turn => {
+      turns.push(turn);
+      return respond(turn);
+    },
+  };
+  return { provider, turns };
+};
+
+describeEmu("the drain's delivery seam [emulator]", () => {
+  let db: admin.firestore.Firestore;
+  let n = 0;
+
+  beforeAll(() => {
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: "report-service-dev" });
+    }
+    db = admin.firestore();
+  });
+
+  const setup = async () => {
+    const offering = `9${n++}`;
+    const conversation = learnerConversation({ source: "s", uid: `delivery-uid-${n}`, offeringId: offering });
+    const parentRef = db.doc(conversation.parentPath);
+    const messagesCol = parentRef.collection("messages");
+    const ownerFields = owner(offering);
+    let at = BASE;
+    const send = async (id: string, activityId = FAKE_ACTIVITY) => {
+      at += 1;
+      await messagesCol.doc(id).set({
+        ...ownerFields, kind: "user", text: id, createdAt: ts(at), activityId, pageId: 51, pageVisitId: "pv-1",
+        activityUrl: `${AUTHORING}/api/v1/activities/${activityId}.json`,
+      });
+      return messagesCol.doc(id).get();
+    };
+    return { conversation, parentRef, messagesCol, ownerFields, send };
+  };
+
+  const depsFor = (providers: Record<string, TutorProvider>): HandlerDeps => ({
+    providers: () => createProviderRegistry(Object.fromEntries(Object.entries(providers).map(([id, p]) => [id, () => p]))),
+    loadAssistants: async () => indexAssistants(entryDoc),
+  });
+
+  const docsOfKind = async (messagesCol: admin.firestore.CollectionReference, kind: string) =>
+    (await messagesCol.where("kind", "==", kind).get()).docs;
+
+  it("writes a reply's reservation flag, highlights and server record in its commit", async () => {
+    const { conversation, parentRef, messagesCol, send } = await setup();
+    const fake = fakeProvider(async () => ({
+      reply: { userText: "look here", highlights: [{ label: "terrain-button", op: "focus" }], needsReservation: true },
+      state: { turn: 1 },
+      replyRecord: { requestId: "req_1" },
+      serverDocs: { request: { body: "saved" } },
+    }));
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    const replies = await docsOfKind(messagesCol, "assistant");
+    expect(replies).toHaveLength(1);
+    expect(replies[0].data()).toMatchObject({
+      userText: "look here", needsReservation: true, highlights: [{ label: "terrain-button", op: "focus" }],
+      sourceMessageId: "u1",
+    });
+    expect(replies[0].get("historyOnly")).toBeUndefined();
+    expect((await parentRef.collection("server").doc(`reply-${replies[0].id}`).get()).data())
+      .toEqual({ requestId: "req_1" });
+    expect((await parentRef.collection("server").doc("request").get()).data()).toEqual({ body: "saved" });
+    expect((await parentRef.get()).get("status")).toBe("idle");
+  });
+
+  it("deletes a server doc returned as null and marks a history-only reply", async () => {
+    const { conversation, parentRef, send } = await setup();
+    await parentRef.collection("server").doc("request").set({ body: "old" });
+    const fake = fakeProvider(async () => ({
+      reply: { userText: "earlier", historyOnly: true }, state: {}, serverDocs: { request: null },
+    }));
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    expect((await parentRef.collection("server").doc("request").get()).exists).toBe(false);
+    const replies = await docsOfKind(parentRef.collection("messages"), "assistant");
+    expect(replies[0].get("historyOnly")).toBe(true);
+  });
+
+  it("marks the turn pending while it runs and clears the delivery in the reply's commit", async () => {
+    const { conversation, parentRef, send } = await setup();
+    let during: any;
+    const fake = fakeProvider(async turn => {
+      await turn.markPending("req_9");
+      during = (await parentRef.get()).data();
+      return { reply: { userText: "done" }, state: {} };
+    });
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    expect(during.delivery).toMatchObject({ messageId: "u1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_9" });
+    expect(typeof during.delivery.id).toBe("string");
+    const after = (await parentRef.get()).data() as any;
+    expect(after.delivery).toBeUndefined();
+    expect(after.status).toBe("idle");
+  });
+
+  it("records a delivery failure, holds the queue behind it and keeps the status error", async () => {
+    const { conversation, parentRef, messagesCol, send } = await setup();
+    const fake = fakeProvider(async () => {
+      throw new DeliveryFailure("retryable", "REQUEST_FAILED", "req_1");
+    });
+    const deps = depsFor({ fake: fake.provider });
+
+    await handleMessageCreate(await send("u1"), conversation, deps);
+
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toMatchObject({ messageId: "u1", state: "retryable", code: "REQUEST_FAILED", requestId: "req_1" });
+    expect(parent.status).toBe("error");
+    expect(parent.errorCode).toBeUndefined();
+    expect(parent.lockedAt).toBeUndefined();
+    expect(parent.lastProcessedMessageId).toBeUndefined();
+    const notices = await docsOfKind(messagesCol, "delivery");
+    expect(notices.map(d => d.id)).toEqual([`delivery-${parent.delivery.id}`]);
+    expect(notices[0].data()).toMatchObject({
+      notice: "retryable", sourceMessageId: "u1", code: "REQUEST_FAILED", resolved: false,
+      activityId: FAKE_ACTIVITY, pageId: 51, resource_link_id: conversation.offeringId,
+    });
+    expect(fake.turns).toHaveLength(1);
+
+    await handleMessageCreate(await send("u2"), conversation, deps);
+
+    expect(fake.turns).toHaveLength(1);
+    expect(await docsOfKind(messagesCol, "assistant")).toHaveLength(0);
+    const held = (await parentRef.get()).data() as any;
+    expect(held.status).toBe("error");
+    expect(held.lockedAt).toBeUndefined();
+    expect(held.delivery.id).toBe(parent.delivery.id);
+    expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(1);
+  });
+
+  it("turns a delivery a dead drain left pending into an unconfirmed failure without calling the provider", async () => {
+    const { conversation, parentRef, messagesCol, ownerFields, send } = await setup();
+    const u1 = await send("u1");
+    await parentRef.set({
+      ...ownerFields, status: "generating", lockedAt: ts(Date.now() - 10 * 60 * 1000),
+      delivery: { id: "d-old", messageId: "u1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+    });
+    const fake = fakeProvider();
+
+    await handleMessageCreate(u1, conversation, depsFor({ fake: fake.provider }));
+
+    expect(fake.turns).toHaveLength(0);
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toMatchObject({ messageId: "u1", state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_7" });
+    expect(parent.delivery.id).not.toBe("d-old");
+    expect(parent.status).toBe("error");
+    expect(parent.lockedAt).toBeUndefined();
+    const notices = await docsOfKind(messagesCol, "delivery");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].data()).toMatchObject({ notice: "unknown", code: "DELIVERY_UNCONFIRMED", sourceMessageId: "u1" });
+  });
+
+  it("clears a pending delivery whose message is gone and drains the queue", async () => {
+    const { conversation, parentRef, messagesCol, ownerFields, send } = await setup();
+    const u2 = await send("u2");
+    await parentRef.set({
+      ...ownerFields, status: "generating", lockedAt: ts(Date.now() - 10 * 60 * 1000),
+      delivery: { id: "d-old", messageId: "gone", state: "unknown", code: "REQUEST_PENDING" },
+    });
+    const fake = fakeProvider();
+
+    await handleMessageCreate(u2, conversation, depsFor({ fake: fake.provider }));
+
+    expect(fake.turns).toHaveLength(1);
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toBeUndefined();
+    expect(parent.status).toBe("idle");
+    expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(0);
+  });
+
+  it("resolves the notice a recovered turn names", async () => {
+    const { conversation, messagesCol, send } = await setup();
+    await messagesCol.doc("delivery-d1").set({ kind: "delivery", notice: "retryable", resolved: false });
+    const fake = fakeProvider(async () => ({
+      reply: { userText: "recovered" }, state: {}, resolvesNotice: { noticeId: "delivery-d1", resolution: "recovered" },
+    }));
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    expect((await messagesCol.doc("delivery-d1").get()).data())
+      .toMatchObject({ notice: "retryable", resolved: true, resolution: "recovered" });
+  });
+
+  it("still commits the reply when the notice it resolves does not exist", async () => {
+    const { conversation, messagesCol, send } = await setup();
+    const fake = fakeProvider(async () => ({
+      reply: { userText: "recovered" }, state: {}, resolvesNotice: { noticeId: "delivery-missing", resolution: "recovered" },
+    }));
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    expect(await docsOfKind(messagesCol, "assistant")).toHaveLength(1);
+    expect((await messagesCol.doc("delivery-missing").get()).exists).toBe(false);
+  });
+
+  it("starts a new provider conversation when the match changes, and again on the switch back", async () => {
+    const { conversation, parentRef, send } = await setup();
+    await parentRef.collection("server").doc("session").set({
+      provider: "openai", assistantId: null, providerState: { openai: { earlier: true }, fake: { earlier: true } },
+    });
+    const fake = fakeProvider(async () => ({ reply: { userText: "fl" }, state: { fl: 1 } }));
+    const openai = fakeProvider(async () => ({ reply: { userText: "oa" }, state: { oa: 1 } }));
+    const deps = depsFor({ fake: fake.provider, openai: openai.provider });
+
+    await handleMessageCreate(await send("u1", FAKE_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u2", OTHER_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u3", OTHER_ACTIVITY), conversation, deps);
+
+    expect(fake.turns.map(t => t.state)).toEqual([{}]);
+    expect(openai.turns.map(t => t.state)).toEqual([{}, { oa: 1 }]);
+    const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+    expect(session).toMatchObject({ provider: "openai", assistantId: null });
+    expect(session.providerState).toMatchObject({ fake: { fl: 1 }, openai: { oa: 1 } });
+  });
+
+  it("starts a new provider conversation when the entry changes on the same provider", async () => {
+    const { conversation, parentRef, send } = await setup();
+    let calls = 0;
+    const fake = fakeProvider(async () => ({ reply: { userText: "fl" }, state: { n: ++calls } }));
+    const deps = depsFor({ fake: fake.provider });
+
+    await handleMessageCreate(await send("u1", FAKE_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u2", FAKE_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u3", SECOND_FAKE_ACTIVITY), conversation, deps);
+
+    expect(fake.turns.map(t => t.state)).toEqual([{}, { n: 1 }, {}]);
+    expect((await parentRef.collection("server").doc("session").get()).get("assistantId")).toBe("entry-fake-2");
+  });
+});

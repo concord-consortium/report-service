@@ -30,22 +30,41 @@ export interface ChatTurn {
   parent: Record<string, any>;
   // read at the start of the drain, with each earlier turn's commit applied
   session: Partial<SessionDoc>;
-  // session.providerState[the turn's provider id] ?? {}
+  // session.providerState[the turn's provider id] ?? {}, or {} when the turn's provider or entry differs
+  // from the session's
   state: Record<string, unknown>;
   learner: LearnerContext | null;
+  // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known
+  markPending(requestId?: string): Promise<void>;
 }
 
 export interface Highlight {
   label: string;
+  op?: "highlight" | "focus";
+}
+
+export interface Reply {
+  userText: string | null;
+  highlights?: Highlight[];
+  // the client reserves the reply with the provider before showing it
+  needsReservation?: boolean;
+  // kept in the transcript, never shown as a new message
+  historyOnly?: boolean;
 }
 
 export interface TurnResult {
   // null: no assistant doc
-  reply: { userText: string | null; highlights?: Highlight[] } | null;
+  reply: Reply | null;
   // replaces session.providerState[the turn's provider id]
   state: Record<string, unknown>;
   // replaces the class doc's providerState[the turn's provider id] when present; last writer wins across a class's offerings
   learnerState?: Record<string, unknown>;
+  // written beside the session doc as server/reply-<assistant doc id>, in the reply's commit
+  replyRecord?: Record<string, unknown>;
+  // server-only docs under {parentPath}/server/ to set (a map) or delete (null), in the same commit
+  serverDocs?: Record<string, Record<string, unknown> | null>;
+  // the delivery notice a recovered turn's reply resolves
+  resolvesNotice?: { noticeId: string; resolution: "recovered" };
 }
 
 export interface RecoveryRequest {

@@ -9,8 +9,10 @@ import * as admin from "firebase-admin";
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
+import { RecordedDelivery, deliveryFence, recordFailure, recordPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { STALE_LOCK_MS } from "./fl/constants";
+import { DeliveryFailure } from "./fl/errors";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
@@ -232,6 +234,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return disposition;
   };
 
+  // A recorded delivery failure holds every later message until it is resolved.
+  if (await deliveryFence(ctx, p0) === "held") {
+    return;
+  }
+
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
   // instead of a healthy-looking `idle` after dropping a student's turn. CLEARED by any later unit that
   // succeeds: `status` describes the conversation NOW, and a skip followed by a good answer means the
@@ -384,6 +391,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
       const learnerNow = learnerPath ? await loadLearner() : null;
       const parentNow = (await parentRef.get()).data() ?? {};
+      // A changed match starts a new provider conversation; the stored transcript continues.
+      const matchChanged = session.provider !== providerId
+        || (session.assistantId ?? null) !== (assistant?.id ?? null);
       calledProviderId = providerId;
       providerTurns++;
       const result = await asProviderError(() => provider.processTurn({
@@ -395,14 +405,20 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         owner,
         parent: parentNow,
         session,
-        state: session.providerState?.[providerId] ?? {},
+        state: matchChanged ? {} : session.providerState?.[providerId] ?? {},
         learner: learnerNow && {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
+        markPending: requestId => recordPending(ctx, unit, requestId),
       }));
       committed = { place, assistant, providerId, result, learnerNow };
     } catch (e) {
+      // A failed delivery is recorded for the student to recover, never stepped over or retried here.
+      if (e instanceof DeliveryFailure) {
+        await recordFailure(ctx, unit, e);
+        throw new RecordedDelivery(e);
+      }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
       // next trigger retry. Skipping one would silently swallow the student's message.
       if (!(e instanceof PermanentUnitError)) {
@@ -442,7 +458,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     // pre-commit crash re-processes the unit but wrote nothing: only a possible provider re-bill
     // remains, the documented replay risk).
     const writeBatch = db.batch();
+    const serverCol = parentRef.collection("server");
     if (unit.kind === "user" && turnResult.reply) {
+      const replyRef = messagesCol.doc();
       const reply: Record<string, any> = {
         kind: "assistant",
         userText: turnResult.reply.userText,
@@ -455,7 +473,29 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (turnResult.reply.highlights && turnResult.reply.highlights.length > 0) {
         reply.highlights = turnResult.reply.highlights;
       }
-      writeBatch.set(messagesCol.doc(), reply);
+      if (turnResult.reply.needsReservation) {
+        reply.needsReservation = true;
+      }
+      if (turnResult.reply.historyOnly) {
+        reply.historyOnly = true;
+      }
+      writeBatch.set(replyRef, reply);
+      if (turnResult.replyRecord) {
+        writeBatch.set(serverCol.doc(`reply-${replyRef.id}`), turnResult.replyRecord);
+      }
+    }
+    for (const [id, data] of Object.entries(turnResult.serverDocs ?? {})) {
+      if (data) {
+        writeBatch.set(serverCol.doc(id), data);
+      } else {
+        writeBatch.delete(serverCol.doc(id));
+      }
+    }
+    if (turnResult.resolvesNotice) {
+      const noticeRef = messagesCol.doc(turnResult.resolvesNotice.noticeId);
+      if ((await noticeRef.get()).exists) {
+        writeBatch.update(noticeRef, { resolved: true, resolution: turnResult.resolvesNotice.resolution });
+      }
     }
     const sessionFields = {
       ...sessionIdentity(conversation),
@@ -470,6 +510,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     writeBatch.set(parentRef, {
       lastProcessedCreatedAt: last.get("createdAt"),
       lastProcessedMessageId: last.id,
+      delivery: admin.firestore.FieldValue.delete(),
     }, { merge: true });
     await writeBatch.commit();
 
