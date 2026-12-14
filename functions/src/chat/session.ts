@@ -6,7 +6,8 @@ type DocumentReference = admin.firestore.DocumentReference;
 type WriteBatch = admin.firestore.WriteBatch;
 
 // The server-only doc at {parent}/server/session: who the conversation belongs to, which assistant
-// entry and provider it runs on, and each provider's opaque state.
+// entry and provider it runs on, each provider's opaque state, and the provider that wrote the
+// conversation's latest delivery record.
 export interface SessionDoc {
   conversationType: ConversationType;
   uid?: string;
@@ -17,6 +18,13 @@ export interface SessionDoc {
   assistantId: string | null;
   provider: string;
   providerState?: Record<string, Record<string, unknown>>;
+  // kept here rather than on the parent's delivery, which the student can read
+  deliveryProvider?: DeliveryProvider;
+}
+
+export interface DeliveryProvider {
+  deliveryId: string;
+  provider: string;
 }
 
 export const sessionRef = (parentRef: DocumentReference) => parentRef.collection("server").doc("session");
@@ -44,4 +52,14 @@ export function addSessionWrite(batch: WriteBatch, ref: DocumentReference, field
   batch.set(ref, { ...present, ...data }, {
     mergeFields: [...Object.keys(present).map(k => new admin.firestore.FieldPath(k)), ...options.mergeFields],
   });
+}
+
+// Sets the provider that wrote a delivery record, or deletes the field when the writer is not known,
+// so a recovery for that delivery is routed by the session's provider.
+export function addDeliveryProviderWrite(batch: WriteBatch, ref: DocumentReference, deliveryId: string,
+                                         providerId: string | undefined): void {
+  const deliveryProvider: DeliveryProvider | admin.firestore.FieldValue = providerId
+    ? { deliveryId, provider: providerId }
+    : admin.firestore.FieldValue.delete();
+  batch.set(ref, { deliveryProvider }, { mergeFields: ["deliveryProvider"] });
 }

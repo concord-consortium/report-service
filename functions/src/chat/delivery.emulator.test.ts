@@ -7,7 +7,9 @@ import { learnerConversation } from "./conversation";
 import { DeliveryFailure } from "./fl/errors";
 import { HandlerDeps, handleMessageCreate } from "./handle-create";
 import { PermanentUnitError } from "./permanent-error";
-import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
+import {
+  ChatTurn, RecoveryRequest, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery,
+} from "./provider";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
@@ -50,6 +52,27 @@ const fakeProvider = (respond: Respond = async () => ({ reply: { userText: "fake
   return { provider, turns };
 };
 
+// Accepts every recovery control, clearing the delivery; while `failNext` is set, its next turn fails
+// with a delivery failure.
+const recoveringProvider = () => {
+  const recoveries: RecoveryRequest[] = [];
+  const state = { failNext: false };
+  const provider: TutorProvider = {
+    recover: async req => {
+      recoveries.push(req);
+      return { disposition: "accepted", effects: { clearDelivery: true } };
+    },
+    processTurn: async () => {
+      if (state.failNext) {
+        state.failNext = false;
+        throw new DeliveryFailure("retryable", "REQUEST_FAILED", "req_1");
+      }
+      return { reply: { userText: "ok" }, state: {} };
+    },
+  };
+  return { provider, recoveries, state };
+};
+
 describeEmu("the drain's delivery seam [emulator]", () => {
   let db: admin.firestore.Firestore;
   let n = 0;
@@ -76,7 +99,15 @@ describeEmu("the drain's delivery seam [emulator]", () => {
       });
       return messagesCol.doc(id).get();
     };
-    return { conversation, parentRef, messagesCol, ownerFields, send };
+    const recoverDelivery = async (id: string, recoveryId: string) => {
+      at += 1;
+      await messagesCol.doc(id).set({
+        ...ownerFields, kind: "recovery", action: "retry", recoveryId, createdAt: ts(at),
+        activityId: FAKE_ACTIVITY, pageId: 51, pageVisitId: "pv-1",
+      });
+      return messagesCol.doc(id).get();
+    };
+    return { conversation, parentRef, messagesCol, ownerFields, send, recoverDelivery };
   };
 
   const depsFor = (providers: Record<string, TutorProvider>): HandlerDeps => ({
@@ -325,5 +356,97 @@ describeEmu("the drain's delivery seam [emulator]", () => {
 
     expect(fake.turns.map(t => t.state)).toEqual([{}, { n: 1 }, {}]);
     expect((await parentRef.collection("server").doc("session").get()).get("assistantId")).toBe("entry-fake-2");
+  });
+
+  describe("routes a recovery control to the provider that wrote the delivery it names", () => {
+    it.each([
+      ["an OpenAI page's reply, then a failed turn on a fake-provider page", OTHER_ACTIVITY, FAKE_ACTIVITY, "fake"],
+      ["a fake-provider page's reply, then a failed turn on an OpenAI page", FAKE_ACTIVITY, OTHER_ACTIVITY, "openai"],
+    ] as Array<[string, number, number, "fake" | "openai"]>)("after %s", async (_, firstActivity, failedActivity, failedProvider) => {
+      const { conversation, parentRef, send, recoverDelivery } = await setup();
+      const providers = { fake: recoveringProvider(), openai: recoveringProvider() };
+      const deps = depsFor({ fake: providers.fake.provider, openai: providers.openai.provider });
+
+      await handleMessageCreate(await send("u1", firstActivity), conversation, deps);
+      providers[failedProvider].state.failNext = true;
+      await handleMessageCreate(await send("u2", failedActivity), conversation, deps);
+
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent.delivery).toMatchObject({ messageId: "u2", state: "retryable" });
+      expect(Object.keys(parent.delivery).sort()).toEqual(["code", "id", "messageId", "requestId", "state"]);
+      expect(parent.deliveryProvider).toBeUndefined();
+      const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+      expect(session.provider).not.toBe(failedProvider);
+      expect(session.deliveryProvider).toEqual({ deliveryId: parent.delivery.id, provider: failedProvider });
+
+      const control = await recoverDelivery("r1", parent.delivery.id);
+      await handleMessageCreate(control, conversation, deps);
+
+      const other = failedProvider === "fake" ? "openai" : "fake";
+      expect(providers[failedProvider].recoveries.map(r => r.control.id)).toEqual(["r1"]);
+      expect(providers[other].recoveries).toHaveLength(0);
+      expect((await control.ref.get()).get("disposition")).toBe("accepted");
+    });
+
+    it("keeps the recorded provider when a dead drain's pending delivery becomes unconfirmed", async () => {
+      const { conversation, parentRef, ownerFields, send, recoverDelivery } = await setup();
+      const u1 = await send("u1");
+      await parentRef.set({
+        ...ownerFields, status: "generating", lockedAt: ts(Date.now() - 10 * 60 * 1000),
+        delivery: { id: "d-old", messageId: "u1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+      });
+      await parentRef.collection("server").doc("session").set({
+        provider: "openai", deliveryProvider: { deliveryId: "d-old", provider: "fake" },
+      });
+      const providers = { fake: recoveringProvider(), openai: recoveringProvider() };
+      const deps = depsFor({ fake: providers.fake.provider, openai: providers.openai.provider });
+
+      await handleMessageCreate(u1, conversation, deps);
+      const delivery = (await parentRef.get()).get("delivery");
+      expect(delivery).toMatchObject({ code: "DELIVERY_UNCONFIRMED" });
+      expect((await parentRef.collection("server").doc("session").get()).get("deliveryProvider"))
+        .toEqual({ deliveryId: delivery.id, provider: "fake" });
+
+      await handleMessageCreate(await recoverDelivery("r1", delivery.id), conversation, deps);
+
+      expect(providers.fake.recoveries).toHaveLength(1);
+      expect(providers.openai.recoveries).toHaveLength(0);
+    });
+
+    it("consumes a control naming a delivery other than the recorded one, calling no provider", async () => {
+      const { conversation, parentRef, ownerFields, recoverDelivery } = await setup();
+      await parentRef.set({
+        ...ownerFields, status: "error",
+        delivery: { id: "d-new", messageId: "u1", state: "retryable", code: "REQUEST_FAILED" },
+      });
+      await parentRef.collection("server").doc("session").set({
+        provider: "fake", deliveryProvider: { deliveryId: "d-new", provider: "fake" },
+      });
+      const fake = recoveringProvider();
+
+      const control = await recoverDelivery("r1", "d-other");
+      await handleMessageCreate(control, conversation, depsFor({ fake: fake.provider }));
+
+      expect(fake.recoveries).toHaveLength(0);
+      expect((await control.ref.get()).get("disposition")).toBe("stale_or_invalid");
+      expect((await parentRef.get()).get("delivery")).toMatchObject({ id: "d-new" });
+    });
+
+    it("sends a control for a delivery with no recorded provider to the session's provider", async () => {
+      const { conversation, parentRef, ownerFields, recoverDelivery } = await setup();
+      await parentRef.set({
+        ...ownerFields, status: "error",
+        delivery: { id: "d-legacy", messageId: "u1", state: "retryable", code: "REQUEST_FAILED" },
+      });
+      await parentRef.collection("server").doc("session").set({ provider: "fake" });
+      const providers = { fake: recoveringProvider(), openai: recoveringProvider() };
+
+      await handleMessageCreate(await recoverDelivery("r1", "d-legacy"), conversation,
+        depsFor({ fake: providers.fake.provider, openai: providers.openai.provider }));
+
+      expect(providers.fake.recoveries).toHaveLength(1);
+      expect(providers.openai.recoveries).toHaveLength(0);
+      expect((await parentRef.get()).get("delivery")).toBeUndefined();
+    });
   });
 });

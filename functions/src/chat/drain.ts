@@ -270,7 +270,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
   }
   // A recorded delivery failure holds every later message until it is resolved.
-  if (await deliveryFence(ctx, parentHeld) === "held") {
+  if (await deliveryFence(ctx, parentHeld, session) === "held") {
     return;
   }
 
@@ -456,13 +456,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     } catch (e) {
       // A failed delivery is recorded for the student to recover, never stepped over or retried here.
       if (e instanceof DeliveryFailure) {
-        await recordFailure(ctx, unit, e);
+        await recordFailure(ctx, unit, e, calledProviderId);
         throw new RecordedDelivery(e);
       }
       if (pendingRecorded) {
         console.error(`[chat] ${parentRef.path}: turn ${last.id} failed after it was sent`, e);
         const failure = await unconfirmedPending(ctx, pendingRecorded.requestId);
-        await recordFailure(ctx, unit, failure);
+        await recordFailure(ctx, unit, failure, calledProviderId);
         throw new RecordedDelivery(failure);
       }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the

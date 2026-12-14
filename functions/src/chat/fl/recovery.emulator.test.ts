@@ -5,6 +5,7 @@ import * as admin from "firebase-admin";
 import { DRAIN_BATCH, WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
+import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { clearCatalogCache } from "./catalog";
 import { flHarness, serveActivities } from "./emulator-harness";
 import { FlStub, startFlStub } from "./stub";
@@ -105,6 +106,9 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     await o.parentRef.update({
       status: "generating", lockedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
       delivery: { id: "d-pending", messageId: "u1", state: "unknown", code: "REQUEST_PENDING" },
+    });
+    await o.parentRef.collection("server").doc("session").update({
+      deliveryProvider: { deliveryId: "d-pending", provider: FOREVERLEARNING_PROVIDER_ID },
     });
 
     expect(await control(o, "retry", { recoveryId: "d-pending" }, deps)).toMatchObject({ disposition: "accepted" });

@@ -13,13 +13,28 @@ type Snap = admin.firestore.DocumentSnapshot;
 type Transaction = admin.firestore.Transaction;
 const FieldValue = admin.firestore.FieldValue;
 
+// The provider recorded as writing the delivery a control's recoveryId names, or null when the record
+// names another delivery. With no record, the control goes to the session's provider, whose own check
+// of the control against the parent's delivery decides it.
+export function recoveryProviderId(control: Snap, session: Partial<SessionDoc>): string | null {
+  const recorded = session.deliveryProvider;
+  if (!recorded) {
+    return session.provider ?? DEFAULT_PROVIDER_ID;
+  }
+  return recorded.deliveryId === control.get("recoveryId") ? recorded.provider : null;
+}
+
 // A recovery control is consumed once: processedAt and disposition are set in a transaction that
 // first checks processedAt is absent, so a redelivered event changes nothing.
 export async function runRecovery(ctx: DrainContext, control: admin.firestore.QueryDocumentSnapshot,
                                   parent: Record<string, any>, session: Partial<SessionDoc>,
                                   learner: { ref: DocumentReference; doc: LearnerDoc } | null
 ): Promise<RecoveryDisposition> {
-  const providerId = session.provider ?? DEFAULT_PROVIDER_ID;
+  const providerId = recoveryProviderId(control, session);
+  if (providerId === null) {
+    await consumeControl(control, "stale_or_invalid");
+    return "stale_or_invalid";
+  }
   const provider = ctx.providers.get(providerId);
   const result: RecoveryResult = provider
     ? await asProviderError(() => provider.recover({
