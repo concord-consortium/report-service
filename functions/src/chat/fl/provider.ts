@@ -103,6 +103,8 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
       console.error(`[fl] context for ${turn.unit.docs[0].id} is invalid: ${validation.errors.join("; ")}`);
       throw new PermanentUnitError("the ForeverLearning context packet is invalid", "CONTEXT_INVALID");
     }
+    // The prompt is sent unchecked: one ForeverLearning refuses, such as a blank one, comes back as
+    // DEVELOPER_INVALID_REQUEST, which is failed, so the student can continue past it.
     return JSON.stringify({ session_id: sessionId, prompt: String(doc.text ?? "").trim(), context });
   };
 
@@ -119,6 +121,8 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
     const budget = newBudget();
     const userId = turn.learner.learnerId;
 
+    // A learner has one open ForeverLearning session per assignment, so a class doc that names
+    // another session, or marks this one closed, means this conversation's session has closed.
     const classSession = classSessionOf(await classRef.get());
     if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
       throw new DeliveryFailure("closed", "SESSION_CLOSED");
@@ -178,6 +182,11 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
     };
   };
 
+  // Recovery only marks the saved reservation's resend mode and clears the delivery; the drain's next
+  // turn resends it through processTurn, with the same checks, timeouts and failure recording as any
+  // turn. A retryable refusal was never accepted, and after 409 REQUEST_FAILED the old key is
+  // refused, so it gets a new key; an unknown outcome keeps its key, so ForeverLearning replays a
+  // committed result instead of charging twice.
   const recover = async (req: RecoveryRequest): Promise<RecoveryResult> => {
     const control = req.control.data();
     const delivery = req.parent.delivery;

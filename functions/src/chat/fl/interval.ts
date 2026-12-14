@@ -1,4 +1,8 @@
 // Every turn reports an empty, unobserved interval: no activity is collected into turns.
+// collection_active: true with unknown_periods: true is ForeverLearning's report of an interval the
+// host could not observe: it suppresses automatic help and leaves Help available. Each conversation
+// keeps its own capture epoch and cursor although a class's conversations share one session;
+// ForeverLearning accepts interleaved streams that do so.
 
 export const ADAPTER_VERSION = "report-service-fl-1";
 

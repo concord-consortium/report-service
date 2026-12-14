@@ -1,7 +1,8 @@
 // Reads ForeverLearning's Activity Player stream: Server-Sent Events over HTTPS, each event one
 // `data:` line holding a JSON object whose `type` says what it is. The reply arrives as a single
 // `content` event (part `display`) holding the whole ap.response_packet.v1 as JSON text; there is
-// no token streaming and no conversation part.
+// no token streaming and no conversation part. The parser is ported from CLUE's
+// shared/fl-packet/sse.ts; none of CLUE's packet or event mapping is.
 
 export interface SseEvent {
   type: string;

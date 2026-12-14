@@ -70,6 +70,8 @@ export function toReply(packet: unknown, requestId: string, sessionId: string, p
   if (p.disposition === "reply") {
     reply.needsReservation = true;
   }
+  // delivery.fallback is "history_only" on every ap.response.v1 reply, so only surface "none" (the
+  // closeout reply) marks a reply that is shown nowhere.
   if (p.delivery?.surface === "none") {
     reply.historyOnly = true;
   }

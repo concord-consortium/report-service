@@ -12,7 +12,9 @@ export interface ContextInput {
   page: Page;
   // the unit's user doc
   doc: DocumentData;
-  // the URL resolveActivityUrl returned: the doc's host and activityId, never its activityUrl whole
+  // the URL resolveActivityUrl returned: the doc's host and activityId, never its activityUrl whole.
+  // ForeverLearning refuses a context whose lesson_id is not the activity's authoring API URL, and
+  // on a sequence the doc's activityUrl is the sequence's URL.
   lessonId: string;
   trace: { clientRequestId: string; investigationId: string; turn: number };
   between: ReturnType<typeof betweenTurnActivity>;
