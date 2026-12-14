@@ -1,0 +1,14 @@
+data: {"type":"metadata","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","request_id":"req_adbc5ddf2ebcbab84b049c20d5ba8b59631a39798660139612ed3efdbc79d8d9"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"session_closeout\",\"learner_message\":{\"format\":\"text_bold\",\"text\":\"The session is closed. I saved your question about where to find Terrain Setup so we can pick it up next time.\\n\\nNext starting point: open Terrain Setup and continue the wind-speed investigation.\"},\"directives\":[],\"in_reply_to\":{\"client_request_id\":null,\"investigation_id\":null,\"page_id\":null,\"trigger_kind\":\"session_closeout\",\"trigger\":null,\"accepted_activity\":null},\"delivery\":{\"surface\":\"none\",\"page_id\":null,\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":1,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"session_ended","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3"}
+
+data: {"type":"done","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","stopReason":"end_turn","commercial":{"request_id":"req_adbc5ddf2ebcbab84b049c20d5ba8b59631a39798660139612ed3efdbc79d8d9","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

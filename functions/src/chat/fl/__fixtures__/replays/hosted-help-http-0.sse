@@ -1,0 +1,12 @@
+data: {"type":"metadata","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","request_id":"req_a0ef0618c840be1172e192872d463e072afcc0ba5cb4941a3f3ad62d80c887db"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"useful_intervention\",\"learner_message\":{\"format\":\"text_bold\",\"text\":\"Wind controls are the next step in this investigation.\\n\\nIn **Wildfire Explorer**:\\n\\n1. Open **Terrain Setup**.\\n2. Go to the **second page** of the setup menu.\\n3. Change the wind speed and direction.\\n4. Add sparks to the zones, then run the model.\\n5. Compare how quickly the fires spread.\"},\"directives\":[],\"in_reply_to\":{\"client_request_id\":\"646d13ce-0b6a-41e9-97df-10f6136b8395\",\"investigation_id\":\"523c24e2-ba5f-400d-9eda-72d143555bae\",\"page_id\":\"164363\",\"trigger_kind\":\"learner_help\",\"trigger\":{\"kind\":\"learner_help\",\"origin\":\"activity_player\"},\"accepted_activity\":{\"capture_epoch\":\"5d2caa6c-f96a-4964-b253-fc0763e69f5a\",\"to_revision\":\"0\"}},\"delivery\":{\"surface\":\"chat\",\"page_id\":\"164363\",\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":1,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"done","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","stopReason":"end_turn","commercial":{"request_id":"req_a0ef0618c840be1172e192872d463e072afcc0ba5cb4941a3f3ad62d80c887db","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

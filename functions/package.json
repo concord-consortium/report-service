@@ -24,7 +24,7 @@
     "test:emulator": "npx firebase emulators:exec --only firestore --project report-service-dev 'jest --runInBand --testPathPattern emulator --testPathIgnorePatterns \"/node_modules/\" \"/lib/\"'"
   },
   "jest": {
-    "testURL": "https://starter-projects.unexisting.url.com",
+    "testEnvironment": "./test-env/node22-environment.js",
     "transform": {
       "^.+\\.tsx?$": "ts-jest"
     },

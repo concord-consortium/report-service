@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "session_id",
+    "request_id",
+    "receipt_id",
+    "component",
+    "step_id",
+    "status",
+    "may_present",
+    "binding"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ap.delivery_receipt.v1"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "receipt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "component": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "reserved",
+        "rendered",
+        "unavailable",
+        "stale",
+        "unknown",
+        "dismissed"
+      ]
+    },
+    "may_present": {
+      "type": "boolean"
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_visit_id",
+        "interactive_id",
+        "basis"
+      ],
+      "properties": {
+        "page_visit_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "interactive_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "basis": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

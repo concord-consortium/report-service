@@ -1,6 +1,3 @@
-/**
- * @jest-environment node
- */
 import { learnerConversation, legacyConversation } from "./conversation";
 import { clearActivityCache } from "./fetch-activity";
 import { createOpenAIProvider, MAX_PROMPT_TITLE_CHARS } from "./openai-provider";

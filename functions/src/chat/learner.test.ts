@@ -1,6 +1,3 @@
-/**
- * @jest-environment node
- */
 // Self-skips without FIRESTORE_EMULATOR_HOST; run under
 //   firebase emulators:exec --only firestore --project report-service-dev "npx jest --runInBand src/chat"
 import * as admin from "firebase-admin";

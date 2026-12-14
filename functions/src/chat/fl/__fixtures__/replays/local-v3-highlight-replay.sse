@@ -1,0 +1,12 @@
+data: {"type":"metadata","sessionId":"56ea2d9d-f6b5-4ea6-87bc-33030138277e","request_id":"req_69f8b2348ed8a148f8ce2613677fc5baf9fe6add933ca706c24752da0e744746"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"requested_help\",\"learner_message\":{\"text\":\"Open **Terrain Setup**.\",\"format\":\"text_bold\"},\"directives\":[{\"directive_id\":\"highlight-wind\",\"tier\":\"observe\",\"op\":\"highlight\",\"basis\":{\"state_epoch\":\"state-1\",\"state_cursor\":\"12\"},\"evidence_refs\":[\"capabilities:terrain-wind\"],\"target\":{\"interactive_id\":\"wildfire-1\",\"target_id\":\"terrain-wind\"},\"label\":\"Wind controls\"}],\"in_reply_to\":{\"client_request_id\":\"65d3cae0-7adf-47b8-ab32-3d73883686c0\",\"investigation_id\":\"synthetic-investigation-1\",\"page_id\":\"164363\",\"trigger_kind\":\"learner_help\",\"trigger\":{\"kind\":\"learner_help\",\"origin\":\"activity_player\"},\"accepted_activity\":{\"capture_epoch\":\"http-epoch\",\"to_revision\":\"0\"}},\"delivery\":{\"surface\":\"chat\",\"page_id\":\"164363\",\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","level":"clear","source":"governed_turn","evaluated":true,"schema_version":1,"response_action":"none"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-guided-v3","posture":"guided","repairs":[],"turn_index":0,"team_dialog":false,"composition_hash":"afefa1a8115d3697a346bbb26b624b89552ea0e90befda4d935f77184d57a5f3","validation_failures":[]}}
+
+data: {"type":"done","sessionId":"56ea2d9d-f6b5-4ea6-87bc-33030138277e","stopReason":"end_turn","commercial":{"request_id":"req_69f8b2348ed8a148f8ce2613677fc5baf9fe6add933ca706c24752da0e744746","listing":"activity-player-native-proof-1075a3d4-5c83-407c-8096-43bb0d111fa1","band":"proof","rate_version":"synthetic-free","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

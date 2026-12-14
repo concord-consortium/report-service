@@ -1,6 +1,3 @@
-/**
- * @jest-environment node
- */
 // Tests for the drain.
 //   - extractUnit (log coalescing + cap): PURE, always runs.
 //   - processAndDrain, acquireLock, routing and the learner path: need the Firestore emulator, with fake

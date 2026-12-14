@@ -1,0 +1,103 @@
+{
+  "prompt": "",
+  "context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "115c91b9-c8eb-4561-8838-e5c68e7e5fcc",
+        "investigation_id": "2e0fd1b2-2a1d-4e37-8dcd-1859fb53eb7d",
+        "turn": 1
+      }
+    },
+    "trigger": {
+      "kind": "system_event",
+      "origin": "activity_player",
+      "opportunity_id": "e20f96b4-5b0f-464d-8da0-134edbf48986",
+      "reason": "run_completed"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "375087-ManagedInteractive",
+      "task_prompt": "Experiment with different wind speeds. Watch how the wildfires spread. How does wind speed affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "98d475cc-c8fe-44cb-bfdd-34c851dc0979",
+        "state_cursor": "1"
+      },
+      "snapshot": {
+        "reference_harness": true,
+        "simulation_connected": false
+      },
+      "capabilities": {
+        "target_ids": [
+          "restart-button",
+          "clear-all-button",
+          "terrain-button",
+          "spark-button",
+          "start-button",
+          "terrain-panel-container",
+          "terrain-next",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour"
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "98d475cc-c8fe-44cb-bfdd-34c851dc0979",
+      "from_revision": "0",
+      "to_revision": "1",
+      "events": [
+        {
+          "event_id": "e20f96b4-5b0f-464d-8da0-134edbf48986",
+          "observation_cursor": "1",
+          "name": "APOpportunityObserved",
+          "actor": "system",
+          "occurred_at": "2026-12-04T18:48:57.059Z",
+          "run_id": "532bd73d-dff1-4905-b172-a511b10763b8",
+          "details": {
+            "current": true,
+            "completed_run": true,
+            "run_active": false,
+            "learner_request_active": false,
+            "typing": false,
+            "guidance_active": false
+          }
+        }
+      ],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "ap-reference-local-v1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  },
+  "session_id": "REPLACE_WITH_YOUR_PREPARED_SESSION_ID",
+  "posture": "guided",
+  "quest": {
+    "operation": "turn"
+  }
+}

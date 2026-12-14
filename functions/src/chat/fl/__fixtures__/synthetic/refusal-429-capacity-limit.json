@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "DEVELOPER_CAPACITY_LIMIT",
+  "message": "Capacity limit reached",
+  "request_id": "req_synthetic_developer_capacity_limit"
+}

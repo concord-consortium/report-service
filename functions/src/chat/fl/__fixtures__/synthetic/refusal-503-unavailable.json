@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "DEVELOPER_UNAVAILABLE",
+  "message": "Developer service unavailable",
+  "request_id": "req_synthetic_developer_unavailable"
+}

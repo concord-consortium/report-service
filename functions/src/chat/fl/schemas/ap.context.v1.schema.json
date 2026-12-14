@@ -1,0 +1,535 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "ap.context_packet.v1"
+    },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "policy_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "trace": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "client_request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "investigation_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "turn": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "client_request_id",
+            "investigation_id",
+            "turn"
+          ]
+        }
+      },
+      "required": [
+        "catalog_version",
+        "policy_ref",
+        "trace"
+      ]
+    },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "learner_text",
+            "learner_help",
+            "system_event"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "chat",
+            "interactive",
+            "activity_player"
+          ]
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "interactive_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "target_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "interactive_id",
+            "target_id"
+          ]
+        },
+        "opportunity_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "kind",
+        "origin"
+      ]
+    },
+    "activity_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "system": {
+              "const": "concord.activity-player"
+            },
+            "lesson_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "system",
+            "lesson_id"
+          ]
+        },
+        "sequence_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "activity_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "page_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "page_visit_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "content_sha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "task_prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        }
+      },
+      "required": [
+        "source",
+        "sequence_id",
+        "activity_id",
+        "page_id",
+        "page_visit_id",
+        "content_sha256",
+        "task_id",
+        "task_prompt"
+      ]
+    },
+    "interactive_context": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "interactive_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "model_url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "basis": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state_epoch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "state_cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20
+                }
+              },
+              "required": [
+                "state_epoch",
+                "state_cursor"
+              ]
+            },
+            "snapshot": {
+              "type": "object",
+              "maxProperties": 12,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "capabilities": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "target_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "minItems": 0,
+                  "maxItems": 16
+                },
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "highlight",
+                      "focus",
+                      "tour"
+                    ]
+                  },
+                  "minItems": 0,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "target_ids",
+                "operations"
+              ]
+            }
+          },
+          "required": [
+            "interactive_id",
+            "model_url",
+            "basis",
+            "snapshot",
+            "capabilities"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "between_turn_activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capture_epoch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "to_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "event_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "observation_cursor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "actor": {
+                "enum": [
+                  "student",
+                  "system",
+                  "teacher"
+                ]
+              },
+              "occurred_at": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "details": {
+                "type": "object",
+                "maxProperties": 12,
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "initiated_by": {
+                "enum": [
+                  "student",
+                  "teacher",
+                  "tutor",
+                  "system"
+                ]
+              },
+              "directive_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "command_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "authorization_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "outcome": {
+                "enum": [
+                  "proposed",
+                  "applied",
+                  "rejected",
+                  "failed",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "event_id",
+              "observation_cursor",
+              "name",
+              "actor",
+              "occurred_at",
+              "run_id",
+              "details"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 12
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "producer": {
+              "const": "concord.activity-player"
+            },
+            "capture": {
+              "enum": [
+                "observed",
+                "synthetic"
+              ]
+            },
+            "adapter_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "producer",
+            "capture",
+            "adapter_version"
+          ]
+        },
+        "completeness": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "collection_active": {
+              "type": "boolean"
+            },
+            "coalesced": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dropped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unknown_periods": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "collection_active",
+            "coalesced",
+            "dropped",
+            "unknown_periods"
+          ]
+        }
+      },
+      "required": [
+        "capture_epoch",
+        "from_revision",
+        "to_revision",
+        "events",
+        "provenance",
+        "completeness"
+      ]
+    },
+    "feedback_context": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "text",
+          "run_id",
+          "rule_id"
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 4
+    }
+  },
+  "required": [
+    "schema_version",
+    "envelope",
+    "trigger",
+    "activity_context",
+    "interactive_context",
+    "between_turn_activity",
+    "feedback_context"
+  ]
+}

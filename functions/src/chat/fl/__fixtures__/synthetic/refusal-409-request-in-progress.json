@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "REQUEST_IN_PROGRESS",
+  "message": "Request in progress",
+  "request_id": "req_synthetic_request_in_progress"
+}

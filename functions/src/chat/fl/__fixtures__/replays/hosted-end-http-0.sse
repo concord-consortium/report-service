@@ -1,0 +1,14 @@
+data: {"type":"metadata","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","request_id":"req_caaad9a485d345c7989483d76955b2dd70c405f59e8214963b86eb832ff6a9aa"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"session_closeout\",\"learner_message\":{\"format\":\"text_bold\",\"text\":\"The session is closed. I saved your question about where to find **Terrain Setup** and the wind-direction control so we can pick it up next time.\\n\\nNext starting point: open **Terrain Setup**, go to its second page, and use **Wind direction**.\"},\"directives\":[],\"in_reply_to\":{\"client_request_id\":null,\"investigation_id\":null,\"page_id\":null,\"trigger_kind\":\"session_closeout\",\"trigger\":null,\"accepted_activity\":null},\"delivery\":{\"surface\":\"none\",\"page_id\":null,\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":3,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"session_ended","sessionId":"c42b6420-de40-4679-91d1-37ed23804882"}
+
+data: {"type":"done","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","stopReason":"end_turn","commercial":{"request_id":"req_caaad9a485d345c7989483d76955b2dd70c405f59e8214963b86eb832ff6a9aa","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

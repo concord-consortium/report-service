@@ -1,0 +1,6 @@
+data: {"type":"metadata","request_id":"synthetic-error-request","sessionId":"synthetic-error-session"}
+
+data: {"type":"content","text":"synthetic accepted content","part":"display"}
+
+data: {"type":"error","error":true,"code":"DEVELOPER_UNAVAILABLE","message":"Developer service unavailable","request_id":"synthetic-error-request"}
+

@@ -1,0 +1,13 @@
+{
+  "setup": {
+    "task": {
+      "kind": "practice",
+      "subject": "Wildfire science",
+      "assignment": "Experiment with different wind speeds. Watch how the wildfires spread. How does wind speed affect the spread of wildfires?"
+    },
+    "learner": null,
+    "display_name": "Tutor",
+    "team_dialog": false,
+    "posture": "guided"
+  }
+}
