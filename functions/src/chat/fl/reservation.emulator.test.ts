@@ -2,7 +2,7 @@
 import * as admin from "firebase-admin";
 
 import { DeliveryFailure } from "./errors";
-import { bodyHash, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
+import { bodyHash, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
@@ -62,6 +62,21 @@ describeEmu("the request reservation [emulator]", () => {
     await reserve(ref, ["u1"], () => input());
     await ref.update({ bodyJson: "{\"prompt\":\"altered\"}" });
     await blocked(reserve(ref, ["u1"], () => input()));
+  });
+
+  it("discards a saved reservation for other docs only while the conversation has no delivery", async () => {
+    const unsent = freshRef();
+    await reserve(unsent, ["u1"], () => input());
+    await discardUnsent(unsent, ["u1"]);
+    expect((await unsent.get()).exists).toBe(true);
+    await discardUnsent(unsent, ["u2"]);
+    expect((await unsent.get()).exists).toBe(false);
+
+    const sent = freshRef();
+    await reserve(sent, ["u1"], () => input());
+    await sent.parent.parent!.set({ delivery: { id: "d1", messageId: "u1", state: "unknown", code: "REQUEST_PENDING" } });
+    await discardUnsent(sent, ["u2"]);
+    expect((await sent.get()).exists).toBe(true);
   });
 
   it("adds ForeverLearning's request id", async () => {

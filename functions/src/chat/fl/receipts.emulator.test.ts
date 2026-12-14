@@ -237,6 +237,17 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     expect(deliveries()).toHaveLength(1);
   });
 
+  it("relays no receipt for a no_reply", async () => {
+    const o = student().offering("314");
+    const { deps, replyId, record } = await answered(o, "replays/local-v3-no-reply.sse");
+    expect(record.disposition).toBe("no_reply");
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" });
+
+    expect(deliveries()).toHaveLength(0);
+    expect(doc.relayedAt).toBeUndefined();
+  });
+
   it("refuses a reservation whose delivery call times out", async () => {
     const o = student().offering("313");
     const { deps, replyId } = await answered(o);

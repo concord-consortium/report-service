@@ -59,6 +59,24 @@ export async function reserve(ref: DocumentReference, sourceIds: string[],
   });
 }
 
+// Deletes a saved reservation for other docs when the conversation has no delivery. A send records a
+// delivery first, and a delivery is cleared only with its reservation or by a retry that leaves its
+// unit at the head of the queue; so this one's unit has left the queue unanswered, and nothing will
+// send it again.
+export async function discardUnsent(ref: DocumentReference, sourceIds: string[]): Promise<void> {
+  const parentRef = ref.parent.parent;
+  if (!parentRef) {
+    return;
+  }
+  await ref.firestore.runTransaction(async tx => {
+    const saved = await tx.get(ref);
+    const parent = await tx.get(parentRef);
+    if (saved.exists && !sameIds(saved.get("sourceIds"), sourceIds) && !parent.get("delivery")) {
+      tx.delete(ref);
+    }
+  });
+}
+
 export async function noteRequestId(ref: DocumentReference, requestId: string): Promise<void> {
   await ref.update({ requestId });
 }

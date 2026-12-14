@@ -35,6 +35,18 @@ describe("catalogPlace", () => {
     noSequence.registry.activities.find(a => a.activity_id === "14384")!.sequence_ids = [];
     mismatch(() => catalogPlace(noSequence, "14384", "164319"));
   });
+
+  it("refuses a catalog whose activity or page is missing its lists", () => {
+    for (const damage of [
+      (a: any) => { delete a.pages; },
+      (a: any) => { delete a.sequence_ids; },
+      (a: any) => { delete a.pages.find((p: any) => p.page_id === "164319").task_ids; },
+    ]) {
+      const damaged: ApCatalog = JSON.parse(JSON.stringify(catalog));
+      damage(damaged.registry.activities.find(a => a.activity_id === "14384"));
+      mismatch(() => catalogPlace(damaged, "14384", "164319"));
+    }
+  });
 });
 
 describe("cachedCatalog", () => {

@@ -32,10 +32,11 @@ export interface CatalogPlace {
 // CATALOG_MISMATCH when any is missing, or the activity lists no sequence, since ForeverLearning
 // refuses a context it does not list and the packet requires a sequence.
 export function catalogPlace(catalog: ApCatalog, activityId: string, pageId: string): CatalogPlace {
-  const activity = catalog.registry.activities.find(a => a.activity_id === activityId);
-  const page = activity?.pages.find(p => p.page_id === pageId);
+  const activity = catalog.registry.activities.find(a => a?.activity_id === activityId);
+  const page = Array.isArray(activity?.pages) ? activity!.pages.find(p => p?.page_id === pageId) : undefined;
   const taskId = `page:${pageId}`;
-  if (!activity || !page || !page.task_ids.includes(taskId) || activity.sequence_ids.length === 0) {
+  if (!activity || !page || !Array.isArray(page.task_ids) || !page.task_ids.includes(taskId)
+      || !Array.isArray(activity.sequence_ids) || activity.sequence_ids.length === 0) {
     throw new PermanentUnitError(`activity ${activityId} page ${pageId} is not in catalog ${catalog.registry.registry_version}`,
       "CATALOG_MISMATCH");
   }

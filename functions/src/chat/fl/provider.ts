@@ -17,7 +17,7 @@ import { Interval, acceptInterval, betweenTurnActivity, newInterval } from "./in
 import { LeaseBudget, newLeaseBudget, withClassLease } from "./lease";
 import { buildContext } from "./packet";
 import { toReply } from "./reply";
-import { Reservation, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
+import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
 import { classSessionOf, markClassSessionClosed, openClassSession } from "./session";
 import { validateContext } from "./validate";
 
@@ -37,6 +37,23 @@ const stateOf = (state: Record<string, unknown>): FlConversationState =>
   typeof state.investigationId === "string"
     ? state as unknown as FlConversationState
     : { investigationId: randomUUID(), turn: 0, interval: newInterval(randomUUID()) };
+
+// The state the sent body was built from: a resent body keeps the investigation, turn and interval
+// it was built with, whatever the conversation's state was when the resend ran.
+const sentState = (bodyJson: string, state: FlConversationState): FlConversationState => {
+  const context = JSON.parse(bodyJson).context ?? {};
+  const trace = context.envelope?.trace ?? {};
+  const between = context.between_turn_activity ?? {};
+  const revision = Number(between.to_revision);
+  return {
+    ...state,
+    investigationId: typeof trace.investigation_id === "string" ? trace.investigation_id : state.investigationId,
+    turn: typeof trace.turn === "number" ? trace.turn : state.turn + 1,
+    interval: typeof between.capture_epoch === "string" && Number.isInteger(revision)
+      ? { captureEpoch: between.capture_epoch, acceptedRevision: revision }
+      : state.interval,
+  };
+};
 
 // The one action each delivery state offers; blocked offers none.
 const OFFERED: Record<string, string> = { retryable: "retry", unknown: "retry", failed: "continue", closed: "new_session" };
@@ -109,6 +126,7 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
 
     const ref = reservationRef(db.doc(turn.conversation.parentPath));
     const sourceIds = turn.unit.docs.map(d => d.id);
+    await discardUnsent(ref, sourceIds);
     let reservation: Reservation;
     if ((await ref.get()).exists) {
       reservation = await reserve(ref, sourceIds, () => {
@@ -123,7 +141,7 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
       reservation = await reserve(ref, sourceIds, () => ({ sessionId: openSession, key: randomUUID(), bodyJson: body }));
     }
     const { sessionId, key, bodyJson } = reservation;
-    const sentTurn = JSON.parse(bodyJson).context?.envelope?.trace?.turn;
+    const sent = sentState(bodyJson, state);
 
     if (Date.now() > budget.deadline) {
       throw new ChatTurnError("SESSION_BUSY", "no time is left to send a ForeverLearning turn");
@@ -138,6 +156,9 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
       if (e instanceof SessionRefused) {
         throw await refusal(classRef, userId, sessionId, budget, e);
       }
+      if (e instanceof DeliveryFailure && !e.requestId && reservation.requestId) {
+        throw new DeliveryFailure(e.state, e.code, reservation.requestId);
+      }
       throw e;
     }
 
@@ -148,11 +169,7 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
     }
     return {
       reply,
-      state: {
-        ...state, sessionId,
-        turn: typeof sentTurn === "number" ? sentTurn : state.turn + 1,
-        interval: acceptInterval(state.interval, accepted),
-      },
+      state: { ...sent, sessionId, interval: acceptInterval(sent.interval, accepted) },
       replyRecord: record,
       serverDocs: { request: null },
       ...(reservation.resend && reservation.noticeId

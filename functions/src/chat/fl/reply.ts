@@ -76,7 +76,7 @@ export function toReply(packet: unknown, requestId: string, sessionId: string, p
   return {
     reply,
     record: {
-      requestId, sessionId, pageVisitId,
+      requestId, sessionId, pageVisitId, disposition: p.disposition,
       triggerKind: p.in_reply_to?.trigger_kind ?? null,
       directives: Object.fromEntries(directives.map(d => [d.directive_id, recordOf(d)])),
     },

@@ -95,6 +95,28 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
   });
 
+  it("takes a retry queued behind a dead drain's pending delivery before the fence converts it", async () => {
+    const o = student().offering("215");
+    const { deps } = depsFor();
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { sse: "replays/hosted-replay-http-1.sse" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await Promise.all((await o.messagesCol.where("kind", "==", "delivery").get()).docs.map(d => d.ref.delete()));
+    await o.parentRef.update({
+      status: "generating", lockedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
+      delivery: { id: "d-pending", messageId: "u1", state: "unknown", code: "REQUEST_PENDING" },
+    });
+
+    expect(await control(o, "retry", { recoveryId: "d-pending" }, deps)).toMatchObject({ disposition: "accepted" });
+
+    const [first, second] = chats();
+    expect(second.body).toBe(first.body);
+    expect(second.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect(await notices(o)).toEqual([]);
+    expect((await parentOf(o)).delivery).toBeUndefined();
+  });
+
   it("resends under the same key when the failure came before any request id", async () => {
     const o = student().offering("202");
     const { deps } = depsFor({ chatTimeoutMs: 200 });
@@ -129,6 +151,34 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(0);
   });
 
+  it("keeps the lost request's id when its same-key resend fails before naming one", async () => {
+    const o = student().offering("216");
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" }, { hang: true });
+    await handleMessageCreate(await o.send("u1"), o.conversation, depsFor().deps);
+    const first = (await parentOf(o)).delivery;
+
+    await control(o, "retry", {}, depsFor({ chatTimeoutMs: 300 }).deps);
+
+    const parent = await parentOf(o);
+    expect(chats()).toHaveLength(2);
+    expect(parent.delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: LOST_REQUEST_ID });
+    expect(parent.delivery.id).not.toBe(first.id);
+  });
+
+  it("names no request id when a new-key resend fails before ForeverLearning names one", async () => {
+    const o = student().offering("217");
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 }, { hang: true });
+    await handleMessageCreate(await o.send("u1"), o.conversation, depsFor().deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ requestId: "req_synthetic_request_failed" });
+
+    await control(o, "retry", {}, depsFor({ chatTimeoutMs: 300 }).deps);
+
+    const parent = await parentOf(o);
+    expect(chats()).toHaveLength(2);
+    expect(parent.delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    expect(parent.delivery.requestId).toBeUndefined();
+  });
+
   it("resends a refused request's body under a new key", async () => {
     const o = student().offering("204");
     const { deps } = depsFor();
@@ -144,6 +194,22 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(second.headers["idempotency-key"]).not.toBe(first.headers["idempotency-key"]);
     expect(await replies(o.messagesCol)).toHaveLength(1);
     expect(await notices(o)).toEqual([expect.objectContaining({ resolved: true, resolution: "recovered" })]);
+  });
+
+  it("keeps a recovered first turn's investigation and capture epoch for the turn after it", async () => {
+    const o = student().offering("214");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await control(o, "retry", {}, deps);
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    const contexts = chats().map(r => bodyOf(r).context);
+    expect(contexts).toHaveLength(3);
+    const [first, , next] = contexts;
+    expect(next.envelope.trace).toMatchObject({ investigation_id: first.envelope.trace.investigation_id, turn: 2 });
+    expect(next.between_turn_activity.capture_epoch).toBe(first.between_turn_activity.capture_epoch);
   });
 
   it("continues past a failed turn and answers the message queued behind it", async () => {

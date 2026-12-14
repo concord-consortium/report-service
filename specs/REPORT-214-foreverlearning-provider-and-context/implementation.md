@@ -677,7 +677,7 @@ The section covers: the provider and when it answers; `FL_BASE_URL`, `FL_ASSIGNM
 - A) `{parentPath}/server/request`, one per conversation, checked against the unit's source ids.
 - B) One per source message (`server/request-<messageId>`), as the handoff keys by message path.
 
-**Decision**: A. The fence (R25) allows one outstanding request per conversation, so a second record could only be a leftover; A makes a leftover a detectable mismatch (blocked) rather than a stale doc nobody reads.
+**Decision**: A. The fence (R25) allows one outstanding request per conversation, so a second record could only be a leftover; A makes a leftover a detectable mismatch (blocked) rather than a stale doc nobody reads. Departure: a saved reservation for other docs while the parent has no `delivery` belongs to a unit that left the queue unanswered (a send records a delivery first, and a delivery is cleared only with its reservation or by a retry that leaves its unit at the head), so `discardUnsent` deletes it and the turn builds its own; this covers a unit reserved, then ended `SESSION_BUSY`, then stepped over without reaching ForeverLearning. A mismatch while a delivery exists stays `blocked`.
 
 ### RESOLVED: Judgment call: ajv 6 rather than 8
 **Options considered**:
@@ -748,3 +748,8 @@ No findings: each step compiles on the ones before it (the seam step imports `De
 
 No findings beyond the requirements' self-review: the secret is required in both projects (R33, README step), and the indexes deploy before functions.
 
+### RESOLVED: Departures recorded by the final review
+- A resent body's state: the provider takes the investigation id, turn and interval from the saved body it sends (`sentState`), so a recovered first turn keeps the ids it was sent with.
+- The reply record also stores `disposition`; the relay refuses every receipt for a `no_reply`.
+- A resend that fails before ForeverLearning names a request id records the saved reservation's id, and `recordPending`/`writeFailure` replace the parent's `delivery` map whole (`mergeFields`) instead of merging into it.
+- `catalogPlace` treats an activity or page missing its `pages`, `task_ids` or `sequence_ids` lists as `CATALOG_MISMATCH`.

@@ -10,6 +10,7 @@ import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
 import { BASE, FIXTURES, assistants, entry, fakeOpenAI, flHarness, serveActivities, ts } from "./emulator-harness";
+import { bodyHash } from "./reservation";
 import { FlStub, startFlStub } from "./stub";
 import { validateContext } from "./validate";
 
@@ -206,6 +207,22 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(chats()[0].body).toBe(saved.bodyJson);
     expect(chats()[0].headers["idempotency-key"]).toBe(saved.key);
     expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("answers past a saved request that was never sent for a message no longer queued", async () => {
+    const { offering } = student();
+    const o = offering("118");
+    const { deps } = depsFor();
+    await o.parentRef.collection("server").doc("request").set({
+      version: 1, sourceIds: ["gone"], sessionId: "sess_old", key: "k-old", bodyJson: "{}", bodyHash: bodyHash("{}"),
+    });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(1);
+    expect(chats()[0].headers["idempotency-key"]).not.toBe("k-old");
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
   });
 
   it("closes the class session a session_ended reply ends, for its other conversations", async () => {

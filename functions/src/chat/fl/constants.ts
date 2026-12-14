@@ -5,7 +5,7 @@ export const FL_CHAT_TIMEOUT_MS = 50_000;
 export const FL_REQUEST_TIMEOUT_MS = 5_000;
 // The longest one invocation can spend on a ForeverLearning turn: the activity fetch
 // (fetch-activity.ts FETCH_TIMEOUT_MS), prepare, catalog, then the chat. The status check after a
-// 403 follows a refusal that answered at once, so it never adds to a long chat.
+// refusal is not counted: a refusal at the door answers at once.
 export const FL_TURN_BUDGET_MS = 8_000 + 2 * FL_REQUEST_TIMEOUT_MS + FL_CHAT_TIMEOUT_MS;
 // How long after a turn starts its lease waits end: a chat started then still ends inside AP's
 // wait. A lease outlives its holder's call by the margin.

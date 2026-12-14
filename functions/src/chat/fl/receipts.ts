@@ -84,6 +84,10 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
         await notRelayed(`no reply record for ${receipt.sourceMessageId}`);
         return;
       }
+      if (record.disposition === "no_reply") {
+        await notRelayed(`${receipt.sourceMessageId} is a no_reply, which takes no receipts`);
+        return;
+      }
       const component = String(receipt.component);
       const stepId = String(receipt.stepId ?? "");
       const binding = bindingOf(record, component, stepId, receipt.status);

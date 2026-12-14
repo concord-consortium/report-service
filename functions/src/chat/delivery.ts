@@ -40,7 +40,7 @@ export async function recordPending(ctx: DrainContext, unit: ChatUnit, turnSessi
                                     requestId?: string): Promise<void> {
   const batch = admin.firestore().batch();
   batch.set(ctx.parentRef, { delivery: newDelivery(sourceOf(unit).id, "unknown", "REQUEST_PENDING", requestId) },
-    { merge: true });
+    { mergeFields: ["delivery"] });
   addSessionWrite(batch, sessionRef(ctx.parentRef), turnSession.fields, turnSession.providerId, turnSession.state);
   await batch.commit();
 }
@@ -51,7 +51,8 @@ async function writeFailure(ctx: DrainContext, messageId: string, message: Recor
                             f: DeliveryFailure): Promise<void> {
   const delivery = newDelivery(messageId, f.state, f.code, f.requestId);
   const batch = admin.firestore().batch();
-  batch.set(ctx.parentRef, { delivery, status: "error", lockedAt: FieldValue.delete() }, { merge: true });
+  batch.set(ctx.parentRef, { delivery, status: "error", lockedAt: FieldValue.delete() },
+    { mergeFields: ["delivery", "status", "lockedAt"] });
   batch.set(ctx.messagesCol.doc(`delivery-${delivery.id}`), {
     kind: "delivery", notice: f.state, sourceMessageId: messageId, code: f.code, resolved: false,
     activityId: message.activityId, pageId: message.pageId, createdAt: FieldValue.serverTimestamp(),
@@ -65,11 +66,9 @@ export async function recordFailure(ctx: DrainContext, unit: ChatUnit, f: Delive
   await writeFailure(ctx, source.id, source.data(), f);
 }
 
-// Whether the queue may drain. A delivery left at REQUEST_PENDING belongs to a drain that died after
-// dispatch, so it becomes an unconfirmed failure the student can recover from, naming the request id
-// the saved request recorded if the delivery has none, unless its message is gone and there is
-// nothing to recover; any other delivery holds the queue until a recovery control
-// clears it.
+// A delivery left at REQUEST_PENDING is a dead drain's: it becomes an unknown failure the student
+// can recover, naming the saved request's id if it has none, or is cleared if its message is gone.
+// Any other delivery holds the queue.
 export async function deliveryFence(ctx: DrainContext, parent: Record<string, any>): Promise<"drain" | "held"> {
   const delivery = parent.delivery;
   if (!delivery) {

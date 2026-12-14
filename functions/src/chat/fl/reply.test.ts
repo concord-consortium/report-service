@@ -28,7 +28,8 @@ describe("toReply", () => {
       userText: expect.stringMatching(/^I can help you find it\./), needsReservation: true,
     });
     expect(parts.record).toEqual({
-      requestId: "req_1", sessionId: "s1", pageVisitId: "pv-1", triggerKind: "learner_text", directives: {},
+      requestId: "req_1", sessionId: "s1", pageVisitId: "pv-1", disposition: "reply", triggerKind: "learner_text",
+      directives: {},
     });
   });
 
