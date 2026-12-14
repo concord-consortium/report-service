@@ -95,12 +95,13 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     });
   });
 
-  it("relays rendered with no mayPresent, and refuses a reservation after it", async () => {
+  it("relays rendered after its reservation with no mayPresent, and refuses a reservation after it", async () => {
     const o = student().offering("302");
     const { deps, replyId } = await answered(o);
-    stub.script("delivery", { json: "probes/delivery-rendered.json" },
+    stub.script("delivery", { json: "probes/delivery-reserved.json" }, { json: "probes/delivery-rendered.json" },
       { json: "probes/delivery-reserved-after-rendered.json" });
 
+    await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
     const rendered = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" });
     const again = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
 
@@ -108,19 +109,77 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     expect(rendered.mayPresent).toBeUndefined();
     expect(again).toMatchObject({ mayPresent: false });
     expect(again.relayedAt).toBeDefined();
-    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["rendered", "reserved"]);
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "rendered", "reserved"]);
   });
 
-  it.each([["unknown"], ["stale"]])("relays a final %s with no reservation before it", async status => {
+  it.each([["unknown"], ["stale"]])("holds a final %s until its reservation is answered, then relays it", async status => {
     const o = student().offering(`303-${status}`);
     const { deps, replyId } = await answered(o);
 
-    const doc = await receipt(o, deps, { sourceMessageId: replyId, status, pageVisitId: "pv-final" },
-      `${replyId}-final`);
+    const held = await receipt(o, deps, { sourceMessageId: replyId, status, pageVisitId: "pv-final" }, `${replyId}-final`);
 
-    expect(doc.relayedAt).toBeDefined();
-    expect(doc.mayPresent).toBeUndefined();
-    expect(bodyOf(deliveries()[0])).toMatchObject({ status, binding: { page_visit_id: "pv-final" } });
+    expect(held.relayingAt).toBeUndefined();
+    expect(held.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(0);
+
+    const reservation = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved", pageVisitId: "pv-final" });
+
+    expect(reservation.mayPresent).toBe(true);
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", status]);
+    expect(bodyOf(deliveries()[1])).toMatchObject({ binding: { page_visit_id: "pv-final" } });
+    expect((await o.messagesCol.doc(`${replyId}-final`).get()).get("relayedAt")).toBeDefined();
+  });
+
+  it("holds a final receipt while its reservation's relay is still running", async () => {
+    const o = student().offering("303-running");
+    const { deps, replyId } = await answered(o);
+    await o.messagesCol.doc("running").set({
+      ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+      activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", sourceMessageId: replyId, status: "reserved",
+    });
+
+    const held = await receipt(o, deps, { sourceMessageId: replyId, status: "stale" }, `${replyId}-final`);
+
+    expect(held.relayingAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(0);
+
+    await handleMessageCreate(await o.messagesCol.doc("running").get(), o.conversation, deps);
+
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "stale"]);
+  });
+
+  it("relays a final receipt written after its reservation was answered at once", async () => {
+    const o = student().offering("303-after");
+    const { deps, replyId } = await answered(o);
+
+    await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+    const final = await receipt(o, deps, { sourceMessageId: replyId, status: "stale" }, `${replyId}-final`);
+
+    expect(final.relayedAt).toBeDefined();
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "stale"]);
+  });
+
+  it("releases a refused reservation's final receipt, and leaves another reply's and component's held", async () => {
+    const o = student().offering("303-other");
+    const first = await answered(o, "replays/hosted-interactive-http-0.sse");
+    await answered(o);
+    const second = { replyId: (await replies(o.messagesCol)).map(r => r.id).find(id => id !== first.replyId)! };
+    expect(second.replyId).toBeDefined();
+    stub.requests.length = 0;
+    stub.script("delivery", { json: "probes/refusal-400-context.json", status: 400 });
+
+    await receipt(o, first.deps, { sourceMessageId: second.replyId, status: "stale" }, "other-reply-final");
+    await receipt(o, first.deps, { sourceMessageId: first.replyId, component: "focus-wind-direction", status: "stale" },
+      "other-component-final");
+    await receipt(o, first.deps, { sourceMessageId: first.replyId, status: "unknown" }, "own-final");
+    const reservation = await receipt(o, first.deps, { sourceMessageId: first.replyId, status: "reserved" });
+
+    expect(reservation.mayPresent).toBe(false);
+    expect(deliveries().map(r => [bodyOf(r).component, bodyOf(r).status]))
+      .toEqual([["message", "reserved"], ["message", "unknown"]]);
+    for (const id of ["other-reply-final", "other-component-final"]) {
+      expect((await o.messagesCol.doc(id).get()).get("relayingAt")).toBeUndefined();
+    }
   });
 
   it.each([["one after the other", false], ["at once", true]])(
@@ -148,9 +207,10 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     const o = student().offering("305");
     const { deps, replyId } = await answered(o, "replays/hosted-interactive-http-0.sse");
 
+    await receipt(o, deps, { sourceMessageId: replyId, component: "focus-wind-direction", status: "reserved" });
     await receipt(o, deps, { sourceMessageId: replyId, component: "focus-wind-direction", status: "rendered" });
 
-    expect(bodyOf(deliveries()[0])).toMatchObject({
+    expect(bodyOf(deliveries()[1])).toMatchObject({
       component: "focus-wind-direction", step_id: "",
       binding: { page_visit_id: "pv-receipt", interactive_id: "reference-interactive", basis: FOCUS_BASIS },
     });
@@ -160,9 +220,14 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     const o = student().offering("306");
     const { deps, replyId } = await answered(o, "synthetic/tour-reply.sse");
 
+    await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", stepId: "step-terrain", status: "rendered" },
+      "other-step");
+    await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", stepId: "step-wind", status: "reserved" });
     await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", stepId: "step-wind", status: "rendered" });
 
-    expect(bodyOf(deliveries()[0])).toMatchObject({
+    expect((await o.messagesCol.doc("other-step").get()).get("relayingAt")).toBeUndefined();
+    expect(deliveries().map(r => bodyOf(r).step_id)).toEqual(["step-wind", "step-wind"]);
+    expect(bodyOf(deliveries()[1])).toMatchObject({
       component: "tour-wind", step_id: "step-wind",
       binding: { interactive_id: "wind-interactive", basis: FOCUS_BASIS },
     });
@@ -171,15 +236,16 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
   it("relays a whole-tour dismissal and nothing else with an empty step", async () => {
     const o = student().offering("307");
     const { deps, replyId } = await answered(o, "synthetic/tour-reply.sse");
+    await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", stepId: "step-wind", status: "reserved" });
 
     const stale = await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", status: "stale" });
-    expect(deliveries()).toHaveLength(0);
+    expect(deliveries()).toHaveLength(1);
     expect(stale.relayedAt).toBeUndefined();
 
     await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", status: "dismissed" });
 
-    expect(deliveries()).toHaveLength(1);
-    expect(bodyOf(deliveries()[0])).toMatchObject({
+    expect(deliveries()).toHaveLength(2);
+    expect(bodyOf(deliveries()[1])).toMatchObject({
       component: "tour-wind", step_id: "", status: "dismissed",
       binding: { interactive_id: "reference-interactive", basis: FOCUS_BASIS },
     });

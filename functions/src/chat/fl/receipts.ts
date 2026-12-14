@@ -56,13 +56,33 @@ async function claim(snap: Snap): Promise<boolean> {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// Of two receipts about the same reply, a reservation governs a final receipt about the same component,
+// and the same step unless the final receipt names none (a message's, a directive's, or a whole-tour
+// dismissal).
+const governs = (reservation: admin.firestore.DocumentData, final: admin.firestore.DocumentData) =>
+  reservation.status === "reserved" && final.status !== "reserved" && reservation.component === final.component
+  && (String(final.stepId ?? "") === "" || String(reservation.stepId ?? "") === String(final.stepId));
+
+// The receipt docs about the same reply.
+async function replyReceipts(snap: Snap, sourceMessageId: unknown) {
+  return (await snap.ref.parent.where("kind", "==", "receipt").where("sourceMessageId", "==", sourceMessageId).get()).docs;
+}
+
+// ForeverLearning refuses a final receipt that reaches it before its reservation, so a final receipt
+// is relayed only once a reservation governing it has mayPresent; one with no reservation never is.
+async function reservationAnswered(snap: Snap, receipt: admin.firestore.DocumentData): Promise<boolean> {
+  return (await replyReceipts(snap, receipt.sourceMessageId))
+    .some(r => governs(r.data(), receipt) && typeof r.get("mayPresent") === "boolean");
+}
+
 // On a reserved receipt ForeverLearning's may_present is written back as mayPresent, and a reserved
-// receipt that cannot be relayed gets mayPresent false, so the Activity Player never waits on it. Each
-// receipt doc is relayed at most once. Within that relay, a delivery call that errors or times out is
-// made again identically, since the first may have landed; a refusal is not, since none was created.
-// A reservation whose repeated call answers false had landed on an earlier call, so the reply is not
-// presented and the backend closes it as unavailable: the Activity Player writes nothing more for a
-// reply it may not present.
+// receipt that cannot be relayed gets mayPresent false, so the Activity Player never waits on it. A
+// final receipt waits for its reservation's mayPresent (reservationAnswered); once that is written,
+// the final receipts held for it are relayed. Each receipt doc is relayed at most once. Within that
+// relay, a delivery call that errors or times out is made again identically, since the first may have
+// landed; a refusal is not, since none was created. A reservation whose repeated call answers false
+// had landed on an earlier call, so the reply is not presented and the backend closes it as
+// unavailable: the Activity Player writes nothing more for a reply it may not present.
 export function createReceiptRelay(client: FlClient, db: admin.firestore.Firestore,
                                    opts: { retryDelayMs?: number } = {}): ReceiptRelay {
   const retryDelayMs = opts.retryDelayMs ?? FL_DELIVERY_RETRY_DELAY_MS;
@@ -79,7 +99,7 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
     }
   };
 
-  return async (snap, conversation) => {
+  const relay: ReceiptRelay = async (snap, conversation) => {
     const receipt = snap.data();
     if (!receipt) {
       return;
@@ -90,14 +110,27 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
       console.warn(`[fl] receipt ${snap.id} is not owned by ${parentRef.path}; ignored`);
       return;
     }
+    const reserved = receipt.status === "reserved";
+    if (!reserved && !await reservationAnswered(snap, receipt)) {
+      console.warn(`[fl] receipt ${snap.id} on ${parentRef.path} held: its reservation is not answered`);
+      return;
+    }
     if (!await claim(snap)) {
       return;
     }
-    const reserved = receipt.status === "reserved";
+    const answered = async (mayPresent: boolean) => {
+      await snap.ref.update({ mayPresent });
+      const held = (await replyReceipts(snap, receipt.sourceMessageId)).filter(d => governs(receipt, d.data()));
+      for (const final of held) {
+        await relay(final, conversation).catch(e => {
+          console.warn(`[fl] held receipt ${final.id} on ${parentRef.path} not relayed: ${e?.message ?? e}`);
+        });
+      }
+    };
     const notRelayed = async (why: string) => {
       console.warn(`[fl] receipt ${snap.id} on ${parentRef.path} not relayed: ${why}`);
       if (reserved) {
-        await snap.ref.update({ mayPresent: false });
+        await answered(false);
       }
     };
     try {
@@ -132,15 +165,16 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
         binding: { page_visit_id: receipt.pageVisitId, ...binding },
       };
       const { mayPresent, repeated } = await deliver(learnerId, record.sessionId, request);
-      await snap.ref.update({
-        relayedAt: admin.firestore.FieldValue.serverTimestamp(),
-        ...(reserved ? { mayPresent } : {}),
-      });
+      await snap.ref.update({ relayedAt: admin.firestore.FieldValue.serverTimestamp() });
       if (reserved && repeated && !mayPresent) {
         await deliver(learnerId, record.sessionId, { ...request, status: "unavailable" });
+      }
+      if (reserved) {
+        await answered(mayPresent);
       }
     } catch (e: any) {
       await notRelayed(e?.message ?? String(e));
     }
   };
+  return relay;
 }
