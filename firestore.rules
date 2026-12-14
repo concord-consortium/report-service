@@ -264,7 +264,7 @@ service cloud.firestore {
     function chatRecoveryKeys() {
       return ['kind', 'createdAt', 'action', 'recoveryId', 'activityId', 'pageId', 'pageVisitId'];
     }
-    // mayPresent and relayedAt are backend-only, so they are not listed.
+    // mayPresent, relayingAt and relayedAt are backend-only, so they are not listed.
     function chatReceiptKeys() {
       return ['kind', 'createdAt', 'sourceMessageId', 'component', 'stepId', 'status',
               'activityId', 'pageId', 'pageVisitId'];
