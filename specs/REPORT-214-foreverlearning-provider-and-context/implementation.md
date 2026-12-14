@@ -400,12 +400,14 @@ export const reservationRef = (parentRef: DocumentReference) => parentRef.collec
 export async function reserve(ref: DocumentReference, sourceIds: string[],
                               build: () => Omit<Reservation, "version" | "sourceIds" | "bodyHash">): Promise<Reservation>;
 export async function noteRequestId(ref: DocumentReference, requestId: string): Promise<void>;
-export async function setResend(tx: Transaction, ref: DocumentReference, mode: Reservation["resend"]): Promise<void>;
+// A new key for a `new_key` resend; the reservation then says `same_key`, so it stays a recovery
+// and an attempt that sent nothing does not renew again.
+export async function renewKey(ref: DocumentReference): Promise<Reservation>;
 ```
 
 `firestore.indexes.json` gains `{"collectionGroup": "server", "fieldPath": "bodyJson", "indexes": []}` in `fieldOverrides` (the handoff patch's exemption, for this path).
 
-Tests: `reserve` twice for the same unit returns the first record without calling `build` again; for different source ids it throws `DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED")`; a record whose `bodyJson` was altered throws the same; `noteRequestId` adds the id; two concurrent `reserve` calls persist one record.
+Tests: `reserve` twice for the same unit returns the first record without calling `build` again; for different source ids it throws `DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED")`; a record whose `bodyJson` was altered throws the same; `noteRequestId` adds the id; two concurrent `reserve` calls persist one record; `renewKey` gives a new key, keeps the body and `noticeId`, drops the old request id and sets `same_key`. Recovery writes the `resend` mode and `noticeId` through the commit's `serverDocs`, so no separate setter exists.
 
 ---
 
@@ -508,7 +510,7 @@ interface FlConversationState {
 3. A `log` unit: return `{reply: null, state}` unchanged, with no call (R19; the drain never counts a log unit toward the cap).
 4. A `user` unit: `prompt` is the doc's `text` trimmed, sent as it is (R15). Read the class doc's state. When the conversation's `sessionId` is set and the class doc names another session or marks this one closed, throw `DeliveryFailure("closed", "SESSION_CLOSED")` with no request (R6): a learner has one open session per assignment, so a class doc that moved on means the conversation's session closed. Otherwise `sessionId = await openClassSession(...)`.
 5. Fetch the activity as REPORT-213's OpenAI provider does (`openai-provider.ts:74-82`: `resolveActivityUrl` with the doc's own `activityUrl` and `activityId`, `getActivityResource`, `findPage`), and keep `resolveActivityUrl`'s result as the packet's `lesson_id`, read the catalog through the cache, build the packet with the next trace turn and `betweenTurnActivity(state.interval)`, and validate it: a failure is `PermanentUnitError("…", "CONTEXT_INVALID")` with the ajv errors logged (R13).
-6. `reserve(reservationRef, unit ids, () => ({sessionId, key: randomUUID(), bodyJson: JSON.stringify({session_id, prompt, context})}))`. A saved reservation is used as saved; its `resend` mode decides: `same_key` (or absent) resends byte for byte, `new_key` saves a new key first.
+6. `reserve(reservationRef, unit ids, () => ({sessionId, key: randomUUID(), bodyJson: JSON.stringify({session_id, prompt, context})}))`. A saved reservation is used as saved; its `resend` mode decides: `same_key` (or absent) resends byte for byte, `new_key` saves a new key first (`renewKey`).
 7. When the budget's deadline has passed, throw `ChatTurnError("SESSION_BUSY")` (a chat started later could outlast AP's 75 seconds, R31). Otherwise, under the lease with `FL_CHAT_TIMEOUT_MS`: `await turn.markPending(reservation.requestId)`, then `client.chat(userId, key, bodyJson, id => noteRequestId(ref, id))`. A `SESSION_BUSY` here comes before `markPending`, so nothing was sent and the saved reservation is sent as saved on the next attempt.
 8. A `SessionRefused` becomes, after `client.sessionStatus`, `closed` (with `markClassSessionClosed`) or `blocked`, both coded `DEVELOPER_OPERATION_REFUSED` (R6).
 9. `toReply(collected.packet)` validates the packet (`RESPONSE_INVALID` `failed` on failure, R24) and gives the reply, the reply record and the accepted interval; `session_ended` marks the class session closed.

@@ -587,6 +587,12 @@
       "fieldPath": "changed",
       "ttl": false,
       "indexes": []
+    },
+    {
+      "collectionGroup": "server",
+      "fieldPath": "bodyJson",
+      "ttl": false,
+      "indexes": []
     }
   ]
 }
