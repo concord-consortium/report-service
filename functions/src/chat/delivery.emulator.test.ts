@@ -6,6 +6,7 @@ import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { learnerConversation } from "./conversation";
 import { DeliveryFailure } from "./fl/errors";
 import { HandlerDeps, handleMessageCreate } from "./handle-create";
+import { PermanentUnitError } from "./permanent-error";
 import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -140,6 +141,42 @@ describeEmu("the drain's delivery seam [emulator]", () => {
     const after = (await parentRef.get()).data() as any;
     expect(after.delivery).toBeUndefined();
     expect(after.status).toBe("idle");
+  });
+
+  it.each([
+    ["an uncoded error", () => new Error("write failed")],
+    ["a permanent error", () => new PermanentUnitError("bad unit", "INTERNAL_ERROR")],
+  ] as Array<[string, () => Error]>)("records %s after the turn was sent as unknown, never as a plain error", async (_, error) => {
+    const { conversation, parentRef, messagesCol, send } = await setup();
+    const fake = fakeProvider(async turn => {
+      await turn.markPending("req_9");
+      throw error();
+    });
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toMatchObject({ messageId: "u1", state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_9" });
+    expect(parent.status).toBe("error");
+    expect(parent.errorCode).toBeUndefined();
+    expect(parent.lastProcessedMessageId).toBeUndefined();
+    const notices = await docsOfKind(messagesCol, "delivery");
+    expect(notices.map(d => d.get("code"))).toEqual(["DELIVERY_UNCONFIRMED"]);
+  });
+
+  it("leaves an error before the turn was sent a plain PROVIDER_ERROR with no delivery", async () => {
+    const { conversation, parentRef, messagesCol, send } = await setup();
+    const fake = fakeProvider(async () => {
+      throw new Error("activity fetch failed");
+    });
+
+    await expect(handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider })))
+      .rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent).toMatchObject({ status: "error", errorCode: "PROVIDER_ERROR" });
+    expect(parent.delivery).toBeUndefined();
+    expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(0);
   });
 
   it("records a delivery failure, holds the queue behind it and keeps the status error", async () => {

@@ -22,14 +22,21 @@ export class SessionRefused extends Error {
   }
 }
 
-// Resending the same body is refused again, so these are failed, never retried.
+// Resending the same body is refused again, so these are failed, never retried: the student
+// continues past the message instead.
 const FAILED = new Set(["DEVELOPER_POLICY_BLOCKED", "DEVELOPER_INVALID_REQUEST"]);
-const RETRYABLE = new Set(["DEVELOPER_WORKLOAD_REVIEW_REQUIRED", "REQUEST_FAILED"]);
+// Nothing was accepted, so the saved message can be sent again once the cause clears on
+// ForeverLearning's side: a workspace not ready, or a misuse pause on the student.
+const RETRYABLE = new Set([
+  "DEVELOPER_WORKLOAD_REVIEW_REQUIRED", "REQUEST_FAILED", "DEVELOPER_WORKSPACE_NOT_READY",
+  "DEVELOPER_MISUSE_COOLDOWN", "DEVELOPER_MISUSE_REVIEW_REQUIRED",
+]);
 const UNKNOWN = new Set(["REQUEST_IN_PROGRESS", "DEVELOPER_UNAVAILABLE"]);
-const BLOCKED = new Set(["DEVELOPER_WORKSPACE_NOT_READY", "IDEMPOTENCY_KEY_REUSED"]);
+const BLOCKED = new Set(["IDEMPOTENCY_KEY_REUSED"]);
 
 // A refusal answered with an error body before any stream began: mapped by ForeverLearning's code;
-// the HTTP status decides a 402 and a code that is missing or outside the table.
+// the HTTP status decides a 402 (a used-up balance or key budget, which accepted nothing) and a code
+// that is missing or outside the table.
 export function refusalFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure | SessionRefused {
   if (code === "DEVELOPER_OPERATION_REFUSED") {
     return new SessionRefused(requestId);
@@ -37,8 +44,11 @@ export function refusalFailure(status: number, code: string | undefined, request
   if (code && FAILED.has(code)) {
     return new DeliveryFailure("failed", code, requestId);
   }
-  if (status === 402 || (code && BLOCKED.has(code))) {
-    return new DeliveryFailure("blocked", code ?? `HTTP_${status}`, requestId);
+  if (status === 402) {
+    return new DeliveryFailure("retryable", code ?? "HTTP_402", requestId);
+  }
+  if (code && BLOCKED.has(code)) {
+    return new DeliveryFailure("blocked", code, requestId);
   }
   if (code && UNKNOWN.has(code)) {
     return new DeliveryFailure("unknown", code, requestId);

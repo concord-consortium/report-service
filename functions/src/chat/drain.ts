@@ -9,7 +9,7 @@ import * as admin from "firebase-admin";
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
-import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending } from "./delivery";
+import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending, unconfirmedPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { STALE_LOCK_MS } from "./fl/constants";
 import { DeliveryFailure } from "./fl/errors";
@@ -376,6 +376,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
     let committed;
     let calledProviderId: string | undefined;
+    let pendingRecorded: { requestId?: string } | undefined;
     try {
       const place = placeOf(conversation, unit.docs[0].data());
       if (!place) {
@@ -446,7 +447,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
-        markPending: requestId => recordPending(ctx, unit, deliverySession, requestId),
+        markPending: async requestId => {
+          await recordPending(ctx, unit, deliverySession, requestId);
+          pendingRecorded = { requestId };
+        },
       }));
       committed = { place, assistant, providerId, result, learnerNow, deliverySession };
     } catch (e) {
@@ -454,6 +458,12 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (e instanceof DeliveryFailure) {
         await recordFailure(ctx, unit, e);
         throw new RecordedDelivery(e);
+      }
+      if (pendingRecorded) {
+        console.error(`[chat] ${parentRef.path}: turn ${last.id} failed after it was sent`, e);
+        const failure = await unconfirmedPending(ctx, pendingRecorded.requestId);
+        await recordFailure(ctx, unit, failure);
+        throw new RecordedDelivery(failure);
       }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
       // next trigger retry. Skipping one would silently swallow the student's message.

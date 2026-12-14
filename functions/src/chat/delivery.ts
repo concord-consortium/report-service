@@ -66,6 +66,14 @@ export async function recordFailure(ctx: DrainContext, unit: ChatUnit, f: Delive
   await writeFailure(ctx, source.id, source.data(), f);
 }
 
+// A turn recorded as pending may have reached the provider, whatever failed after: its outcome is
+// unknown, so the student checks the same request rather than sending a new one. The request id is
+// the pending delivery's, else the saved request's.
+export async function unconfirmedPending(ctx: DrainContext, requestId?: string): Promise<DeliveryFailure> {
+  const id = requestId ?? (await reservationRef(ctx.parentRef).get()).get("requestId");
+  return new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", id);
+}
+
 // A delivery left at REQUEST_PENDING is a dead drain's: it becomes an unknown failure the student
 // can recover, naming the saved request's id if it has none, or is cleared if its message is gone.
 // Any other delivery holds the queue.
@@ -80,9 +88,7 @@ export async function deliveryFence(ctx: DrainContext, parent: Record<string, an
       await ctx.parentRef.set({ delivery: FieldValue.delete() }, { merge: true });
       return "drain";
     }
-    const requestId = delivery.requestId ?? (await reservationRef(ctx.parentRef).get()).get("requestId");
-    await writeFailure(ctx, delivery.messageId, message,
-      new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", requestId));
+    await writeFailure(ctx, delivery.messageId, message, await unconfirmedPending(ctx, delivery.requestId));
     return "held";
   }
   await ctx.parentRef.set({ status: "error", lockedAt: FieldValue.delete() }, { merge: true });
