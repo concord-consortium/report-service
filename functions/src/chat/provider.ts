@@ -91,6 +91,8 @@ export interface RecoveryEffects {
   newSessionNotice?: boolean;
   // {parent}/server docs by id: data to set, or null to delete
   serverDocs?: Record<string, Record<string, unknown> | null>;
+  // the message the drain resends through this provider, whatever its activity's entry is by then
+  resendMessageId?: string;
 }
 
 export interface RecoveryResult {

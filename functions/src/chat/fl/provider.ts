@@ -125,17 +125,12 @@ export function createForeverLearningProvider({
     const budget = newBudget();
     const userId = turn.learner.learnerId;
 
-    // A learner has one open ForeverLearning session per assignment, so a class doc that names
-    // another session, or marks this one closed, means this conversation's session has closed.
-    const classSession = classSessionOf(await classRef.get());
-    if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
-      throw new DeliveryFailure("closed", "SESSION_CLOSED");
-    }
-
     const ref = reservationRef(db.doc(turn.conversation.parentPath));
     const sourceIds = turn.unit.docs.map(d => d.id);
     await discardUnsent(ref, sourceIds);
     let reservation: Reservation;
+    // A saved request is resent even on a closed session: ForeverLearning replays it if it was
+    // committed, and refuses it if not, which the status check then records as closed.
     if ((await ref.get()).exists) {
       reservation = await reserve(ref, sourceIds, () => {
         throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
@@ -144,6 +139,12 @@ export function createForeverLearningProvider({
         reservation = await renewKey(ref);
       }
     } else {
+      // A learner has one open ForeverLearning session per assignment, so a class doc that names
+      // another session, or marks this one closed, means this conversation's session has closed.
+      const classSession = classSessionOf(await classRef.get());
+      if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
+        throw new DeliveryFailure("closed", "SESSION_CLOSED");
+      }
       const openSession = state.sessionId ?? await openClassSession(classRef, client, userId, budget);
       const body = await buildBody(turn, state, userId, openSession, classRef, budget);
       reservation = await reserve(ref, sourceIds, () => ({ sessionId: openSession, key: randomUUID(), bodyJson: body }));
@@ -204,7 +205,10 @@ export function createForeverLearningProvider({
       const resend = delivery.state === "retryable" ? "new_key" : "same_key";
       return {
         disposition: "accepted",
-        effects: { clearDelivery: true, ...(saved ? { serverDocs: { request: { ...saved, resend, noticeId } } } : {}) },
+        effects: {
+          clearDelivery: true, resendMessageId: delivery.messageId,
+          ...(saved ? { serverDocs: { request: { ...saved, resend, noticeId } } } : {}),
+        },
       };
     }
     if (control.action === "continue") {

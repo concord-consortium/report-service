@@ -153,7 +153,12 @@ export function createFlClient(config: FlConfig): FlClient {
     async delivery(userId, sessionId, body) {
       const json = await request("POST", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/delivery`,
         userId, { body });
-      return { mayPresent: json?.may_present === true };
+      // An answer cut short, or read past its timeout, says nothing about the reservation: an error
+      // with no status, so the identical call is made again.
+      if (typeof json?.may_present !== "boolean") {
+        throw new FlRequestError("ForeverLearning delivery answered without may_present");
+      }
+      return { mayPresent: json.may_present };
     },
 
     async chat(userId, key, body, onRequestId) {

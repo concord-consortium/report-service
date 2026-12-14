@@ -4,6 +4,7 @@ import * as admin from "firebase-admin";
 
 import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { learnerConversation } from "./conversation";
+import { WAKE_COLLECTION } from "./drain";
 import { DeliveryFailure } from "./fl/errors";
 import { HandlerDeps, handleMessageCreate } from "./handle-create";
 import { PermanentUnitError } from "./permanent-error";
@@ -60,7 +61,7 @@ const recoveringProvider = () => {
   const provider: TutorProvider = {
     recover: async req => {
       recoveries.push(req);
-      return { disposition: "accepted", effects: { clearDelivery: true } };
+      return { disposition: "accepted", effects: { clearDelivery: true, resendMessageId: req.parent.delivery?.messageId } };
     },
     processTurn: async () => {
       if (state.failNext) {
@@ -462,5 +463,87 @@ describeEmu("the drain's delivery seam [emulator]", () => {
       expect(providers.openai.recoveries).toHaveLength(0);
       expect((await parentRef.get()).get("delivery")).toBeUndefined();
     });
+  });
+  it("gives each entry its own state within one drain", async () => {
+    const { conversation, parentRef, send } = await setup();
+    let calls = 0;
+    const fake = fakeProvider(async () => ({ reply: { userText: "fl" }, state: { n: ++calls } }));
+    const deps = depsFor({ fake: fake.provider });
+    await handleMessageCreate(await send("u0", FAKE_ACTIVITY), conversation, deps);
+
+    const u1 = await send("u1", SECOND_FAKE_ACTIVITY);
+    await send("u2", FAKE_ACTIVITY);
+    await handleMessageCreate(u1, conversation, deps);
+
+    expect(fake.turns.map(t => t.state)).toEqual([{}, {}, {}]);
+    expect((await parentRef.collection("server").doc("session").get()).get("providerEntries"))
+      .toEqual({ fake: "entry-fake" });
+  });
+
+  it("records a pending turn whose reply cannot be saved as unconfirmed", async () => {
+    const { conversation, parentRef, messagesCol, send } = await setup();
+    const fake = fakeProvider(async turn => {
+      await turn.markPending("req_9");
+      return { reply: { userText: "lost" }, state: {}, replyRecord: { unsaveable: undefined } };
+    });
+
+    await handleMessageCreate(await send("u1"), conversation, depsFor({ fake: fake.provider }));
+
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toMatchObject({ messageId: "u1", state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_9" });
+    expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(1);
+    expect(await docsOfKind(messagesCol, "assistant")).toHaveLength(0);
+  });
+
+  it("hands a long run of log units to a wake instead of failing the conversation", async () => {
+    const { conversation, parentRef, messagesCol, ownerFields, send } = await setup();
+    const fake = fakeProvider(async turn => ({ reply: turn.unit.kind === "log" ? null : { userText: "ok" }, state: {} }));
+    const batch = db.batch();
+    for (let i = 0; i < 101; i++) {
+      batch.set(messagesCol.doc(`l${String(i).padStart(3, "0")}`), {
+        ...ownerFields, kind: "log", event: "e", createdAt: ts(BASE - 1000 + i), activityId: FAKE_ACTIVITY,
+        pageId: 51 + (i % 2), pageVisitId: "pv-1", activityUrl: `${AUTHORING}/api/v1/activities/${FAKE_ACTIVITY}.json`,
+      });
+    }
+    await batch.commit();
+    await send("u1");
+
+    await handleMessageCreate(await messagesCol.doc("l000").get(), conversation, depsFor({ fake: fake.provider }));
+
+    expect(fake.turns).toHaveLength(100);
+    expect((await parentRef.get()).get("status")).not.toBe("error");
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(w => w.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+  });
+
+  it("leaves a wake for a recovery doc that finds the conversation locked", async () => {
+    const { conversation, parentRef, ownerFields, recoverDelivery } = await setup();
+    await parentRef.set({ ...ownerFields, status: "generating", lockedAt: ts(Date.now()) });
+    const fake = fakeProvider();
+
+    await handleMessageCreate(await recoverDelivery("r1", "d1"), conversation, depsFor({ fake: fake.provider }));
+
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(w => w.get("conversation.uid") === conversation.uid);
+    expect(wakes).toHaveLength(1);
+    expect(fake.turns).toHaveLength(0);
+  });
+  it("resends a retried message through the provider that sent it after its entry is removed", async () => {
+    const { conversation, parentRef, send, recoverDelivery } = await setup();
+    const providers = { fake: recoveringProvider(), openai: fakeProvider() };
+    const deps = depsFor({ fake: providers.fake.provider, openai: providers.openai.provider });
+    providers.fake.state.failNext = true;
+    await handleMessageCreate(await send("u1"), conversation, deps);
+    const failed = (await parentRef.get()).get("delivery");
+    expect(failed).toMatchObject({ messageId: "u1", state: "retryable" });
+
+    const removed = { ...deps, loadAssistants: async () => indexAssistants(undefined) };
+    await handleMessageCreate(await recoverDelivery("r1", failed.id), conversation, removed);
+
+    expect(providers.fake.recoveries).toHaveLength(1);
+    expect(providers.openai.turns).toHaveLength(0);
+    expect((await parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
+    expect((await parentRef.collection("server").doc("session").get()).get("resend")).toBeUndefined();
   });
 });

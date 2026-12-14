@@ -8,6 +8,7 @@ import { handleMessageCreate, handleWake } from "../handle-create";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { clearCatalogCache } from "./catalog";
 import { flHarness, serveActivities } from "./emulator-harness";
+import { markClassSessionClosed } from "./session";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -94,6 +95,26 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     })]);
     expect((await o.messagesCol.doc("delivery-u1").get()).exists).toBe(false);
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
+  });
+
+  it("resends a lost request under its own key after its class session closed", async () => {
+    const { classRef, offering } = student();
+    const o = offering("216");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { sse: "replays/hosted-replay-http-1.sse" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    await markClassSessionClosed(classRef, (await classRef.get()).get("providerState.foreverlearning.sessionId"));
+
+    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    const [, lost, resent] = chats();
+    expect(resent.body).toBe(lost.body);
+    expect(resent.headers["idempotency-key"]).toBe(lost.headers["idempotency-key"]);
+    expect((await replies(o.messagesCol)).map(d => d.get("sourceMessageId"))).toEqual(["u0", "u1"]);
+    expect((await parentOf(o)).delivery).toBeUndefined();
   });
 
   it("takes a retry queued behind a dead drain's pending delivery before the fence converts it", async () => {
@@ -346,6 +367,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
 
     expect(chats()).toHaveLength(2);
     expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect((await o.messagesCol.where("disposition", "==", "stale_or_invalid").get()).docs).toHaveLength(0);
   });
 
   it.each([

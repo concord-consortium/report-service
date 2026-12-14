@@ -6,8 +6,8 @@ type DocumentReference = admin.firestore.DocumentReference;
 type WriteBatch = admin.firestore.WriteBatch;
 
 // The server-only doc at {parent}/server/session: who the conversation belongs to, which assistant
-// entry and provider it runs on, each provider's opaque state and the entry it belongs to, and the
-// provider that wrote the conversation's latest delivery record.
+// entry and provider it runs on, each provider's opaque state and the entry it belongs to, the
+// provider that wrote the conversation's latest delivery record, and the message a retry resends.
 export interface SessionDoc {
   conversationType: ConversationType;
   uid?: string;
@@ -21,6 +21,13 @@ export interface SessionDoc {
   providerEntries?: Record<string, string | null>;
   // kept here rather than on the parent's delivery, which the student can read
   deliveryProvider?: DeliveryProvider;
+  // set by an accepted retry: the message goes back through the provider that sent it
+  resend?: Resend;
+}
+
+export interface Resend {
+  messageId: string;
+  provider: string;
 }
 
 export interface DeliveryProvider {
@@ -43,14 +50,19 @@ export function providerStateWrite(providerId: string, state: Record<string, unk
   };
 }
 
-// The state a turn on this provider and entry continues: none when the provider's state belongs to
-// another entry. A session written before providerEntries knows only its last turn's entry.
-export function providerStateFor(session: Partial<SessionDoc>, providerId: string,
-                                 entryId: string | null): Record<string, unknown> {
-  const recorded = session.providerEntries && providerId in session.providerEntries
+// The entry a provider's state belongs to, or undefined when the session has none for it. A session
+// written before providerEntries knows only its last turn's entry.
+export function providerEntryOf(session: Partial<SessionDoc>, providerId: string): string | null | undefined {
+  return session.providerEntries && providerId in session.providerEntries
     ? session.providerEntries[providerId]
     : session.provider === providerId ? session.assistantId ?? null : undefined;
-  return recorded === entryId ? session.providerState?.[providerId] ?? {} : {};
+}
+
+// The state a turn on this provider and entry continues: none when the provider's state belongs to
+// another entry.
+export function providerStateFor(session: Partial<SessionDoc>, providerId: string,
+                                 entryId: string | null): Record<string, unknown> {
+  return providerEntryOf(session, providerId) === entryId ? session.providerState?.[providerId] ?? {} : {};
 }
 
 // Adds the session write to a batch: the identity and routing fields are merged beside the provider's

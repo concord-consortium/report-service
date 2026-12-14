@@ -35,54 +35,59 @@ export const SESSION_SETUP = {
   posture: "guided",
 };
 
-// The class's open session, prepared when it has none. Every preparation of the class uses the saved
-// key, which ForeverLearning answers with the same session, so two conversations preparing at once
-// end with one.
+// The class's open session, prepared when it has none. Preparation runs under the class lease with
+// the class's saved key, so a prepare that timed out is answered with the same session next time, and
+// a refused key is deleted before anyone else can send it.
 export async function openClassSession(classRef: DocumentReference, client: FlClient, userId: string,
                                        budget: LeaseBudget): Promise<string> {
   const db = classRef.firestore;
-  const open = await db.runTransaction(async tx => {
-    const state = classSessionOf(await tx.get(classRef));
-    if (state.sessionId && !state.closed) {
-      return { sessionId: state.sessionId };
-    }
-    const prepareKey = state.prepareKey ?? randomUUID();
-    if (!state.prepareKey) {
-      tx.update(classRef, { [`${FIELD}.prepareKey`]: prepareKey });
-    }
-    return { key: prepareKey };
-  });
-  if (open.sessionId) {
-    return open.sessionId;
+  const current = classSessionOf(await classRef.get());
+  if (current.sessionId && !current.closed) {
+    return current.sessionId;
   }
-  const key = open.key as string;
-  let sessionId: string;
-  try {
-    ({ sessionId } = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget,
-      () => client.prepare(userId, key, SESSION_SETUP)));
-  } catch (e) {
-    // A refused prepare was never accepted, so the next one needs a new key; any other failure may
-    // have been, so its key is kept to get the same session back.
-    if (isRefusal(e)) {
-      await db.runTransaction(async tx => {
-        if (classSessionOf(await tx.get(classRef)).prepareKey === key) {
-          tx.update(classRef, { [`${FIELD}.prepareKey`]: admin.firestore.FieldValue.delete() });
-        }
-      });
+  return withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, async () => {
+    const open = await db.runTransaction(async tx => {
+      const state = classSessionOf(await tx.get(classRef));
+      if (state.sessionId && !state.closed) {
+        return { sessionId: state.sessionId };
+      }
+      const prepareKey = state.prepareKey ?? randomUUID();
+      if (!state.prepareKey) {
+        tx.update(classRef, { [`${FIELD}.prepareKey`]: prepareKey });
+      }
+      return { key: prepareKey };
+    });
+    if (open.sessionId) {
+      return open.sessionId;
     }
-    throw e;
-  }
-  return db.runTransaction(async tx => {
-    const state = classSessionOf(await tx.get(classRef));
-    if (state.prepareKey === key) {
-      tx.update(classRef, {
-        [`${FIELD}.sessionId`]: sessionId,
-        [`${FIELD}.prepareKey`]: admin.firestore.FieldValue.delete(),
-        [`${FIELD}.closed`]: admin.firestore.FieldValue.delete(),
-      });
-      return sessionId;
+    const key = open.key as string;
+    let sessionId: string;
+    try {
+      ({ sessionId } = await client.prepare(userId, key, SESSION_SETUP));
+    } catch (e) {
+      // A refused prepare was never accepted, so the next one needs a new key; any other failure may
+      // have been, so its key is kept to get the same session back.
+      if (isRefusal(e)) {
+        await db.runTransaction(async tx => {
+          if (classSessionOf(await tx.get(classRef)).prepareKey === key) {
+            tx.update(classRef, { [`${FIELD}.prepareKey`]: admin.firestore.FieldValue.delete() });
+          }
+        });
+      }
+      throw e;
     }
-    return state.sessionId && !state.closed ? state.sessionId : sessionId;
+    return db.runTransaction(async tx => {
+      const state = classSessionOf(await tx.get(classRef));
+      if (state.prepareKey === key) {
+        tx.update(classRef, {
+          [`${FIELD}.sessionId`]: sessionId,
+          [`${FIELD}.prepareKey`]: admin.firestore.FieldValue.delete(),
+          [`${FIELD}.closed`]: admin.firestore.FieldValue.delete(),
+        });
+        return sessionId;
+      }
+      return state.sessionId && !state.closed ? state.sessionId : sessionId;
+    });
   });
 }
 

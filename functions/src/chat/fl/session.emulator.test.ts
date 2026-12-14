@@ -77,6 +77,19 @@ describeEmu("the class's ForeverLearning session [emulator]", () => {
     expect(fake.keys[1]).toBe(fake.keys[0]);
   });
 
+  it("stores the session a waiting prepare gets after another's prepare is refused", async () => {
+    const ref = await classDoc();
+    const fake = fakeClient(1000, [new FlRequestError("refused", 403)]);
+    const outcomes = await Promise.allSettled([
+      openClassSession(ref, fake.client, "ap-1", newLeaseBudget()),
+      openClassSession(ref, fake.client, "ap-2", newLeaseBudget()),
+    ]);
+    expect(outcomes.map(o => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(outcomes.find(o => o.status === "fulfilled")).toMatchObject({ value: "session-1" });
+    expect(await stateOf(ref)).toEqual({ sessionId: "session-1" });
+    expect(fake.keys[1]).not.toBe(fake.keys[0]);
+  });
+
   it("prepares a session for a class with none and stores it", async () => {
     const ref = await classDoc();
     const fake = fakeClient();

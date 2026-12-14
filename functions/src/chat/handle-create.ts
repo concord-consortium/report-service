@@ -6,7 +6,7 @@ import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
 import { Conversation, inOffering, isLearnerConversation, wakeConversation } from "./conversation";
 import { RecordedDelivery } from "./delivery";
-import { DrainContext, acquireLock, processAndDrain } from "./drain";
+import { DrainContext, acquireLock, processAndDrain, requestWake } from "./drain";
 import { ReceiptRelay } from "./fl/receipts";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
@@ -91,7 +91,12 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
     }
   }
   if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
-    await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
+    const outcome = await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
+    // A drain held by a delivery failure may have looked for recovery docs before this one was
+    // written, so a recovery that finds the lock taken leaves a wake behind it.
+    if (outcome === "busy" && doc.kind === "recovery") {
+      await requestWake(conversation);
+    }
   }
   return null;
 }

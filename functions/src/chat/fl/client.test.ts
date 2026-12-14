@@ -267,6 +267,20 @@ describe("the other requests", () => {
   });
 
   it.each([
+    ["a body cut short", "{\"may_pres"],
+    ["no may_present", "{}"],
+  ])("retries a delivery answered 200 with %s", async (_, body) => {
+    const { client } = setup(() => json(body));
+    const error = await caught(client.delivery("u", "s1", {
+      request_id: "req_1", component: "message", step_id: "", status: "reserved",
+      binding: { page_visit_id: "pv-1", interactive_id: null, basis: null },
+    }));
+    expect(error).toBeInstanceOf(FlRequestError);
+    expect(error.status).toBeUndefined();
+    expect(isRefusal(error)).toBe(false);
+  });
+
+  it.each([
     [400, true], [403, true], [422, true], [408, false], [429, false], [500, false], [503, false],
   ] as Array<[number, boolean]>)("counts a delivery answered %i as a refusal: %s", async (status, refused) => {
     const { client } = setup(() => json("{}", status));

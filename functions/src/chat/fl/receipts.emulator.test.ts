@@ -6,7 +6,9 @@ import * as admin from "firebase-admin";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
+import { STALE_LOCK_MS } from "./constants";
 import { flHarness, serveActivities } from "./emulator-harness";
+import { receiptTrackRef } from "./receipts";
 import deliveryRequestSchema from "./schemas/ap.delivery-request.v1.schema.json";
 import { FlStub, startFlStub } from "./stub";
 
@@ -381,5 +383,66 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
 
     expect(doc.mayPresent).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+  describe("finishing the receipt relays an invocation left unfinished, at the conversation's next receipt", () => {
+    const longAgo = () => admin.firestore.Timestamp.fromMillis(Date.now() - STALE_LOCK_MS - 1000);
+    // A receipt as a relay that died would leave it: written, with a tracking doc from before the window.
+    const leftBehind = async (o: Offering, id: string, fields: Record<string, unknown>) => {
+      const ref = o.messagesCol.doc(id);
+      await ref.set({
+        ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+        activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", ...fields,
+      });
+      await receiptTrackRef(ref).set({ receiptId: ref.id, relaySince: longAgo() });
+      return ref;
+    };
+    // A later receipt that relays nothing itself: a final receipt for a reply with no reservation.
+    const nextReceipt = (o: Offering, deps: ReturnType<typeof depsFor>["deps"]) =>
+      receipt(o, deps, { sourceMessageId: "no-such-reply", status: "rendered" });
+
+    it("repeats a dead relay's reservation call and closes it as unavailable when it had landed", async () => {
+      const o = student().offering("330");
+      const { deps, replyId } = await answered(o);
+      stub.script("delivery", { json: "probes/delivery-reserved-after-rendered.json" },
+        { json: "probes/delivery-rendered.json" });
+      const ref = await leftBehind(o, `${replyId}-reserved`,
+        { sourceMessageId: replyId, status: "reserved", relayingAt: longAgo() });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "unavailable"]);
+      expect((await ref.get()).get("mayPresent")).toBe(false);
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
+    it("relays a final receipt left held after its reservation was answered", async () => {
+      const o = student().offering("331");
+      const { deps, replyId } = await answered(o);
+      await o.messagesCol.doc(`${replyId}-reserved`).set({
+        ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+        activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", sourceMessageId: replyId, status: "reserved",
+        relayingAt: longAgo(), relayedAt: longAgo(), mayPresent: true,
+      });
+      const ref = await leftBehind(o, `${replyId}-final`, { sourceMessageId: replyId, status: "rendered" });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries().map(r => bodyOf(r).status)).toEqual(["rendered"]);
+      expect((await ref.get()).get("relayedAt")).toBeDefined();
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
+    it("leaves a claim made within the window to the relay that holds it", async () => {
+      const o = student().offering("332");
+      const { deps, replyId } = await answered(o);
+      const ref = await leftBehind(o, `${replyId}-reserved`,
+        { sourceMessageId: replyId, status: "reserved", relayingAt: admin.firestore.Timestamp.now() });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries()).toHaveLength(0);
+      expect((await ref.get()).get("mayPresent")).toBeUndefined();
+      await receiptTrackRef(ref).delete();
+    });
   });
 });
