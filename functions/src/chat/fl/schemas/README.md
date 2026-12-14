@@ -1,6 +1,6 @@
 # ForeverLearning Activity Player schemas
 
-Copied byte for byte from `contracts/ap/schemas/` in ForeverLearning's integration package `concord-integration-20261204-v1`. Replace them only with a newer package's copies, and update the hashes below.
+Copied byte for byte from `contracts/ap/schemas/` in ForeverLearning's integration package `concord-integration-20261204-v1`. Replace them only with a newer package's copies, and update the hashes below. The code validates contexts and responses; the receipt relay's tests check its bodies against `ap.delivery-request.v1`, and `ap.delivery-receipt.v1` is kept for reference.
 
 | File | sha256 |
 |---|---|

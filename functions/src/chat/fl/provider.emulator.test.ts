@@ -299,18 +299,48 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
   });
 
   it.each([
-    ["a 403 on an active session", "blocked", "DEVELOPER_OPERATION_REFUSED", [{ json: "probes/refusal-403.json", status: 403 }]],
-    ["a 429", "retryable", "DEVELOPER_CAPACITY_LIMIT", [{ json: "synthetic/refusal-429-capacity-limit.json", status: 429 }]],
-  ] as Array<[string, string, string, any[]]>)("records %s as %s", async (_, state, code, answers) => {
-    const { offering } = student();
-    const o = offering(`114-${state}`);
+    ["a 403 on an active session", "blocked", "DEVELOPER_OPERATION_REFUSED", [{ json: "probes/refusal-403.json", status: 403 }],
+     { json: "probes/status-active.json" }],
+    ["a 403 whose status check fails", "blocked", "DEVELOPER_OPERATION_REFUSED",
+     [{ json: "probes/refusal-403.json", status: 403 }], { json: "probes/status-closed.json", status: 500 }],
+    ["a 429", "retryable", "DEVELOPER_CAPACITY_LIMIT", [{ json: "synthetic/refusal-429-capacity-limit.json", status: 429 }],
+     { json: "probes/status-active.json" }],
+  ] as Array<[string, string, string, any[], any]>)("records %s as %s", async (name, state, code, answers, status) => {
+    const { classRef, offering } = student();
+    const o = offering(`114-${name.length}`);
     const { deps } = depsFor();
     stub.script("chat", ...answers);
-    stub.script("status", { json: "probes/status-active.json" });
+    stub.script("status", status);
 
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state, code });
+    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
+  });
+
+  it("steps over a turn whose context packet is invalid as CONTEXT_INVALID, with no chat", async () => {
+    const { offering } = student();
+    const o = offering("116");
+    const { deps } = depsFor();
+    await o.messagesCol.doc("u1").set({ ...o.docFor("user", 14384, 164319), pageVisitId: "p".repeat(129) });
+
+    await handleMessageCreate(await o.messagesCol.doc("u1").get(), o.conversation, deps);
+
+    expect(chats()).toHaveLength(0);
+    expect((await o.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "CONTEXT_INVALID" });
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+  });
+
+  it("steps over a turn on a page the catalog does not list as CATALOG_MISMATCH, with no chat", async () => {
+    const { offering } = student();
+    const o = offering("117");
+    const { deps } = depsFor();
+
+    await handleMessageCreate(await o.send("u1", 14384, 164325), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog"]);
+    expect((await o.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "CATALOG_MISMATCH" });
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
   });
 
   it("records a reply that fails ap.response.v1 as failed RESPONSE_INVALID", async () => {

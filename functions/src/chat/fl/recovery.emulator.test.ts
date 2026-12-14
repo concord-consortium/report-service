@@ -81,7 +81,10 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     const [first, second] = chats();
     expect(second.body).toBe(first.body);
     expect(second.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
-    expect(await replies(o.messagesCol)).toHaveLength(1);
+    const docs = await replies(o.messagesCol);
+    expect(docs).toHaveLength(1);
+    expect((await o.parentRef.collection("server").doc(`reply-${docs[0].id}`).get()).get("requestId"))
+      .toBe(LOST_REQUEST_ID);
     const parent = await parentOf(o);
     expect(parent.delivery).toBeUndefined();
     expect(parent.lastProcessedMessageId).toBe("u1");

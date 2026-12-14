@@ -5,6 +5,7 @@ import * as admin from "firebase-admin";
 
 import type { DrainContext } from "./drain";
 import { DeliveryFailure } from "./fl/errors";
+import { reservationRef } from "./fl/reservation";
 import { pickOwnerFields } from "./owner";
 import { ChatUnit } from "./provider";
 import { SessionDoc, addSessionWrite, sessionRef } from "./session";
@@ -65,8 +66,9 @@ export async function recordFailure(ctx: DrainContext, unit: ChatUnit, f: Delive
 }
 
 // Whether the queue may drain. A delivery left at REQUEST_PENDING belongs to a drain that died after
-// dispatch, so it becomes an unconfirmed failure the student can recover from, unless its message is
-// gone and there is nothing to recover; any other delivery holds the queue until a recovery control
+// dispatch, so it becomes an unconfirmed failure the student can recover from, naming the request id
+// the saved request recorded if the delivery has none, unless its message is gone and there is
+// nothing to recover; any other delivery holds the queue until a recovery control
 // clears it.
 export async function deliveryFence(ctx: DrainContext, parent: Record<string, any>): Promise<"drain" | "held"> {
   const delivery = parent.delivery;
@@ -79,8 +81,9 @@ export async function deliveryFence(ctx: DrainContext, parent: Record<string, an
       await ctx.parentRef.set({ delivery: FieldValue.delete() }, { merge: true });
       return "drain";
     }
+    const requestId = delivery.requestId ?? (await reservationRef(ctx.parentRef).get()).get("requestId");
     await writeFailure(ctx, delivery.messageId, message,
-      new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", delivery.requestId));
+      new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", requestId));
     return "held";
   }
   await ctx.parentRef.set({ status: "error", lockedAt: FieldValue.delete() }, { merge: true });

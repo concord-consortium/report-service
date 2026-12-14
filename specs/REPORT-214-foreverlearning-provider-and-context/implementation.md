@@ -42,7 +42,7 @@ class Node22Environment extends NodeEnvironment {
 module.exports = Node22Environment;
 ```
 
-`fetch-activity.test.ts` stubs `global.fetch` per test and keeps doing so; its header note about jest lacking `fetch` is updated to say the environment now supplies Node's, which the test replaces. Its no-op `AbortController` fallback (`fetch-activity.test.ts:15`) and the one in `stubActivityFetch` (`test-helpers.ts:15-17`, with its note at `:6`) are deleted with their comments, since the environment always supplies the real one.
+`fetch-activity.test.ts` stubs `global.fetch` per test and keeps doing so; its header note about jest lacking `fetch` is updated to say the environment now supplies Node's, which the test replaces. Its no-op `AbortController` fallback (`fetch-activity.test.ts:15`) and the one in `stubActivityFetch` (`test-helpers.ts:15-17`, with its note at `:6`) are deleted with their comments, since the environment always supplies the real one; so are `fetch-activity.test.ts`'s `TextEncoder`/`TextDecoder` polyfill, `package.json`'s jest `testURL`, and the per-file `@jest-environment node` docblocks in the seven tests that had them.
 
 ```ts
 // fl/validate.ts
@@ -173,6 +173,8 @@ export function refusalFailure(status: number, code: string | undefined, request
 
 export const unconfirmed = (requestId?: string) => new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", requestId);
 ```
+
+A stream `error` event goes through a second mapping in the same file, `streamFailure(code, requestId)`: the same table by code, with a code outside it `unknown` (the client section below gives the details).
 
 `errors.test.ts` covers every row of C5's table plus a 400 `DEVELOPER_INVALID_REQUEST` (`failed`, with its `field` and `issue` logged), a 400 with another code (retryable), a 429 (retryable), a 500 with no code (`unknown`, `HTTP_500`) and a 402 with no code (`blocked`, `HTTP_402`).
 
@@ -526,7 +528,7 @@ export function toReply(packet: unknown, requestId: string, sessionId: string, p
 }
 ```
 
-`reply.userText` is `learner_message.text` for `disposition: "reply"`, else `null`; `needsReservation` is true for `disposition: "reply"` and absent on a `no_reply`, which is never reserved (R11); `historyOnly` is set only when `packet.delivery.surface === "none"` (R11); `highlights` holds the `highlight` and `focus` directives as `{label, op}` (AP-156 C7; REPORT-216 adds its directive fields); the record holds `requestId`, `sessionId`, `pageVisitId`, `triggerKind`, and `directives` keyed by `directive_id` with `interactive_id`, `basis` and, for tours, `steps` keyed by `step_id` with their target's `interactive_id` (a tour's own `interactive_id` is its first step's target's, which binds a tour-level receipt). Tests over every replay: the normal reply, `no_reply` (`userText: null`, no `needsReservation`), the interactive `focus` (one highlight `{label, op: "focus"}`, record with its directive id, basis and target `reference-interactive`), the synthetic tour (no highlight, record with steps), and the three closeouts (`hosted-end-http-0`, `hosted-end-new-http-0` and `hosted-replay-end-http-0`, each `surface: "none"`, `historyOnly: true`; every other replay has no `historyOnly`).
+`reply.userText` is `learner_message.text` for `disposition: "reply"`, else `null`; `needsReservation` is true for `disposition: "reply"` and absent on a `no_reply`, which is never reserved (R11); `historyOnly` is set only when `packet.delivery.surface === "none"` (R11); `highlights` holds the `highlight` and `focus` directives as `{label, op}` (AP-156 C7; REPORT-216 adds its directive fields); the record holds `requestId`, `sessionId`, `pageVisitId`, `triggerKind`, and `directives` keyed by `directive_id` with `interactive_id`, `basis` and, for tours, `steps` keyed by `step_id` with their target's `interactive_id` (a tour's own `interactive_id` is its first step's target's, which binds a tour-level receipt). Tests over every replay: the normal reply, `no_reply` (`userText: null`, no `needsReservation`), the interactive `focus` (one highlight `{label, op: "focus"}`, record with its directive id, basis and target `reference-interactive`), the synthetic tour (no highlight, record with steps; its two steps on separate interactives, `reference-interactive` then `wind-interactive`, so a step's binding shows which step it came from), and the three closeouts (`hosted-end-http-0`, `hosted-end-new-http-0` and `hosted-replay-end-http-0`, each `surface: "none"`, `historyOnly: true`; every other replay has no `historyOnly`).
 
 `stub.ts` serves the routes R7 lists from a per-test script: each route takes a queue of answers (`{sse: <fixture>}`, `{json: <fixture>, status}`, `{cutAfter: "metadata"}`, `{hang: true}`, `{delayMs}`), records every request (path, headers, body, start and end time) for assertions, and with no script answers a normal reply. Run standalone (`npm run fl-stub -- --port 5055`) it answers every chat with `hosted-new-http-1.sse`, every prepare with `hosted-new-http-0.response.json` and the catalog with the probe capture, which is what the README's local recipe uses.
 
@@ -556,7 +558,7 @@ Tests (`provider.emulator.test.ts`, the stub on a random port, a learner convers
 - A 403 with status `closed` gives `closed` and the class doc marked closed; a second offering's conversation that last used that session gets `closed` on its next message with no chat request; a third offering with no history prepares a new session (R6).
 - A 403 with status `active` gives `blocked`; the synthetic 429 gives `retryable`; a `RESPONSE_INVALID` reply (the stub sends a packet missing `delivery`) gives `failed`.
 - A match change: a conversation whose session doc says `openai` gets a new investigation id and turn 1.
-- View settings (R3): the same typed message on two offerings whose entries differ only in `view` and `studentCanChooseView` gives two chat bodies that are equal once `trace`'s client request and investigation ids are masked.
+- View settings (R3): the same typed message on two offerings whose entries differ only in `view` and `studentCanChooseView` gives two chat bodies that are equal once `trace`'s client request and investigation ids, `session_id` and `between_turn_activity.capture_epoch` are masked.
 
 ---
 
@@ -602,7 +604,7 @@ REPORT-213's drain takes recovery controls in its loop, in `createdAt` order wit
 A retried turn that succeeds sets `resolvesNotice: {noticeId: reservation.noticeId, resolution: "recovered"}`; the provider knows it is a recovery because the reservation carries a `resend` mode, which only `recover` sets.
 
 Tests (`recovery.emulator.test.ts`, the stub):
-- Lost stream: the stub cuts the first chat after `metadata`; the turn is `unknown` with the metadata's request id; a `retry` control with the delivery id resends the saved body under the original `Idempotency-Key` (asserted byte for byte), the stub, idempotent by key, replays `hosted-replay-http-1.sse` with the same request id, and the reply is written with no second charge, resolving the notice `delivery-<delivery.id>` (the reservation's `noticeId`) `recovered`, with no doc written at `delivery-<messageId>` (R27).
+- Lost stream: the stub cuts the first chat after `metadata`; the turn is `unknown` with the metadata's request id; a `retry` control with the delivery id resends the saved body under the original `Idempotency-Key` (asserted byte for byte), the stub, scripted to answer the resend, replays `hosted-replay-http-1.sse` with the same request id, and the reply is written with no second charge (its record names that request id), resolving the notice `delivery-<delivery.id>` (the reservation's `noticeId`) `recovered`, with no doc written at `delivery-<messageId>` (R27).
 - Unknown without a request id (a transport failure before `metadata`): `retry` resends the same way.
 - Still in progress: the resend answers 409 `REQUEST_IN_PROGRESS`, leaving the delivery `unknown` with a new notice.
 - Retryable: a 409 `REQUEST_FAILED`, then `retry` sends the same body under a new key.

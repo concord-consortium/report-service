@@ -1,17 +1,21 @@
 // The receipt relay against a stub ForeverLearning. Runs under `npm run test:emulator`; self-skips
 // without FIRESTORE_EMULATOR_HOST.
+import Ajv from "ajv";
 import * as admin from "firebase-admin";
 
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
 import { flHarness, serveActivities } from "./emulator-harness";
+import deliveryRequestSchema from "./schemas/ap.delivery-request.v1.schema.json";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(30000);
+
+const validDeliveryRequest = new Ajv({ allErrors: true }).compile(deliveryRequestSchema);
 
 const FOCUS_BASIS = { state_epoch: "5d2caa6c-f96a-4964-b253-fc0763e69f5a", state_cursor: "0" };
 
@@ -44,7 +48,14 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
 
   type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
 
-  const deliveries = () => stub.requests.filter(r => r.route === "delivery");
+  // Every relayed body a test reads is checked against ap.delivery-request.v1 as it is read.
+  const deliveries = () => {
+    const relayed = stub.requests.filter(r => r.route === "delivery");
+    relayed.forEach(r => {
+      expect(validDeliveryRequest(JSON.parse(r.body)) ? [] : validDeliveryRequest.errors).toEqual([]);
+    });
+    return relayed;
+  };
   const bodyOf = (r: { body: string }) => JSON.parse(r.body);
 
   // A learner's answered message: its deps, the reply's doc id and the reply's server record.
@@ -218,6 +229,18 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     const o = student().offering("311");
     const { deps, replyId } = await answered(o);
     stub.script("delivery", { json: "probes/refusal-403.json", status: 403 });
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(false);
+    expect(doc.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(1);
+  });
+
+  it("refuses a reservation whose delivery call times out", async () => {
+    const o = student().offering("313");
+    const { deps, replyId } = await answered(o);
+    stub.script("delivery", { hang: true });
 
     const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
 

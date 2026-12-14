@@ -198,6 +198,21 @@ describeEmu("the drain's delivery seam [emulator]", () => {
     expect(notices[0].data()).toMatchObject({ notice: "unknown", code: "DELIVERY_UNCONFIRMED", sourceMessageId: "u1" });
   });
 
+  it("names the saved request's id on the unconfirmed failure when the pending delivery has none", async () => {
+    const { conversation, parentRef, ownerFields, send } = await setup();
+    const u1 = await send("u1");
+    await parentRef.set({
+      ...ownerFields, status: "generating", lockedAt: ts(Date.now() - 10 * 60 * 1000),
+      delivery: { id: "d-old", messageId: "u1", state: "unknown", code: "REQUEST_PENDING" },
+    });
+    await parentRef.collection("server").doc("request").set({ requestId: "req_saved" });
+
+    await handleMessageCreate(u1, conversation, depsFor({ fake: fakeProvider().provider }));
+
+    const parent = (await parentRef.get()).data() as any;
+    expect(parent.delivery).toMatchObject({ code: "DELIVERY_UNCONFIRMED", requestId: "req_saved" });
+  });
+
   it("clears a pending delivery whose message is gone and drains the queue", async () => {
     const { conversation, parentRef, messagesCol, ownerFields, send } = await setup();
     const u2 = await send("u2");
