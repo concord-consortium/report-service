@@ -203,11 +203,16 @@ export function createForeverLearningProvider({
     if (control.action === "retry") {
       const saved = (await reservationRef(db.doc(req.conversation.parentPath)).get()).data();
       const resend = delivery.state === "retryable" ? "new_key" : "same_key";
+      // An unknown outcome may have been committed, so only its saved request may go again. Without
+      // one, the retry leaves a request with no body, which the resend refuses as damaged (blocked)
+      // instead of building and charging a new one.
+      const request = saved ? { ...saved, resend, noticeId }
+        : resend === "same_key" ? { version: 1, sourceIds: [delivery.messageId], resend, noticeId } : null;
       return {
         disposition: "accepted",
         effects: {
           clearDelivery: true, resendMessageId: delivery.messageId,
-          ...(saved ? { serverDocs: { request: { ...saved, resend, noticeId } } } : {}),
+          ...(request ? { serverDocs: { request } } : {}),
         },
       };
     }

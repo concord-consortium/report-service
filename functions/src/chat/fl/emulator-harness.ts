@@ -76,6 +76,7 @@ export interface DepsOptions {
   config?: AssistantConfigDoc;
   openai?: TutorProvider;
   newBudget?: () => LeaseBudget;
+  deadRelayWindowMs?: number;
 }
 
 // `db` and `stub` are read on every call: the app starts in beforeAll and each test starts its own stub.
@@ -99,7 +100,7 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
         openai: () => opts.openai ?? fakeOpenAI().provider,
       }),
       loadAssistants: async () => indexAssistants(opts.config ?? assistants()),
-      relayReceipt: createReceiptRelay(client, db(), { retryDelayMs: 10 }),
+      relayReceipt: createReceiptRelay(client, db(), { retryDelayMs: 10, deadRelayWindowMs: opts.deadRelayWindowMs }),
     };
     return { deps, provider };
   };

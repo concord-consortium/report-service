@@ -143,10 +143,10 @@ describe("chat", () => {
     expect(await caught(chat(client))).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
   });
 
-  it("makes a display that is not JSON unknown", async () => {
+  it("makes a complete reply whose display is not JSON failed RESPONSE_INVALID", async () => {
     const notJson = "data: {\"type\":\"content\",\"part\":\"display\",\"text\":\"not json\"}";
     const { client } = setup(() => sse(replyWith(bs => bs.map(b => isType(b, "content") ? notJson : b))));
-    expect(await caught(chat(client))).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    expect(await caught(chat(client))).toMatchObject({ state: "failed", code: "RESPONSE_INVALID" });
   });
 
   it("leaves an error event's DEVELOPER_OPERATION_REFUSED to the session check", async () => {

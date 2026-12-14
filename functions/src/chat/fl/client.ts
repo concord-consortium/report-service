@@ -233,7 +233,7 @@ export function createFlClient(config: FlConfig): FlClient {
         try {
           packet = JSON.parse(displays[0]);
         } catch (e) {
-          throw unconfirmed(requestId);
+          throw new DeliveryFailure("failed", "RESPONSE_INVALID", requestId);
         }
         return { requestId, packet, sessionEnded };
       } finally {

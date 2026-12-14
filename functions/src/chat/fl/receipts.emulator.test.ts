@@ -81,6 +81,35 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     return (await o.messagesCol.doc(id).get()).data() as any;
   };
 
+  it("keeps a granted reservation's answer when the work after the answer fails", async () => {
+    const o = student().offering("336");
+    const { deps, replyId } = await answered(o);
+    const ref = o.messagesCol.doc(`${replyId}-reserved`);
+    await ref.set({
+      ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+      activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", sourceMessageId: replyId, status: "reserved",
+    });
+    const snap = await ref.get();
+    // The receipt's ref, but its collection refuses queries, so finding the held finals after the
+    // answer is written fails.
+    const messages = new Proxy(ref.parent, {
+      get: (target, key) => {
+        if (key === "where") {
+          return () => { throw new Error("query refused"); };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const brokenRef = Object.create(ref, { parent: { get: () => messages } });
+    const brokenSnap = { id: snap.id, exists: true, ref: brokenRef, data: () => snap.data(), get: (f: string) => snap.get(f) };
+
+    await expect(deps.relayReceipt!(brokenSnap as any, o.conversation)).rejects.toThrow("query refused");
+
+    expect((await ref.get()).get("mayPresent")).toBe(true);
+    expect(deliveries()).toHaveLength(1);
+  });
+
   it("relays a message reservation and writes back mayPresent", async () => {
     const o = student().offering("301");
     const { deps, replyId, record } = await answered(o);
@@ -429,6 +458,47 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
 
       expect(deliveries().map(r => bodyOf(r).status)).toEqual(["rendered"]);
       expect((await ref.get()).get("relayedAt")).toBeDefined();
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
+    it("relays the receipt itself before a relay that died", async () => {
+      const o = student().offering("333");
+      const { deps } = await answered(o);
+      stub.script("chat", { sse: "replays/hosted-new-http-1.sse" });
+      await handleMessageCreate(await o.send("u-second"), o.conversation, deps);
+      const [first, second] = (await replies(o.messagesCol)).map(r => r.id);
+      await leftBehind(o, `${first}-reserved`,
+        { sourceMessageId: first, status: "reserved", relayingAt: longAgo(), pageVisitId: "pv-dead" });
+
+      await receipt(o, deps, { sourceMessageId: second, status: "reserved", pageVisitId: "pv-current" });
+
+      expect(deliveries().map(r => bodyOf(r).binding.page_visit_id)).toEqual(["pv-current", "pv-dead"]);
+    });
+
+    it("starts no relay that died once the invocation is past its window", async () => {
+      const o = student().offering("334");
+      const { replyId } = await answered(o);
+      const { deps } = depsFor({ deadRelayWindowMs: -1 });
+      const ref = await leftBehind(o, `${replyId}-reserved`,
+        { sourceMessageId: replyId, status: "reserved", relayingAt: longAgo() });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries()).toHaveLength(0);
+      expect((await ref.get()).get("mayPresent")).toBeUndefined();
+      await receiptTrackRef(ref).delete();
+    });
+
+    it("deletes the tracking doc of a receipt already settled", async () => {
+      const o = student().offering("335");
+      const { deps, replyId } = await answered(o);
+      const ref = await leftBehind(o, `${replyId}-reserved`, {
+        sourceMessageId: replyId, status: "reserved", relayingAt: longAgo(), relayedAt: longAgo(), mayPresent: true,
+      });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries()).toHaveLength(0);
       expect((await receiptTrackRef(ref).get()).exists).toBe(false);
     });
 

@@ -158,6 +158,21 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(1);
   });
 
+  it("blocks a retry of an unknown outcome whose saved request is gone, sending nothing new", async () => {
+    const o = student().offering("217");
+    const { deps } = depsFor({ chatTimeoutMs: 200 });
+    stub.script("chat", { hang: true });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    await o.parentRef.collection("server").doc("request").delete();
+
+    await control(o, "retry", {}, deps);
+
+    expect(chats()).toHaveLength(1);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "blocked", code: "DELIVERY_UNCONFIRMED" });
+    expect(await replies(o.messagesCol)).toHaveLength(0);
+  });
+
   it("stays unknown, with a new notice, when the resend is still in progress", async () => {
     const o = student().offering("203");
     const { deps } = depsFor();

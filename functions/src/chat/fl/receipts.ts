@@ -8,7 +8,7 @@ import { Conversation } from "../conversation";
 import { learnerRef } from "../learner";
 import { pickOwnerFields, sameOwner } from "../owner";
 import { ApDeliveryRequest, FlClient, isRefusal } from "./client";
-import { FL_DELIVERY_ATTEMPTS, FL_DELIVERY_RETRY_DELAY_MS, STALE_LOCK_MS } from "./constants";
+import { DEAD_RELAY_WINDOW_MS, FL_DELIVERY_ATTEMPTS, FL_DELIVERY_RETRY_DELAY_MS, STALE_LOCK_MS } from "./constants";
 
 // Dead relays one receipt finishes; any left wait for the conversation's next receipt.
 const DEAD_RELAY_LIMIT = 20;
@@ -57,10 +57,13 @@ const tracked = (receipt: admin.firestore.DocumentReference) =>
 
 // Claims a receipt for one relay: a create event delivered again carries the doc as first created, so
 // the claim reads the doc as it is now. "taken" is a dead invocation's claim, taken over.
+const settled = (receipt: Record<string, any> | undefined) =>
+  receipt?.relayedAt !== undefined || receipt?.mayPresent !== undefined;
+
 async function claim(snap: Snap, takeoverBefore?: number): Promise<"claimed" | "taken" | false> {
   return snap.ref.firestore.runTransaction(async tx => {
     const now = (await tx.get(snap.ref)).data();
-    if (!now || now.relayedAt !== undefined || now.mayPresent !== undefined) {
+    if (!now || settled(now)) {
       return false;
     }
     const stale = now.relayingAt !== undefined && takeoverBefore !== undefined
@@ -98,8 +101,9 @@ async function replyReceipts(snap: Snap, sourceMessageId: unknown) {
 // Player writes nothing more for a reply it may not present. A claim taken over from a dead relay
 // counts as a repeated call.
 export function createReceiptRelay(client: FlClient, db: admin.firestore.Firestore,
-                                   opts: { retryDelayMs?: number } = {}): ReceiptRelay {
+                                   opts: { retryDelayMs?: number; deadRelayWindowMs?: number } = {}): ReceiptRelay {
   const retryDelayMs = opts.retryDelayMs ?? FL_DELIVERY_RETRY_DELAY_MS;
+  const deadRelayWindowMs = opts.deadRelayWindowMs ?? DEAD_RELAY_WINDOW_MS;
   const deliver = async (learnerId: string, sessionId: string, request: ApDeliveryRequest, earlier: boolean) => {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -169,6 +173,9 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
         await receiptTrackRef(snap.ref).delete();
       }
     };
+    // Only a failure before ForeverLearning answers means the receipt was not relayed; once it has
+    // answered, its answer is written whatever fails afterwards.
+    let granted: boolean;
     try {
       const record = (await parentRef.collection("server").doc(`reply-${receipt.sourceMessageId}`).get()).data();
       if (!record) {
@@ -200,42 +207,53 @@ export function createReceiptRelay(client: FlClient, db: admin.firestore.Firesto
         request_id: record.requestId, component, step_id: stepId, status: receipt.status,
         binding: { page_visit_id: receipt.pageVisitId, ...binding },
       };
-      const { mayPresent, repeated } = await deliver(learnerId, record.sessionId, request, claimed === "taken");
-      if (reserved && repeated && !mayPresent) {
+      const answer = await deliver(learnerId, record.sessionId, request, claimed === "taken");
+      granted = answer.mayPresent;
+      if (reserved && answer.repeated && !granted) {
         await deliver(learnerId, record.sessionId, { ...request, status: "unavailable" }, false);
-      }
-      const relayed = { relayedAt: admin.firestore.FieldValue.serverTimestamp() };
-      if (reserved) {
-        await answered(mayPresent, relayed);
-      } else {
-        await settle(relayed);
       }
     } catch (e: any) {
       await notRelayed(e?.message ?? String(e));
+      return;
+    }
+    const relayed = { relayedAt: admin.firestore.FieldValue.serverTimestamp() };
+    if (reserved) {
+      await answered(granted, relayed);
+    } else {
+      await settle(relayed);
     }
   };
-  // Before each receipt, the relays in its conversation that died since before the stale-lock window
-  // are finished: a dead claim is taken over and its call made again as a repeated call, and a final
-  // receipt left held after its reservation was answered is relayed.
-  const finishDeadRelays = async (receiptRef: admin.firestore.DocumentReference, conversation: Conversation) => {
+  // After each receipt, the relays in its conversation that died since before the stale-lock window
+  // are finished while the invocation has time for another: a dead claim is taken over and its call
+  // made again as a repeated call, a final receipt left held after its reservation was answered is
+  // relayed, and the tracking doc of a receipt already settled or gone is deleted.
+  const finishDeadRelays = async (receiptRef: admin.firestore.DocumentReference, conversation: Conversation,
+                                  deadline: number) => {
     const takeoverBefore = Date.now() - STALE_LOCK_MS;
     const server = (receiptRef.parent.parent as admin.firestore.DocumentReference).collection("server");
     const dead = await server.where("relaySince", "<", admin.firestore.Timestamp.fromMillis(takeoverBefore))
       .orderBy("relaySince").limit(DEAD_RELAY_LIMIT).get();
     for (const track of dead.docs) {
       const receipt = await receiptRef.parent.doc(String(track.get("receiptId"))).get();
-      if (!receipt.exists) {
+      if (!receipt.exists || settled(receipt.data())) {
         await track.ref.delete();
         continue;
+      }
+      if (Date.now() > deadline) {
+        return;
       }
       await relay(receipt, conversation, { takeoverBefore });
     }
   };
 
   return async (snap, conversation) => {
-    await finishDeadRelays(snap.ref, conversation).catch(e => {
-      console.warn(`[fl] finishing dead receipt relays on ${conversation.parentPath} failed: ${e?.message ?? e}`);
-    });
-    await relay(snap, conversation);
+    const deadline = Date.now() + deadRelayWindowMs;
+    try {
+      await relay(snap, conversation);
+    } finally {
+      await finishDeadRelays(snap.ref, conversation, deadline).catch(e => {
+        console.warn(`[fl] finishing dead receipt relays on ${conversation.parentPath} failed: ${e?.message ?? e}`);
+      });
+    }
   };
 }

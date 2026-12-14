@@ -21,5 +21,8 @@ export const FL_TURN_BUDGET_MS = FETCH_TIMEOUT_MS + 2 * FL_REQUEST_TIMEOUT_MS + 
 export const FL_LEASE_WAIT_MS = AP_REPLY_TIMEOUT_MS - FL_CHAT_TIMEOUT_MS - 3_000;
 export const FL_LEASE_MARGIN_MS = 5_000;
 export const CHAT_FUNCTION_TIMEOUT_S = 120;
+// How far into a receipt's invocation a relay that died may still be started: one takes at most a
+// reservation's calls, its close and one held final's calls.
+export const DEAD_RELAY_WINDOW_MS = CHAT_FUNCTION_TIMEOUT_S * 1000 - 3 * FL_DELIVERY_BUDGET_MS;
 // A lock older than this belongs to an invocation the function timeout has already ended.
 export const STALE_LOCK_MS = (CHAT_FUNCTION_TIMEOUT_S + 30) * 1000;
