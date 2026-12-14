@@ -10,6 +10,7 @@ import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
 import { AUTHORING_HOSTS } from "./fetch-activity";
+import { STALE_LOCK_MS } from "./fl/constants";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
@@ -18,11 +19,6 @@ import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
 import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
 
-// reclaim a lock whose owner crashed mid-drain, so a conversation can't wedge forever.
-// INVARIANT: STALE_LOCK_MS must exceed the function's configured timeout (default 60s, no timeoutSeconds
-// set), or a still-running slow drain could be reclaimed by a racing trigger → two concurrent drains. If
-// timeoutSeconds is ever raised, raise this above it (or add a fencing token).
-const STALE_LOCK_MS = 5 * 60 * 1000;
 // One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
 // kind filtered out in JS) can carry a later timestamp than still-queued older messages, so during a deep
 // backlog they ACCUMULATE ahead of the cursor (the cursor only ever points at a user/log doc) and can fill

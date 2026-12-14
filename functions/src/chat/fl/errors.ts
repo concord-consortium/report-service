@@ -1,0 +1,66 @@
+export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
+
+// A turn whose outcome the conversation must record as a delivery: the drain writes it on the
+// parent with a notice and stops draining; it is never stepped over.
+export class DeliveryFailure extends Error {
+  constructor(public readonly state: DeliveryState, public readonly code: string,
+              public readonly requestId?: string) {
+    super(`ForeverLearning delivery ${state} (${code})`);
+    this.name = "DeliveryFailure";
+    Object.setPrototypeOf(this, DeliveryFailure.prototype);
+  }
+}
+
+// DEVELOPER_OPERATION_REFUSED, as a 403 or an `error` event: closed or blocked once the session
+// status is known.
+export class SessionRefused extends Error {
+  constructor(public readonly requestId?: string) {
+    super("ForeverLearning refused the session (DEVELOPER_OPERATION_REFUSED)");
+    this.name = "SessionRefused";
+    Object.setPrototypeOf(this, SessionRefused.prototype);
+  }
+}
+
+const FAILED = new Set(["DEVELOPER_POLICY_BLOCKED", "DEVELOPER_INVALID_REQUEST"]);
+const RETRYABLE = new Set(["DEVELOPER_WORKLOAD_REVIEW_REQUIRED", "REQUEST_FAILED"]);
+const UNKNOWN = new Set(["REQUEST_IN_PROGRESS", "DEVELOPER_UNAVAILABLE"]);
+const BLOCKED = new Set(["DEVELOPER_WORKSPACE_NOT_READY", "IDEMPOTENCY_KEY_REUSED"]);
+
+// A refusal answered with an error body before any stream began: mapped by ForeverLearning's code,
+// falling back to the HTTP status only when there is no code.
+export function refusalFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure | SessionRefused {
+  if (code === "DEVELOPER_OPERATION_REFUSED") {
+    return new SessionRefused(requestId);
+  }
+  if (code && FAILED.has(code)) {
+    return new DeliveryFailure("failed", code, requestId);
+  }
+  if (status === 402 || (code && BLOCKED.has(code))) {
+    return new DeliveryFailure("blocked", code ?? `HTTP_${status}`, requestId);
+  }
+  if (code && UNKNOWN.has(code)) {
+    return new DeliveryFailure("unknown", code, requestId);
+  }
+  if (code && (RETRYABLE.has(code) || status < 500)) {
+    return new DeliveryFailure("retryable", code, requestId);
+  }
+  return new DeliveryFailure("unknown", code ?? `HTTP_${status}`, requestId);
+}
+
+export const unconfirmed = (requestId?: string) => new DeliveryFailure("unknown", "DELIVERY_UNCONFIRMED", requestId);
+
+// An `error` event after the stream began, mapped by its code as a refusal is; a code outside the
+// table leaves the outcome unconfirmed.
+export function streamFailure(code: unknown, requestId?: string): DeliveryFailure | SessionRefused {
+  if (code === "DEVELOPER_OPERATION_REFUSED") {
+    return new SessionRefused(requestId);
+  }
+  if (typeof code === "string") {
+    for (const [state, codes] of [["failed", FAILED], ["blocked", BLOCKED], ["unknown", UNKNOWN], ["retryable", RETRYABLE]] as const) {
+      if (codes.has(code)) {
+        return new DeliveryFailure(state, code, requestId);
+      }
+    }
+  }
+  return unconfirmed(requestId);
+}
