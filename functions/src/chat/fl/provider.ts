@@ -1,0 +1,165 @@
+import { randomUUID } from "crypto";
+import * as admin from "firebase-admin";
+
+import { ChatTurnError } from "../codes";
+import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
+import { findPage } from "../find-page";
+import { learnerRef } from "../learner";
+import { PermanentUnitError } from "../permanent-error";
+import { ChatTurn, TurnResult, TutorProvider, noDeliveryRecovery } from "../provider";
+import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
+import { cachedCatalog } from "./catalog";
+import { FlClient } from "./client";
+import { FL_CHAT_TIMEOUT_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
+import { DeliveryFailure, SessionRefused } from "./errors";
+import { Interval, acceptInterval, betweenTurnActivity, newInterval } from "./interval";
+import { LeaseBudget, newLeaseBudget, withClassLease } from "./lease";
+import { buildContext } from "./packet";
+import { toReply } from "./reply";
+import { Reservation, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
+import { classSessionOf, markClassSessionClosed, openClassSession } from "./session";
+import { validateContext } from "./validate";
+
+type DocumentReference = admin.firestore.DocumentReference;
+
+// The conversation's state, session.providerState.foreverlearning.
+interface FlConversationState {
+  // the class session this conversation last used
+  sessionId?: string;
+  investigationId: string;
+  // the last trace turn sent
+  turn: number;
+  interval: Interval;
+}
+
+const stateOf = (state: Record<string, unknown>): FlConversationState =>
+  typeof state.investigationId === "string"
+    ? state as unknown as FlConversationState
+    : { investigationId: randomUUID(), turn: 0, interval: newInterval(randomUUID()) };
+
+export interface FlProviderDeps {
+  client: FlClient;
+  db: admin.firestore.Firestore;
+  newBudget?: () => LeaseBudget;
+}
+
+export function createForeverLearningProvider({ client, db, newBudget = newLeaseBudget }: FlProviderDeps): TutorProvider {
+  // A refused session is closed only when its status says so; an active session, or a check that
+  // fails or cannot be had, is blocked.
+  const refusal = async (classRef: DocumentReference, userId: string, sessionId: string, budget: LeaseBudget,
+                         e: SessionRefused): Promise<DeliveryFailure> => {
+    let status: string;
+    try {
+      status = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, () => client.sessionStatus(userId, sessionId));
+    } catch (err) {
+      status = "unknown";
+    }
+    if (status === "closed") {
+      await markClassSessionClosed(classRef, sessionId);
+      return new DeliveryFailure("closed", "DEVELOPER_OPERATION_REFUSED", e.requestId);
+    }
+    return new DeliveryFailure("blocked", "DEVELOPER_OPERATION_REFUSED", e.requestId);
+  };
+
+  // A new request body for the turn: the page walk, the pinned catalog and the packet, validated.
+  const buildBody = async (turn: ChatTurn, state: FlConversationState, userId: string, sessionId: string,
+                           classRef: DocumentReference, budget: LeaseBudget) => {
+    const doc = turn.unit.docs[0].data();
+    const lessonId = resolveActivityUrl({
+      activityUrl: String(doc.activityUrl), messageActivityId: String(doc.activityId), paramActivityId: turn.activityId,
+    });
+    const activity = await getActivityResource(lessonId);
+    const page = findPage(activity, turn.pageKey);
+    const catalog = await cachedCatalog(sessionId,
+      () => withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
+    const context = buildContext({
+      catalog, activity, page, doc, lessonId,
+      trace: { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 },
+      between: betweenTurnActivity(state.interval),
+    });
+    const validation = validateContext(context);
+    if (!validation.ok) {
+      console.error(`[fl] context for ${turn.unit.docs[0].id} is invalid: ${validation.errors.join("; ")}`);
+      throw new PermanentUnitError("the ForeverLearning context packet is invalid", "CONTEXT_INVALID");
+    }
+    return JSON.stringify({ session_id: sessionId, prompt: String(doc.text ?? "").trim(), context });
+  };
+
+  const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
+    const classRef = learnerRef(db, turn.conversation, turn.owner);
+    if (turn.conversation.type !== "learner" || turn.assistant?.provider !== FOREVERLEARNING_PROVIDER_ID
+        || !turn.learner || !classRef) {
+      throw new PermanentUnitError("ForeverLearning answers only learners in its own activities", "INTERNAL_ERROR");
+    }
+    if (turn.unit.kind === "log") {
+      return { reply: null, state: turn.state };
+    }
+    const state = stateOf(turn.state);
+    const budget = newBudget();
+    const userId = turn.learner.learnerId;
+
+    const classSession = classSessionOf(await classRef.get());
+    if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
+      throw new DeliveryFailure("closed", "SESSION_CLOSED");
+    }
+
+    const ref = reservationRef(db.doc(turn.conversation.parentPath));
+    const sourceIds = turn.unit.docs.map(d => d.id);
+    let reservation: Reservation;
+    if ((await ref.get()).exists) {
+      reservation = await reserve(ref, sourceIds, () => {
+        throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
+      });
+      if (reservation.resend === "new_key") {
+        reservation = await renewKey(ref);
+      }
+    } else {
+      const openSession = state.sessionId ?? await openClassSession(classRef, client, userId, budget);
+      const body = await buildBody(turn, state, userId, openSession, classRef, budget);
+      reservation = await reserve(ref, sourceIds, () => ({ sessionId: openSession, key: randomUUID(), bodyJson: body }));
+    }
+    const { sessionId, key, bodyJson } = reservation;
+    const sentTurn = JSON.parse(bodyJson).context?.envelope?.trace?.turn;
+
+    if (Date.now() > budget.deadline) {
+      throw new ChatTurnError("SESSION_BUSY", "no time is left to send a ForeverLearning turn");
+    }
+    let collected;
+    try {
+      collected = await withClassLease(classRef, FL_CHAT_TIMEOUT_MS, budget, async () => {
+        await turn.markPending(reservation.requestId);
+        return client.chat(userId, key, bodyJson, id => noteRequestId(ref, id));
+      });
+    } catch (e) {
+      if (e instanceof SessionRefused) {
+        throw await refusal(classRef, userId, sessionId, budget, e);
+      }
+      throw e;
+    }
+
+    const pageVisitId = String(turn.unit.docs[0].get("pageVisitId") ?? "");
+    const { reply, record, accepted } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
+    if (collected.sessionEnded) {
+      await markClassSessionClosed(classRef, sessionId);
+    }
+    return {
+      reply,
+      state: {
+        ...state, sessionId,
+        turn: typeof sentTurn === "number" ? sentTurn : state.turn + 1,
+        interval: acceptInterval(state.interval, accepted),
+      },
+      replyRecord: record,
+      serverDocs: { request: null },
+      ...(reservation.resend && reservation.noticeId
+        ? { resolvesNotice: { noticeId: reservation.noticeId, resolution: "recovered" as const } }
+        : {}),
+    };
+  };
+
+  return {
+    maxTurnsPerDrain: 1,
+    processTurn,
+    recover: noDeliveryRecovery,
+  };
+}
