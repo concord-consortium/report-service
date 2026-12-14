@@ -335,6 +335,24 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
   });
 
+  it("checks the session's status for a refusal that comes as a stream error event", async () => {
+    const { classRef, offering } = student();
+    const o = offering("119");
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: [
+      `data: ${JSON.stringify({ type: "metadata", request_id: "req_refused" })}`,
+      `data: ${JSON.stringify({ type: "error", code: "DEVELOPER_OPERATION_REFUSED" })}`,
+    ].join("\n\n") + "\n\n" });
+    stub.script("status", { json: "probes/status-closed.json" });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat", "status"]);
+    expect((await o.parentRef.get()).get("delivery"))
+      .toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED", requestId: "req_refused" });
+    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+  });
+
   it("steps over a turn whose context packet is invalid as CONTEXT_INVALID, with no chat", async () => {
     const { offering } = student();
     const o = offering("116");

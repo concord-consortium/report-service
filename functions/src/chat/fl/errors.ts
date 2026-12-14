@@ -26,8 +26,8 @@ const RETRYABLE = new Set(["DEVELOPER_WORKLOAD_REVIEW_REQUIRED", "REQUEST_FAILED
 const UNKNOWN = new Set(["REQUEST_IN_PROGRESS", "DEVELOPER_UNAVAILABLE"]);
 const BLOCKED = new Set(["DEVELOPER_WORKSPACE_NOT_READY", "IDEMPOTENCY_KEY_REUSED"]);
 
-// A refusal answered with an error body before any stream began: mapped by ForeverLearning's code,
-// falling back to the HTTP status only when there is no code.
+// A refusal answered with an error body before any stream began: mapped by ForeverLearning's code;
+// the HTTP status decides a 402 and a code that is missing or outside the table.
 export function refusalFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure | SessionRefused {
   if (code === "DEVELOPER_OPERATION_REFUSED") {
     return new SessionRefused(requestId);

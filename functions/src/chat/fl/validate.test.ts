@@ -14,9 +14,10 @@ const event = (details: Record<string, unknown>) => ({
 });
 
 describe("validateContext", () => {
-  it("accepts ForeverLearning's corrected example", () => {
-    expect(validateContext(context())).toEqual({ ok: true, errors: [] });
-  });
+  it.each(["corrected-chat.json", "hosted-interactive-chat.sanitized.json", "system-event-chat.sanitized.json"])(
+    "accepts ForeverLearning's example %s", file => {
+      expect(validateContext(readJson(`requests/${file}`).context)).toEqual({ ok: true, errors: [] });
+    });
 
   it("refuses a task_prompt over 1500 characters, naming the path", () => {
     const c = context();
