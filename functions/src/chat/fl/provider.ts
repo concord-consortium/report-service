@@ -19,6 +19,7 @@ import { buildContext } from "./packet";
 import { toReply } from "./reply";
 import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
 import { classSessionOf, markClassSessionClosed, openClassSession } from "./session";
+import { StagingIdMap, createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
 import { validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -62,9 +63,12 @@ export interface FlProviderDeps {
   client: FlClient;
   db: admin.firestore.Firestore;
   newBudget?: () => LeaseBudget;
+  loadStagingMap?: () => Promise<StagingIdMap | undefined>;
 }
 
-export function createForeverLearningProvider({ client, db, newBudget = newLeaseBudget }: FlProviderDeps): TutorProvider {
+export function createForeverLearningProvider({
+  client, db, newBudget = newLeaseBudget, loadStagingMap = createStagingMapLoader(firestoreStagingMapReader(db)),
+}: FlProviderDeps): TutorProvider {
   // A refused session is closed only when its status says so; an active session, or a check that
   // fails or cannot be had, is blocked.
   const refusal = async (classRef: DocumentReference, userId: string, sessionId: string, budget: LeaseBudget,
@@ -94,7 +98,7 @@ export function createForeverLearningProvider({ client, db, newBudget = newLease
     const catalog = await cachedCatalog(sessionId,
       () => withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
     const context = buildContext({
-      catalog, activity, page, doc, lessonId,
+      catalog, activity, page, doc, lessonId, stagingMap: await loadStagingMap(),
       trace: { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 },
       between: betweenTurnActivity(state.interval),
     });

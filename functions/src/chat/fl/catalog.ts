@@ -28,13 +28,13 @@ export interface CatalogPlace {
   taskId: string;
 }
 
-// The pinned catalog's activity, page and page task for a turn; a PermanentUnitError
-// CATALOG_MISMATCH when any is missing, or the activity lists no sequence, since ForeverLearning
-// refuses a context it does not list and the packet requires a sequence.
-export function catalogPlace(catalog: ApCatalog, activityId: string, pageId: string): CatalogPlace {
+// The pinned catalog's activity, page and task for a turn; a PermanentUnitError CATALOG_MISMATCH
+// when any is missing, or the activity lists no sequence, since ForeverLearning refuses a context it
+// does not list and the packet requires a sequence.
+export function catalogPlace(catalog: ApCatalog, activityId: string, pageId: string,
+                             taskId = `page:${pageId}`): CatalogPlace {
   const activity = catalog.registry.activities.find(a => a?.activity_id === activityId);
   const page = Array.isArray(activity?.pages) ? activity!.pages.find(p => p?.page_id === pageId) : undefined;
-  const taskId = `page:${pageId}`;
   if (!activity || !page || !Array.isArray(page.task_ids) || !page.task_ids.includes(taskId)
       || !Array.isArray(activity.sequence_ids) || activity.sequence_ids.length === 0) {
     throw new PermanentUnitError(`activity ${activityId} page ${pageId} is not in catalog ${catalog.registry.registry_version}`,

@@ -1,9 +1,11 @@
 import { DocumentData } from "firebase-admin/firestore";
 
 import { normalizeResourceUrl } from "../normalize";
+import { PermanentUnitError } from "../permanent-error";
 import { Activity, Page } from "../types";
 import { ApCatalog, catalogPlace } from "./catalog";
 import { betweenTurnActivity } from "./interval";
+import { StagingIdMap, catalogIds } from "./staging-map";
 import { taskPrompt } from "./task-prompt";
 
 export interface ContextInput {
@@ -18,22 +20,33 @@ export interface ContextInput {
   lessonId: string;
   trace: { clientRequestId: string; investigationId: string; turn: number };
   between: ReturnType<typeof betweenTurnActivity>;
+  // dev only: ForeverLearning's staging ID map (staging-map.ts)
+  stagingMap?: StagingIdMap;
 }
 
-// The sequence the doc's activityUrl names, when the catalog lists the activity in it; else the
-// activity's first sequence (the schema requires one, and a standalone activity URL names none).
-function sequenceId(activityUrl: unknown, sequenceIds: string[]): string | undefined {
-  const named = /\/sequences\/(\d+)$/.exec(normalizeResourceUrl(activityUrl) ?? "")?.[1];
-  return named && sequenceIds.includes(named) ? named : sequenceIds[0];
-}
+const namedSequence = (activityUrl: unknown): string | undefined =>
+  /\/sequences\/(\d+)$/.exec(normalizeResourceUrl(activityUrl) ?? "")?.[1];
 
-// Throws catalogPlace's PermanentUnitError CATALOG_MISMATCH when the turn's place is not in the
-// session's pinned catalog.
+// The sequence the turn names, when the catalog lists the activity in it; else the activity's first
+// sequence (the schema requires one, and a standalone activity URL names none).
+const sequenceId = (named: string | undefined, sequenceIds: string[]): string | undefined =>
+  named && sequenceIds.includes(named) ? named : sequenceIds[0];
+
+// Throws a PermanentUnitError CATALOG_MISMATCH when the turn's place is not in the session's pinned
+// catalog, or, on a staging page, not in the staging ID map or with a hash the catalog disagrees with.
+// A staging place is sent as the catalog's IDs; its page visit, task prompt and everything else are
+// the turn's own.
 export function buildContext(input: ContextInput) {
   const { catalog, activity, page, doc, trace } = input;
-  const activityId = String(doc.activityId);
-  const pageId = String(doc.pageId);
-  const place = catalogPlace(catalog, activityId, pageId);
+  const ids = catalogIds(input.stagingMap, {
+    lessonId: input.lessonId, activityId: String(doc.activityId), pageId: String(doc.pageId),
+    sequenceId: namedSequence(doc.activityUrl),
+  });
+  const place = catalogPlace(catalog, ids.activityId, ids.pageId, ids.taskId);
+  if (ids.contentSha256 !== undefined && ids.contentSha256 !== place.activity.content_sha256) {
+    throw new PermanentUnitError(`the staging ID map's hash for activity ${ids.activityId} differs from catalog `
+      + catalog.registry.registry_version, "CATALOG_MISMATCH");
+  }
   return {
     schema_version: "ap.context_packet.v1",
     envelope: {
@@ -43,10 +56,10 @@ export function buildContext(input: ContextInput) {
     },
     trigger: { kind: "learner_text", origin: "chat" },
     activity_context: {
-      source: { system: "concord.activity-player", lesson_id: input.lessonId },
-      sequence_id: sequenceId(doc.activityUrl, place.activity.sequence_ids),
-      activity_id: activityId,
-      page_id: pageId,
+      source: { system: "concord.activity-player", lesson_id: ids.lessonId },
+      sequence_id: sequenceId(ids.sequenceId, place.activity.sequence_ids),
+      activity_id: ids.activityId,
+      page_id: ids.pageId,
       page_visit_id: doc.pageVisitId,
       content_sha256: place.activity.content_sha256,
       task_id: place.taskId,

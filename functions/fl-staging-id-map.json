@@ -1,0 +1,899 @@
+{
+ "description": "Maps the Concord staging copies of the two Wildfire sequences (767, 768) to the IDs in the ForeverLearning Activity Player catalog (855, 856). A staging integration aid, not an API contract.",
+ "generated": "2026-12-11",
+ "catalog_version": "wildfire-20261201-v2",
+ "policy_ref": "wildfire-protection-v2",
+ "use": "For a turn from a staging page, send the catalog values (lesson_id, sequence_id, activity_id, page_id, task_id, content_sha256) in context.activity_context. task_ids maps each staging task ID to its catalog task ID.",
+ "sequences": [
+  {
+   "staging_sequence_id": "767",
+   "sequence_id": "855"
+  },
+  {
+   "staging_sequence_id": "768",
+   "sequence_id": "856"
+  }
+ ],
+ "activities": [
+  {
+   "staging_activity_id": "1532",
+   "staging_sequence_id": "767",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1532.json",
+   "activity_id": "14383",
+   "sequence_id": "855",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14383.json",
+   "content_sha256": "32b441a23b8495698b5d3065f2f7fb15ff97523ad498f73bc5882f8d3cae353a",
+   "title": "Feelin' Hot, Hot, Hot!",
+   "pages": [
+    {
+     "staging_page_id": "3137",
+     "page_id": "164310",
+     "task_ids": {
+      "page:3137": "page:164310",
+      "11152-ManagedInteractive": "374866-ManagedInteractive",
+      "11153-ManagedInteractive": "374867-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3138",
+     "page_id": "164311",
+     "task_ids": {
+      "page:3138": "page:164311",
+      "11155-ManagedInteractive": "374869-ManagedInteractive",
+      "11156-ManagedInteractive": "374870-ManagedInteractive",
+      "11157-ManagedInteractive": "374871-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3139",
+     "page_id": "164312",
+     "task_ids": {
+      "page:3139": "page:164312",
+      "11161-ManagedInteractive": "374875-ManagedInteractive",
+      "11162-ManagedInteractive": "374876-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3140",
+     "page_id": "164313",
+     "task_ids": {
+      "page:3140": "page:164313",
+      "11165-ManagedInteractive": "374877-ManagedInteractive",
+      "11166-ManagedInteractive": "374878-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3141",
+     "page_id": "164314",
+     "task_ids": {
+      "page:3141": "page:164314",
+      "11167-ManagedInteractive": "374884-ManagedInteractive",
+      "11168-ManagedInteractive": "374881-ManagedInteractive",
+      "11169-ManagedInteractive": "374883-ManagedInteractive",
+      "11170-ManagedInteractive": "374882-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3142",
+     "page_id": "164315",
+     "task_ids": {
+      "page:3142": "page:164315",
+      "11172-ManagedInteractive": "374886-ManagedInteractive",
+      "11173-ManagedInteractive": "374887-ManagedInteractive",
+      "11174-ManagedInteractive": "374888-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1533",
+   "staging_sequence_id": "767",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1533.json",
+   "activity_id": "14384",
+   "sequence_id": "855",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14384.json",
+   "content_sha256": "86887a4137f9a80146abed51834ce8b90f7bceea38aa490364e65134da51a63f",
+   "title": "Earth, Wind, and Wildfire",
+   "pages": [
+    {
+     "staging_page_id": "3144",
+     "page_id": "164317",
+     "task_ids": {
+      "page:3144": "page:164317",
+      "11175-ManagedInteractive": "374889-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3145",
+     "page_id": "164318",
+     "task_ids": {
+      "page:3145": "page:164318",
+      "11178-ManagedInteractive": "374894-ManagedInteractive",
+      "11179-ManagedInteractive": "374893-ManagedInteractive",
+      "11180-ManagedInteractive": "374892-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3146",
+     "page_id": "164319",
+     "task_ids": {
+      "page:3146": "page:164319",
+      "11185-ManagedInteractive": "374900-ManagedInteractive",
+      "11186-ManagedInteractive": "374902-ManagedInteractive",
+      "11187-ManagedInteractive": "374899-ManagedInteractive",
+      "11188-ManagedInteractive": "374901-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3147",
+     "page_id": "164320",
+     "task_ids": {
+      "page:3147": "page:164320",
+      "11190-ManagedInteractive": "374904-ManagedInteractive",
+      "11191-ManagedInteractive": "374908-ManagedInteractive",
+      "11192-ManagedInteractive": "374907-ManagedInteractive",
+      "11193-ManagedInteractive": "374906-ManagedInteractive",
+      "11194-ManagedInteractive": "374905-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3148",
+     "page_id": "164321",
+     "task_ids": {
+      "page:3148": "page:164321",
+      "11196-ManagedInteractive": "374910-ManagedInteractive",
+      "11197-ManagedInteractive": "374911-ManagedInteractive",
+      "11198-ManagedInteractive": "374912-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3149",
+     "page_id": "164322",
+     "task_ids": {
+      "page:3149": "page:164322",
+      "11199-ManagedInteractive": "374915-ManagedInteractive",
+      "11200-ManagedInteractive": "374913-ManagedInteractive",
+      "11201-ManagedInteractive": "374916-ManagedInteractive",
+      "11202-ManagedInteractive": "374914-ManagedInteractive",
+      "11203-ManagedInteractive": "374917-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3150",
+     "page_id": "164323",
+     "task_ids": {
+      "page:3150": "page:164323",
+      "11204-ManagedInteractive": "374921-ManagedInteractive",
+      "11205-ManagedInteractive": "374920-ManagedInteractive",
+      "11206-ManagedInteractive": "374919-ManagedInteractive",
+      "11207-ManagedInteractive": "374918-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3151",
+     "page_id": "164324",
+     "task_ids": {
+      "page:3151": "page:164324",
+      "11208-ManagedInteractive": "374922-ManagedInteractive",
+      "11209-ManagedInteractive": "374923-ManagedInteractive",
+      "11210-ManagedInteractive": "374924-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1534",
+   "staging_sequence_id": "767",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1534.json",
+   "activity_id": "14385",
+   "sequence_id": "855",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14385.json",
+   "content_sha256": "77c28f9cd1ca82c0a8d4707dc3a6fd43e10dab1fdef88873f07a68d0f526d169",
+   "title": "Growth of a Wildfire",
+   "pages": [
+    {
+     "staging_page_id": "3153",
+     "page_id": "164326",
+     "task_ids": {
+      "page:3153": "page:164326",
+      "11213-ManagedInteractive": "374927-ManagedInteractive",
+      "11214-ManagedInteractive": "374928-ManagedInteractive",
+      "11215-ManagedInteractive": "374925-ManagedInteractive",
+      "11216-ManagedInteractive": "374926-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3154",
+     "page_id": "164327",
+     "task_ids": {
+      "page:3154": "page:164327",
+      "11219-ManagedInteractive": "374935-ManagedInteractive",
+      "11220-ManagedInteractive": "374936-ManagedInteractive",
+      "11221-ManagedInteractive": "374934-ManagedInteractive",
+      "11222-ManagedInteractive": "374937-ManagedInteractive",
+      "11223-ManagedInteractive": "374933-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3155",
+     "page_id": "164328",
+     "task_ids": {
+      "page:3155": "page:164328",
+      "11225-ManagedInteractive": "374938-ManagedInteractive",
+      "11226-ManagedInteractive": "374940-ManagedInteractive",
+      "11228-ManagedInteractive": "374941-ManagedInteractive",
+      "11229-ManagedInteractive": "374945-ManagedInteractive",
+      "11230-ManagedInteractive": "374944-ManagedInteractive",
+      "11231-ManagedInteractive": "374943-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3156",
+     "page_id": "164329",
+     "task_ids": {
+      "page:3156": "page:164329",
+      "11234-ManagedInteractive": "374947-ManagedInteractive",
+      "11235-ManagedInteractive": "374946-ManagedInteractive",
+      "11237-ManagedInteractive": "374951-ManagedInteractive",
+      "11238-ManagedInteractive": "374950-ManagedInteractive",
+      "11239-ManagedInteractive": "374953-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3157",
+     "page_id": "164330",
+     "task_ids": {
+      "page:3157": "page:164330",
+      "11241-ManagedInteractive": "374954-ManagedInteractive",
+      "11243-ManagedInteractive": "374959-ManagedInteractive",
+      "11244-ManagedInteractive": "374957-ManagedInteractive",
+      "11245-ManagedInteractive": "374960-ManagedInteractive",
+      "11246-ManagedInteractive": "374958-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3158",
+     "page_id": "164331",
+     "task_ids": {
+      "page:3158": "page:164331",
+      "11249-ManagedInteractive": "374962-ManagedInteractive",
+      "11250-ManagedInteractive": "374961-ManagedInteractive",
+      "11251-ManagedInteractive": "374963-ManagedInteractive",
+      "11252-ManagedInteractive": "374966-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3159",
+     "page_id": "164332",
+     "task_ids": {
+      "page:3159": "page:164332",
+      "11253-ManagedInteractive": "374968-ManagedInteractive",
+      "11254-ManagedInteractive": "374967-ManagedInteractive",
+      "11255-ManagedInteractive": "374969-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3160",
+     "page_id": "164333",
+     "task_ids": {
+      "page:3160": "page:164333",
+      "11258-ManagedInteractive": "374972-ManagedInteractive",
+      "11259-ManagedInteractive": "374973-ManagedInteractive",
+      "11260-ManagedInteractive": "374974-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1535",
+   "staging_sequence_id": "767",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1535.json",
+   "activity_id": "14386",
+   "sequence_id": "855",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14386.json",
+   "content_sha256": "0f223df4cfca806be3ad71a796fe87df0d9cf7adeffb9a47d203e7710d5d1d63",
+   "title": "Risky Business",
+   "pages": [
+    {
+     "staging_page_id": "3162",
+     "page_id": "164335",
+     "task_ids": {
+      "page:3162": "page:164335",
+      "11261-ManagedInteractive": "374979-ManagedInteractive",
+      "11262-ManagedInteractive": "374978-ManagedInteractive",
+      "11263-ManagedInteractive": "374977-ManagedInteractive",
+      "11264-ManagedInteractive": "374976-ManagedInteractive",
+      "11265-ManagedInteractive": "374975-ManagedInteractive",
+      "11266-ManagedInteractive": "374980-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3163",
+     "page_id": "164336",
+     "task_ids": {
+      "page:3163": "page:164336",
+      "11268-ManagedInteractive": "374981-ManagedInteractive",
+      "11269-ManagedInteractive": "374983-ManagedInteractive",
+      "11271-ManagedInteractive": "374985-ManagedInteractive",
+      "11272-ManagedInteractive": "374984-ManagedInteractive",
+      "11273-ManagedInteractive": "374986-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3164",
+     "page_id": "164337",
+     "task_ids": {
+      "page:3164": "page:164337",
+      "11274-ManagedInteractive": "374988-ManagedInteractive",
+      "11275-ManagedInteractive": "374989-ManagedInteractive",
+      "11276-ManagedInteractive": "374990-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3165",
+     "page_id": "164338",
+     "task_ids": {
+      "page:3165": "page:164338",
+      "11281-ManagedInteractive": "374999-ManagedInteractive",
+      "11282-ManagedInteractive": "374998-ManagedInteractive",
+      "11283-ManagedInteractive": "374997-ManagedInteractive",
+      "11284-ManagedInteractive": "374996-ManagedInteractive",
+      "11285-ManagedInteractive": "374995-ManagedInteractive",
+      "11286-ManagedInteractive": "375000-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3166",
+     "page_id": "164339",
+     "task_ids": {
+      "page:3166": "page:164339",
+      "11287-ManagedInteractive": "375001-ManagedInteractive",
+      "11288-ManagedInteractive": "375002-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3167",
+     "page_id": "164340",
+     "task_ids": {
+      "page:3167": "page:164340",
+      "11290-ManagedInteractive": "375006-ManagedInteractive",
+      "11291-ManagedInteractive": "375005-ManagedInteractive",
+      "11292-ManagedInteractive": "375004-ManagedInteractive",
+      "11293-ManagedInteractive": "375008-ManagedInteractive",
+      "11294-ManagedInteractive": "375007-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3168",
+     "page_id": "164341",
+     "task_ids": {
+      "page:3168": "page:164341",
+      "11295-ManagedInteractive": "375009-ManagedInteractive",
+      "11296-ManagedInteractive": "375010-ManagedInteractive",
+      "11297-ManagedInteractive": "375011-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1536",
+   "staging_sequence_id": "767",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1536.json",
+   "activity_id": "14387",
+   "sequence_id": "855",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14387.json",
+   "content_sha256": "5d7a8583fdef2f8f4ba8e831428c48ff10d571f9d3caeaca5ae66a4f18f9c453",
+   "title": "Wildfires in the Future",
+   "pages": [
+    {
+     "staging_page_id": "3170",
+     "page_id": "164343",
+     "task_ids": {
+      "page:3170": "page:164343",
+      "11300-ManagedInteractive": "375012-ManagedInteractive",
+      "11301-ManagedInteractive": "375015-ManagedInteractive",
+      "11302-ManagedInteractive": "375016-ManagedInteractive",
+      "11303-ManagedInteractive": "375017-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3171",
+     "page_id": "164344",
+     "task_ids": {
+      "page:3171": "page:164344",
+      "11304-ManagedInteractive": "375018-ManagedInteractive",
+      "11305-ManagedInteractive": "375019-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3172",
+     "page_id": "164345",
+     "task_ids": {
+      "page:3172": "page:164345",
+      "11308-ManagedInteractive": "375021-ManagedInteractive",
+      "11309-ManagedInteractive": "375022-ManagedInteractive",
+      "11311-ManagedInteractive": "375023-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3173",
+     "page_id": "164346",
+     "task_ids": {
+      "page:3173": "page:164346",
+      "11312-ManagedInteractive": "375027-ManagedInteractive",
+      "11313-ManagedInteractive": "375028-ManagedInteractive",
+      "11314-ManagedInteractive": "375026-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3174",
+     "page_id": "164347",
+     "task_ids": {
+      "page:3174": "page:164347",
+      "11315-ManagedInteractive": "375032-ManagedInteractive",
+      "11316-ManagedInteractive": "375029-ManagedInteractive",
+      "11317-ManagedInteractive": "375031-ManagedInteractive",
+      "11318-ManagedInteractive": "375030-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3175",
+     "page_id": "164348",
+     "task_ids": {
+      "page:3175": "page:164348",
+      "11319-ManagedInteractive": "375033-ManagedInteractive",
+      "11320-ManagedInteractive": "375034-ManagedInteractive",
+      "11321-ManagedInteractive": "375035-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3176",
+     "page_id": "164349",
+     "task_ids": {
+      "page:3176": "page:164349",
+      "11323-ManagedInteractive": "375037-ManagedInteractive",
+      "11324-ManagedInteractive": "375038-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3177",
+     "page_id": "164350",
+     "task_ids": {
+      "page:3177": "page:164350",
+      "11325-ManagedInteractive": "375039-ManagedInteractive",
+      "11326-ManagedInteractive": "375040-ManagedInteractive",
+      "11327-ManagedInteractive": "375041-ManagedInteractive",
+      "11330-ManagedInteractive": "375044-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1537",
+   "staging_sequence_id": "768",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1537.json",
+   "activity_id": "14388",
+   "sequence_id": "856",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14388.json",
+   "content_sha256": "6a893c4fed1867871f27321c35f1157f78472124c4e823e5befb2d50f9842efb",
+   "title": "Feelin' Hot, Hot, Hot!",
+   "pages": [
+    {
+     "staging_page_id": "3180",
+     "page_id": "164353",
+     "task_ids": {
+      "page:3180": "page:164353",
+      "11336-ManagedInteractive": "375050-ManagedInteractive",
+      "11337-ManagedInteractive": "375051-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3181",
+     "page_id": "164354",
+     "task_ids": {
+      "page:3181": "page:164354",
+      "11341-ManagedInteractive": "375055-ManagedInteractive",
+      "11342-ManagedInteractive": "375056-ManagedInteractive",
+      "11343-ManagedInteractive": "375057-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3182",
+     "page_id": "164355",
+     "task_ids": {
+      "page:3182": "page:164355",
+      "11345-ManagedInteractive": "375059-ManagedInteractive",
+      "11346-ManagedInteractive": "375060-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3183",
+     "page_id": "164356",
+     "task_ids": {
+      "page:3183": "page:164356",
+      "11349-ManagedInteractive": "375061-ManagedInteractive",
+      "11350-ManagedInteractive": "375062-ManagedInteractive",
+      "11351-ManagedInteractive": "375066-ManagedInteractive",
+      "11352-ManagedInteractive": "375063-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3184",
+     "page_id": "164357",
+     "task_ids": {
+      "page:3184": "page:164357",
+      "11353-ManagedInteractive": "375068-ManagedInteractive",
+      "11354-ManagedInteractive": "375067-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3185",
+     "page_id": "164358",
+     "task_ids": {
+      "page:3185": "page:164358",
+      "11356-ManagedInteractive": "375070-ManagedInteractive",
+      "11357-ManagedInteractive": "375071-ManagedInteractive",
+      "11358-ManagedInteractive": "375072-ManagedInteractive",
+      "11359-ManagedInteractive": "375073-ManagedInteractive",
+      "11360-ManagedInteractive": "375074-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1538",
+   "staging_sequence_id": "768",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1538.json",
+   "activity_id": "14389",
+   "sequence_id": "856",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json",
+   "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+   "title": "Earth, Wind, and Wildfire",
+   "pages": [
+    {
+     "staging_page_id": "3187",
+     "page_id": "164360",
+     "task_ids": {
+      "page:3187": "page:164360",
+      "11361-ManagedInteractive": "375075-ManagedInteractive",
+      "11362-ManagedInteractive": "375076-ManagedInteractive",
+      "11364-ManagedInteractive": "375078-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3188",
+     "page_id": "164361",
+     "task_ids": {
+      "page:3188": "page:164361",
+      "11365-ManagedInteractive": "375079-ManagedInteractive",
+      "11366-ManagedInteractive": "375080-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3189",
+     "page_id": "164362",
+     "task_ids": {
+      "page:3189": "page:164362",
+      "11369-ManagedInteractive": "375084-ManagedInteractive",
+      "11370-ManagedInteractive": "375083-ManagedInteractive",
+      "11371-ManagedInteractive": "375085-ManagedInteractive",
+      "11372-ManagedInteractive": "375086-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3190",
+     "page_id": "164363",
+     "task_ids": {
+      "page:3190": "page:164363",
+      "11373-ManagedInteractive": "375087-ManagedInteractive",
+      "11374-ManagedInteractive": "375088-ManagedInteractive",
+      "11375-ManagedInteractive": "375089-ManagedInteractive",
+      "11376-ManagedInteractive": "375090-ManagedInteractive",
+      "11377-ManagedInteractive": "375091-ManagedInteractive",
+      "11378-ManagedInteractive": "375092-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3191",
+     "page_id": "164364",
+     "task_ids": {
+      "page:3191": "page:164364",
+      "11379-ManagedInteractive": "375093-ManagedInteractive",
+      "11380-ManagedInteractive": "375094-ManagedInteractive",
+      "11381-ManagedInteractive": "375096-ManagedInteractive",
+      "11382-ManagedInteractive": "375095-ManagedInteractive",
+      "11383-ManagedInteractive": "375097-ManagedInteractive",
+      "11384-ManagedInteractive": "375098-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3192",
+     "page_id": "164365",
+     "task_ids": {
+      "page:3192": "page:164365",
+      "11385-ManagedInteractive": "375099-ManagedInteractive",
+      "11386-ManagedInteractive": "375100-ManagedInteractive",
+      "11387-ManagedInteractive": "375101-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3193",
+     "page_id": "164366",
+     "task_ids": {
+      "page:3193": "page:164366",
+      "11388-ManagedInteractive": "375103-ManagedInteractive",
+      "11389-ManagedInteractive": "375102-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1539",
+   "staging_sequence_id": "768",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1539.json",
+   "activity_id": "14390",
+   "sequence_id": "856",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14390.json",
+   "content_sha256": "2a45120084a07ca6e9be278a466049ac0f0cdc4c0a7dedded1c267cd660158bc",
+   "title": "Growth of a Wildfire",
+   "pages": [
+    {
+     "staging_page_id": "3195",
+     "page_id": "164368",
+     "task_ids": {
+      "page:3195": "page:164368",
+      "11391-ManagedInteractive": "375106-ManagedInteractive",
+      "11392-ManagedInteractive": "375107-ManagedInteractive",
+      "11393-ManagedInteractive": "375105-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3196",
+     "page_id": "164369",
+     "task_ids": {
+      "page:3196": "page:164369",
+      "11394-ManagedInteractive": "375109-ManagedInteractive",
+      "11395-ManagedInteractive": "375108-ManagedInteractive",
+      "11396-ManagedInteractive": "375110-ManagedInteractive",
+      "11397-ManagedInteractive": "375111-ManagedInteractive",
+      "11398-ManagedInteractive": "375112-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3197",
+     "page_id": "164370",
+     "task_ids": {
+      "page:3197": "page:164370",
+      "11400-ManagedInteractive": "375113-ManagedInteractive",
+      "11401-ManagedInteractive": "375114-ManagedInteractive",
+      "11402-ManagedInteractive": "375115-ManagedInteractive",
+      "11403-ManagedInteractive": "375117-ManagedInteractive",
+      "11404-ManagedInteractive": "375118-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3198",
+     "page_id": "164371",
+     "task_ids": {
+      "page:3198": "page:164371",
+      "11405-ManagedInteractive": "375119-ManagedInteractive",
+      "11406-ManagedInteractive": "375120-ManagedInteractive",
+      "11407-ManagedInteractive": "375121-ManagedInteractive",
+      "11408-ManagedInteractive": "375122-ManagedInteractive",
+      "11409-ManagedInteractive": "375123-ManagedInteractive",
+      "11410-ManagedInteractive": "375124-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3199",
+     "page_id": "164372",
+     "task_ids": {
+      "page:3199": "page:164372",
+      "11411-ManagedInteractive": "375125-ManagedInteractive",
+      "11412-ManagedInteractive": "375126-ManagedInteractive",
+      "11413-ManagedInteractive": "375127-ManagedInteractive",
+      "11414-ManagedInteractive": "375128-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3200",
+     "page_id": "164373",
+     "task_ids": {
+      "page:3200": "page:164373",
+      "11417-ManagedInteractive": "375129-ManagedInteractive",
+      "11418-ManagedInteractive": "375133-ManagedInteractive",
+      "11419-ManagedInteractive": "375130-ManagedInteractive",
+      "11420-ManagedInteractive": "375134-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3201",
+     "page_id": "164374",
+     "task_ids": {
+      "page:3201": "page:164374",
+      "11422-ManagedInteractive": "375138-ManagedInteractive",
+      "11423-ManagedInteractive": "375136-ManagedInteractive",
+      "11424-ManagedInteractive": "375137-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1540",
+   "staging_sequence_id": "768",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1540.json",
+   "activity_id": "14391",
+   "sequence_id": "856",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14391.json",
+   "content_sha256": "3de79850ba79e3b98ec6cb2bff741d45a1cc5e4cd446a22c8b288988dbc72fc0",
+   "title": "Risky Business",
+   "pages": [
+    {
+     "staging_page_id": "3203",
+     "page_id": "164376",
+     "task_ids": {
+      "page:3203": "page:164376",
+      "11427-ManagedInteractive": "375140-ManagedInteractive",
+      "11428-ManagedInteractive": "375141-ManagedInteractive",
+      "11429-ManagedInteractive": "375142-ManagedInteractive",
+      "11430-ManagedInteractive": "375144-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3204",
+     "page_id": "164377",
+     "task_ids": {
+      "page:3204": "page:164377",
+      "11431-ManagedInteractive": "375145-ManagedInteractive",
+      "11432-ManagedInteractive": "375146-ManagedInteractive",
+      "11433-ManagedInteractive": "375147-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3205",
+     "page_id": "164378",
+     "task_ids": {
+      "page:3205": "page:164378",
+      "11435-ManagedInteractive": "375151-ManagedInteractive",
+      "11436-ManagedInteractive": "375153-ManagedInteractive",
+      "11437-ManagedInteractive": "375152-ManagedInteractive",
+      "11438-ManagedInteractive": "375149-ManagedInteractive",
+      "11439-ManagedInteractive": "375154-ManagedInteractive",
+      "11440-ManagedInteractive": "375155-ManagedInteractive",
+      "11441-ManagedInteractive": "375150-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3206",
+     "page_id": "164379",
+     "task_ids": {
+      "page:3206": "page:164379",
+      "11442-ManagedInteractive": "375156-ManagedInteractive",
+      "11443-ManagedInteractive": "375157-ManagedInteractive",
+      "11444-ManagedInteractive": "375158-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3207",
+     "page_id": "164380",
+     "task_ids": {
+      "page:3207": "page:164380",
+      "11448-ManagedInteractive": "375161-ManagedInteractive",
+      "11449-ManagedInteractive": "375165-ManagedInteractive",
+      "11450-ManagedInteractive": "375162-ManagedInteractive",
+      "11451-ManagedInteractive": "375166-ManagedInteractive",
+      "11452-ManagedInteractive": "375163-ManagedInteractive",
+      "11453-ManagedInteractive": "375164-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3208",
+     "page_id": "164381",
+     "task_ids": {
+      "page:3208": "page:164381",
+      "11454-ManagedInteractive": "375168-ManagedInteractive",
+      "11455-ManagedInteractive": "375169-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3209",
+     "page_id": "164382",
+     "task_ids": {
+      "page:3209": "page:164382",
+      "11457-ManagedInteractive": "375171-ManagedInteractive",
+      "11458-ManagedInteractive": "375172-ManagedInteractive",
+      "11459-ManagedInteractive": "375174-ManagedInteractive",
+      "11460-ManagedInteractive": "375175-ManagedInteractive",
+      "11461-ManagedInteractive": "375173-ManagedInteractive"
+     }
+    }
+   ]
+  },
+  {
+   "staging_activity_id": "1541",
+   "staging_sequence_id": "768",
+   "staging_lesson_id": "https://authoring.lara.staging.concord.org/api/v1/activities/1541.json",
+   "activity_id": "14392",
+   "sequence_id": "856",
+   "lesson_id": "https://authoring.concord.org/api/v1/activities/14392.json",
+   "content_sha256": "8b2dfaaf3bf87eb7a47f2766054ad34cb8c0ffdb194070be0b8ffdffa8ebf188",
+   "title": "Wildfires in the Future",
+   "pages": [
+    {
+     "staging_page_id": "3211",
+     "page_id": "164384",
+     "task_ids": {
+      "page:3211": "page:164384",
+      "11464-ManagedInteractive": "375176-ManagedInteractive",
+      "11465-ManagedInteractive": "375179-ManagedInteractive",
+      "11466-ManagedInteractive": "375180-ManagedInteractive",
+      "11467-ManagedInteractive": "375181-ManagedInteractive",
+      "11468-ManagedInteractive": "375182-ManagedInteractive",
+      "11469-ManagedInteractive": "375183-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3212",
+     "page_id": "164385",
+     "task_ids": {
+      "page:3212": "page:164385",
+      "11470-ManagedInteractive": "375184-ManagedInteractive",
+      "11471-ManagedInteractive": "375185-ManagedInteractive",
+      "11472-ManagedInteractive": "375186-ManagedInteractive",
+      "11473-ManagedInteractive": "375187-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3213",
+     "page_id": "164386",
+     "task_ids": {
+      "page:3213": "page:164386",
+      "11475-ManagedInteractive": "375190-ManagedInteractive",
+      "11476-ManagedInteractive": "375191-ManagedInteractive",
+      "11477-ManagedInteractive": "375189-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3214",
+     "page_id": "164387",
+     "task_ids": {
+      "page:3214": "page:164387",
+      "11478-ManagedInteractive": "375192-ManagedInteractive",
+      "11479-ManagedInteractive": "375193-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3215",
+     "page_id": "164388",
+     "task_ids": {
+      "page:3215": "page:164388",
+      "11480-ManagedInteractive": "375194-ManagedInteractive",
+      "11481-ManagedInteractive": "375195-ManagedInteractive",
+      "11482-ManagedInteractive": "375196-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3216",
+     "page_id": "164389",
+     "task_ids": {
+      "page:3216": "page:164389",
+      "11486-ManagedInteractive": "375200-ManagedInteractive",
+      "11487-ManagedInteractive": "375201-ManagedInteractive",
+      "11488-ManagedInteractive": "375203-ManagedInteractive",
+      "11489-ManagedInteractive": "375202-ManagedInteractive"
+     }
+    },
+    {
+     "staging_page_id": "3217",
+     "page_id": "164390",
+     "task_ids": {
+      "page:3217": "page:164390",
+      "11491-ManagedInteractive": "375204-ManagedInteractive",
+      "11492-ManagedInteractive": "375205-ManagedInteractive",
+      "11494-ManagedInteractive": "375206-ManagedInteractive"
+     }
+    }
+   ]
+  }
+ ]
+}

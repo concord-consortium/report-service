@@ -11,7 +11,10 @@ import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
 import { BASE, FIXTURES, assistants, entry, fakeOpenAI, flHarness, serveActivities, ts } from "./emulator-harness";
 import { bodyHash } from "./reservation";
+import { buildStagingMapDoc } from "./seed-staging-map";
+import { STAGING_MAP_PATH } from "./staging-map";
 import { FlStub, startFlStub } from "./stub";
+import { stagingActivityJson, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -376,6 +379,59 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog"]);
     expect((await o.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "CATALOG_MISMATCH" });
     expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+  });
+
+  describe("on a staging page", () => {
+    const STAGING_LESSON = "https://authoring.lara.staging.concord.org/api/v1/activities/1533.json";
+    const config = assistants();
+    config.resources.push({ key: "authoring.lara.staging.concord.org/activities/1533", assistantId: "wildfire-855" });
+
+    beforeEach(() => {
+      restoreFetch();
+      restoreFetch = serveActivities({ [STAGING_LESSON]: stagingActivityJson(stagingMapFixture(), 14384) });
+    });
+
+    afterEach(async () => {
+      await db.doc(STAGING_MAP_PATH).delete();
+    });
+
+    // Activity 1533's page 3146 is the staging copy of 14384's page 164319, in staging sequence 767.
+    const sendStaging = async (o: ReturnType<ReturnType<typeof student>["offering"]>) => {
+      await o.messagesCol.doc("u1").set({
+        ...o.docFor("user", 1533, 3146), activityUrl: "https://authoring.lara.staging.concord.org/sequences/767",
+      });
+      return o.messagesCol.doc("u1").get();
+    };
+
+    it("sends the catalog's IDs with the map seeded, and keeps the staging IDs on the reply", async () => {
+      await db.doc(STAGING_MAP_PATH).set(buildStagingMapDoc(stagingMapFixture()));
+      const o = student().offering("130");
+      const { deps } = depsFor({ config });
+
+      await handleMessageCreate(await sendStaging(o), o.conversation, deps);
+
+      expect(chats()).toHaveLength(1);
+      const context = bodyOf(chats()[0]).context;
+      expect(validateContext(context)).toEqual({ ok: true, errors: [] });
+      expect(context.activity_context).toMatchObject({
+        source: { system: "concord.activity-player", lesson_id: "https://authoring.concord.org/api/v1/activities/14384.json" },
+        sequence_id: "855", activity_id: "14384", page_id: "164319", task_id: "page:164319",
+        content_sha256: "86887a4137f9a80146abed51834ce8b90f7bceea38aa490364e65134da51a63f", page_visit_id: "pv-3146",
+      });
+      const docs = await replies(o.messagesCol);
+      expect(docs).toHaveLength(1);
+      expect(docs[0].data()).toMatchObject({ sourceMessageId: "u1", activityId: 1533, pageId: 3146 });
+    });
+
+    it("steps over the staging page as CATALOG_MISMATCH with no map, with no chat", async () => {
+      const o = student().offering("131");
+      const { deps } = depsFor({ config });
+
+      await handleMessageCreate(await sendStaging(o), o.conversation, deps);
+
+      expect(chats()).toHaveLength(0);
+      expect((await o.parentRef.get()).data()).toMatchObject({ status: "error", errorCode: "CATALOG_MISMATCH" });
+    });
   });
 
   it("records a reply that fails ap.response.v1 as failed RESPONSE_INVALID", async () => {

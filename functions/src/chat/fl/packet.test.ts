@@ -2,7 +2,7 @@ import { PermanentUnitError } from "../permanent-error";
 import { ApCatalog } from "./catalog";
 import { betweenTurnActivity, newInterval } from "./interval";
 import { ContextInput, buildContext } from "./packet";
-import { catalogFixture, loadActivity, pageOf } from "./test-activity";
+import { catalogFixture, loadActivity, pageOf, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
 
 const activity = loadActivity(14384);
@@ -83,5 +83,41 @@ describe("buildContext", () => {
     }
     expect(error).toBeInstanceOf(PermanentUnitError);
     expect((error as PermanentUnitError).code).toBe("CATALOG_MISMATCH");
+  });
+
+  describe("on a staging page", () => {
+    const STAGING_LESSON = "https://authoring.lara.staging.concord.org/api/v1/activities/1533.json";
+    const STAGING_SEQUENCE_URL = "https://authoring.lara.staging.concord.org/api/v1/sequences/767.json";
+    // Activity 1533's page 3146 is the staging copy of 14384's page 164319.
+    const staging = (overrides: Partial<ContextInput> = {}) => input({
+      catalog: twoSequences(), lessonId: STAGING_LESSON, stagingMap: stagingMapFixture(), ...overrides,
+    }, { activityId: "1533", pageId: "3146", activityUrl: STAGING_SEQUENCE_URL });
+    const codeOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e) {
+        return e instanceof PermanentUnitError ? e.code : `not a PermanentUnitError: ${e}`;
+      }
+      return "no error";
+    };
+
+    it("sends the packet the production page sends, with the turn's own page visit", () => {
+      const packet = buildContext(staging());
+
+      expect(packet).toEqual(buildContext(input({ catalog: twoSequences() })));
+      expect(packet.activity_context.page_visit_id).toBe("pv-1");
+      expect(validateContext(packet)).toEqual({ ok: true, errors: [] });
+    });
+
+    it("refuses the staging page as CATALOG_MISMATCH with no map", () => {
+      expect(codeOf(() => buildContext(staging({ stagingMap: undefined })))).toBe("CATALOG_MISMATCH");
+    });
+
+    it("refuses a map whose hash the pinned catalog disagrees with as CATALOG_MISMATCH", () => {
+      const stale = stagingMapFixture();
+      stale.activities.find(a => a.activity_id === "14384")!.content_sha256 = "0".repeat(64);
+
+      expect(codeOf(() => buildContext(staging({ stagingMap: stale })))).toBe("CATALOG_MISMATCH");
+    });
   });
 });

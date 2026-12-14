@@ -34,11 +34,15 @@ export const assistants = (flOver: Record<string, unknown> = {}): AssistantConfi
   ],
 });
 
-// Serves the committed activity JSON for authoring URLs and passes everything else to the network.
-export const serveActivities = () => {
+// Serves the committed activity JSON for authoring URLs, and `extra`'s bodies for its URLs, and passes
+// everything else to the network.
+export const serveActivities = (extra: Record<string, string> = {}) => {
   const g = globalThis as any;
   const previous = g.fetch;
   g.fetch = async (url: string, init?: RequestInit) => {
+    if (Object.prototype.hasOwnProperty.call(extra, url)) {
+      return new Response(extra[url], { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     const id = /^https:\/\/authoring\.concord\.org\/api\/v1\/activities\/(\d+)\.json$/.exec(url)?.[1];
     if (id) {
       const file = path.join(FIXTURES, `activity-${id}.json`);
