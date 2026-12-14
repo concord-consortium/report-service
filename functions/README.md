@@ -342,7 +342,7 @@ A ForeverLearning failure that holds the conversation is recorded as the parent'
 | `intro` | text `matchAssistant` returns for the sidebar; never sent to a model. Student-facing, so left `null` until the activity's authors supply one |
 | `view`, `studentCanChooseView` | what the sidebar shows by default and whether the student may change it; display settings the backend ignores |
 | `forwardLogsWhileClosed` | whether the Activity Player sends logs while the sidebar is closed |
-| `pageIds` | optional page ids; when set, only those pages reach the provider. The dev Wildfire entries list each sequence's visible pages that embed a `wildfire.concord.org` interactive |
+| `pageIds` | optional page ids; when set, only those pages reach the provider. The dev Wildfire entries list each sequence's visible pages that embed a `wildfire.concord.org` interactive; the entries for Concord's staging copies (767 and 768) list the staging pages the staging ID map pairs with those of 855 and 856 |
 
 Every URL is keyed by one normalizer (`src/chat/normalize.ts`), shared by the seed, `matchAssistant` and turn routing, which is what keeps the lookup and routing in agreement. It drops leading zeros from an id, so a padded URL keys the same entry as the integer id a turn routes by.
 
