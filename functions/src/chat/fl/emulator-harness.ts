@@ -12,6 +12,7 @@ import { ChatTurn, TutorProvider, createProviderRegistry, noDeliveryRecovery } f
 import { createFlClient } from "./client";
 import { LeaseBudget } from "./lease";
 import { createForeverLearningProvider } from "./provider";
+import { createReceiptRelay } from "./receipts";
 import { FlStub } from "./stub";
 
 export const FIXTURES = path.join(__dirname, "__fixtures__");
@@ -79,13 +80,15 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
     createFlClient({ baseUrl: stub().url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: realFetch, ...opts });
 
   const depsFor = (opts: DepsOptions = {}) => {
-    const provider = createForeverLearningProvider({ client: clientFor(opts), db: db(), newBudget: opts.newBudget });
+    const client = clientFor(opts);
+    const provider = createForeverLearningProvider({ client, db: db(), newBudget: opts.newBudget });
     const deps: HandlerDeps = {
       providers: () => createProviderRegistry({
         foreverlearning: () => provider,
         openai: () => opts.openai ?? fakeOpenAI().provider,
       }),
       loadAssistants: async () => indexAssistants(opts.config ?? assistants()),
+      relayReceipt: createReceiptRelay(client, db()),
     };
     return { deps, provider };
   };

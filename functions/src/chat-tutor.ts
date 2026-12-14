@@ -19,6 +19,7 @@ import { WAKE_COLLECTION } from "./chat/drain";
 import { createFlClient } from "./chat/fl/client";
 import { CHAT_FUNCTION_TIMEOUT_S } from "./chat/fl/constants";
 import { createForeverLearningProvider } from "./chat/fl/provider";
+import { createReceiptRelay } from "./chat/fl/receipts";
 import { HandlerDeps, handleMessageCreate, handleWake } from "./chat/handle-create";
 import { createOpenAIClient } from "./chat/openai";
 import { createOpenAIProvider } from "./chat/openai-provider";
@@ -43,6 +44,10 @@ const flAssignmentId = defineString("FL_ASSIGNMENT_ID");
 
 const loadAssistants = defaultAssistantLoader();
 
+const flClient = () => createFlClient({
+  baseUrl: flBaseUrl.value(), assignmentId: flAssignmentId.value(), apiKey: flApiKey.value(),
+});
+
 const deps: HandlerDeps = {
   providers: () => createProviderRegistry({
     [DEFAULT_PROVIDER_ID]: () => createOpenAIProvider({
@@ -51,14 +56,10 @@ const deps: HandlerDeps = {
       genericText: CHAT_GENERIC_PROMPT,
       defaultAuthoringHost: authoringHost.value() || undefined,
     }),
-    [FOREVERLEARNING_PROVIDER_ID]: () => createForeverLearningProvider({
-      client: createFlClient({
-        baseUrl: flBaseUrl.value(), assignmentId: flAssignmentId.value(), apiKey: flApiKey.value(),
-      }),
-      db: admin.firestore(),
-    }),
+    [FOREVERLEARNING_PROVIDER_ID]: () => createForeverLearningProvider({ client: flClient(), db: admin.firestore() }),
   }),
   loadAssistants,
+  relayReceipt: (snap, conversation) => createReceiptRelay(flClient(), admin.firestore())(snap, conversation),
 };
 
 const LEGACY_MESSAGES = "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";

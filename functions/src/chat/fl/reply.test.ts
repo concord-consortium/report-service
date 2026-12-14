@@ -63,7 +63,7 @@ describe("toReply", () => {
         basis: { state_epoch: "5d2caa6c-f96a-4964-b253-fc0763e69f5a", state_cursor: "0" },
         steps: {
           "step-terrain": { interactive_id: "reference-interactive" },
-          "step-wind": { interactive_id: "reference-interactive" },
+          "step-wind": { interactive_id: "wind-interactive" },
         },
       },
     });

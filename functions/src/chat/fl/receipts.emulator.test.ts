@@ -1,0 +1,242 @@
+// The receipt relay against a stub ForeverLearning. Runs under `npm run test:emulator`; self-skips
+// without FIRESTORE_EMULATOR_HOST.
+import * as admin from "firebase-admin";
+
+import { clearActivityCache } from "../fetch-activity";
+import { handleMessageCreate } from "../handle-create";
+import { clearCatalogCache } from "./catalog";
+import { flHarness, serveActivities } from "./emulator-harness";
+import { FlStub, startFlStub } from "./stub";
+
+const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
+const describeEmu = HAS_EMULATOR ? describe : describe.skip;
+
+jest.setTimeout(30000);
+
+const FOCUS_BASIS = { state_epoch: "5d2caa6c-f96a-4964-b253-fc0763e69f5a", state_cursor: "0" };
+
+describeEmu("the ForeverLearning receipt relay [emulator]", () => {
+  let db: admin.firestore.Firestore;
+  let stub: FlStub;
+  let restoreFetch: () => void;
+  let receipts = 0;
+
+  beforeAll(() => {
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: "report-service-dev" });
+    }
+    db = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    stub = await startFlStub();
+    restoreFetch = serveActivities();
+  });
+
+  afterEach(async () => {
+    restoreFetch();
+    await stub.close();
+    clearActivityCache();
+    clearCatalogCache();
+  });
+
+  const { depsFor, student, replies } = flHarness(() => db, () => stub, "fl-receipt-uid");
+
+  type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
+
+  const deliveries = () => stub.requests.filter(r => r.route === "delivery");
+  const bodyOf = (r: { body: string }) => JSON.parse(r.body);
+
+  // A learner's answered message: its deps, the reply's doc id and the reply's server record.
+  const answered = async (o: Offering, sse = "replays/hosted-new-http-1.sse") => {
+    const { deps } = depsFor();
+    stub.script("chat", { sse });
+    await handleMessageCreate(await o.send(`u${receipts++}`), o.conversation, deps);
+    const [reply] = await replies(o.messagesCol);
+    const record = (await o.parentRef.collection("server").doc(`reply-${reply.id}`).get()).data() as any;
+    return { deps, replyId: reply.id, record };
+  };
+
+  // Writes a receipt doc, hands it to the trigger's handler, and returns the doc as the relay left it.
+  const receipt = async (o: Offering, deps: ReturnType<typeof depsFor>["deps"], fields: Record<string, unknown>,
+                         id = `rc${receipts++}`) => {
+    await o.messagesCol.doc(id).set({
+      ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+      activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", ...fields,
+    });
+    await handleMessageCreate(await o.messagesCol.doc(id).get(), o.conversation, deps);
+    return (await o.messagesCol.doc(id).get()).data() as any;
+  };
+
+  it("relays a message reservation and writes back mayPresent", async () => {
+    const o = student().offering("301");
+    const { deps, replyId, record } = await answered(o);
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(true);
+    expect(doc.relayedAt).toBeDefined();
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0].path).toBe(`/v1/activity-player/sessions/${record.sessionId}/delivery`);
+    expect(bodyOf(deliveries()[0])).toEqual({
+      request_id: record.requestId, component: "message", step_id: "", status: "reserved",
+      binding: { page_visit_id: "pv-receipt", interactive_id: null, basis: null },
+    });
+  });
+
+  it("relays rendered with no mayPresent, and refuses a reservation after it", async () => {
+    const o = student().offering("302");
+    const { deps, replyId } = await answered(o);
+    stub.script("delivery", { json: "probes/delivery-rendered.json" },
+      { json: "probes/delivery-reserved-after-rendered.json" });
+
+    const rendered = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" });
+    const again = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(rendered.relayedAt).toBeDefined();
+    expect(rendered.mayPresent).toBeUndefined();
+    expect(again).toMatchObject({ mayPresent: false });
+    expect(again.relayedAt).toBeDefined();
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["rendered", "reserved"]);
+  });
+
+  it.each([["unknown"], ["stale"]])("relays a final %s with no reservation before it", async status => {
+    const o = student().offering(`303-${status}`);
+    const { deps, replyId } = await answered(o);
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status, pageVisitId: "pv-final" },
+      `${replyId}-final`);
+
+    expect(doc.relayedAt).toBeDefined();
+    expect(doc.mayPresent).toBeUndefined();
+    expect(bodyOf(deliveries()[0])).toMatchObject({ status, binding: { page_visit_id: "pv-final" } });
+  });
+
+  it.each([["one after the other", false], ["at once", true]])(
+    "sends one request for a create event delivered twice, %s", async (_, atOnce) => {
+      const o = student().offering(`304-${atOnce}`);
+      const { deps, replyId } = await answered(o);
+      await o.messagesCol.doc("twice").set({
+        ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+        activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", sourceMessageId: replyId, status: "reserved",
+      });
+      const created = await o.messagesCol.doc("twice").get();
+
+      if (atOnce) {
+        await Promise.all([handleMessageCreate(created, o.conversation, deps), handleMessageCreate(created, o.conversation, deps)]);
+      } else {
+        await handleMessageCreate(created, o.conversation, deps);
+        await handleMessageCreate(created, o.conversation, deps);
+      }
+
+      expect(deliveries()).toHaveLength(1);
+      expect((await o.messagesCol.doc("twice").get()).data()).toMatchObject({ mayPresent: true });
+    });
+
+  it("binds a directive's receipt to the directive the reply recorded", async () => {
+    const o = student().offering("305");
+    const { deps, replyId } = await answered(o, "replays/hosted-interactive-http-0.sse");
+
+    await receipt(o, deps, { sourceMessageId: replyId, component: "focus-wind-direction", status: "rendered" });
+
+    expect(bodyOf(deliveries()[0])).toMatchObject({
+      component: "focus-wind-direction", step_id: "",
+      binding: { page_visit_id: "pv-receipt", interactive_id: "reference-interactive", basis: FOCUS_BASIS },
+    });
+  });
+
+  it("binds a tour step's receipt to its step's target and the tour's basis", async () => {
+    const o = student().offering("306");
+    const { deps, replyId } = await answered(o, "synthetic/tour-reply.sse");
+
+    await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", stepId: "step-wind", status: "rendered" });
+
+    expect(bodyOf(deliveries()[0])).toMatchObject({
+      component: "tour-wind", step_id: "step-wind",
+      binding: { interactive_id: "wind-interactive", basis: FOCUS_BASIS },
+    });
+  });
+
+  it("relays a whole-tour dismissal and nothing else with an empty step", async () => {
+    const o = student().offering("307");
+    const { deps, replyId } = await answered(o, "synthetic/tour-reply.sse");
+
+    const stale = await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", status: "stale" });
+    expect(deliveries()).toHaveLength(0);
+    expect(stale.relayedAt).toBeUndefined();
+
+    await receipt(o, deps, { sourceMessageId: replyId, component: "tour-wind", status: "dismissed" });
+
+    expect(deliveries()).toHaveLength(1);
+    expect(bodyOf(deliveries()[0])).toMatchObject({
+      component: "tour-wind", step_id: "", status: "dismissed",
+      binding: { interactive_id: "reference-interactive", basis: FOCUS_BASIS },
+    });
+  });
+
+  it.each([
+    ["an inherited property name", { component: "constructor" }],
+    ["a tour step that is an inherited property name", { component: "tour-wind", stepId: "__proto__" }],
+  ] as Array<[string, Record<string, unknown>]>)("refuses a reservation naming %s", async (_, names) => {
+    const o = student().offering(`313-${Object.values(names).join("")}`);
+    const { deps, replyId } = await answered(o, "synthetic/tour-reply.sse");
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved", ...names });
+
+    expect(doc.mayPresent).toBe(false);
+    expect(doc.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(0);
+  });
+
+  it("refuses a reservation that names another conversation's reply", async () => {
+    const { offering } = student();
+    const a = offering("308");
+    const b = offering("309");
+    const { replyId } = await answered(a);
+    const { deps } = await answered(b);
+    stub.requests.length = 0;
+
+    const doc = await receipt(b, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(false);
+    expect(doc.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(0);
+  });
+
+  it("ignores another student's receipt", async () => {
+    const o = student().offering("310");
+    const { deps, replyId } = await answered(o);
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved", platform_user_id: "9999" });
+
+    expect(doc.mayPresent).toBeUndefined();
+    expect(doc.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(0);
+  });
+
+  it("refuses a reservation ForeverLearning answers with an error, once", async () => {
+    const o = student().offering("311");
+    const { deps, replyId } = await answered(o);
+    stub.script("delivery", { json: "probes/refusal-403.json", status: 403 });
+
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(false);
+    expect(doc.relayedAt).toBeUndefined();
+    expect(deliveries()).toHaveLength(1);
+  });
+
+  it("relays while the conversation's lock and the class's lease are held", async () => {
+    const { classRef, offering } = student();
+    const o = offering("312");
+    const { deps, replyId } = await answered(o);
+    await o.parentRef.update({ status: "generating", lockedAt: admin.firestore.FieldValue.serverTimestamp() });
+    await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
+
+    const started = Date.now();
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(doc.mayPresent).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});

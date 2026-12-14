@@ -4,9 +4,10 @@ import * as admin from "firebase-admin";
 
 import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
-import { Conversation, inOffering, wakeConversation } from "./conversation";
+import { Conversation, inOffering, isLearnerConversation, wakeConversation } from "./conversation";
 import { RecordedDelivery } from "./delivery";
 import { DrainContext, acquireLock, processAndDrain } from "./drain";
+import { ReceiptRelay } from "./fl/receipts";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
 import { consumeControl } from "./recovery";
@@ -16,6 +17,8 @@ type Snap = admin.firestore.DocumentSnapshot;
 export interface HandlerDeps {
   providers: () => ProviderRegistry;
   loadAssistants: () => Promise<AssistantIndex>;
+  // relays a learner's receipt docs; without it, receipts start no work
+  relayReceipt?: ReceiptRelay;
 }
 
 type LockOutcome = "drained" | "busy" | "refused";
@@ -64,7 +67,7 @@ async function lockAndDrain(
 }
 
 // Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
-// order; anything else (assistant docs, receipts) starts no work.
+// order; a learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
   if (!doc) {
@@ -72,6 +75,12 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
   }
   if (!inOffering(conversation, doc)) {
     console.warn(`[chat] doc ${snap.id} names offering ${doc.resource_link_id}, not ${conversation.offeringId}; ignored`);
+    return null;
+  }
+  if (doc.kind === "receipt") {
+    if (isLearnerConversation(conversation) && deps.relayReceipt) {
+      await deps.relayReceipt(snap, conversation);
+    }
     return null;
   }
   if (doc.kind === "recovery") {
