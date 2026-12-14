@@ -1,20 +1,10 @@
-import { PermanentUnitError } from "../permanent-error";
 import { catalogPlace } from "./catalog";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { StagingIdMap, catalogIds, createStagingMapLoader } from "./staging-map";
-import { catalogFixture, stagingMapFixture } from "./test-activity";
+import { catalogFixture, codeOf, stagingMapFixture } from "./test-activity";
 
 const STAGING_LESSON = "https://authoring.lara.staging.concord.org/api/v1/activities/1533.json";
 const PRODUCTION_LESSON = "https://authoring.concord.org/api/v1/activities/14384.json";
-
-const codeOf = (fn: () => unknown) => {
-  try {
-    fn();
-  } catch (e) {
-    return e instanceof PermanentUnitError ? e.code : `not a PermanentUnitError: ${e}`;
-  }
-  return "no error";
-};
 
 describe("catalogIds", () => {
   it("translates a staging place to the catalog's IDs", () => {

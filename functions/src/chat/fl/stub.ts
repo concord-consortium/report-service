@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as http from "http";
 import { AddressInfo } from "net";
 import * as path from "path";
+import { setTimeout as sleep } from "timers/promises";
 
 // The same folder whether this runs from src under jest or from lib once built.
 const FIXTURES = path.resolve(__dirname, "..", "..", "..", "src", "chat", "fl", "__fixtures__");
@@ -56,7 +57,6 @@ const routeOf = (method: string, url: string): Route | "unknown" => {
 };
 
 const read = (rel: string) => fs.readFileSync(path.join(FIXTURES, rel), "utf8");
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export interface FlStub {
   url: string;

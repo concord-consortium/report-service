@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 
-import { FlClient } from "./client";
+import { FlClient, isRefusal } from "./client";
 import { FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { LeaseBudget, withClassLease } from "./lease";
 
@@ -56,8 +56,22 @@ export async function openClassSession(classRef: DocumentReference, client: FlCl
     return open.sessionId;
   }
   const key = open.key as string;
-  const { sessionId } = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget,
-    () => client.prepare(userId, key, SESSION_SETUP));
+  let sessionId: string;
+  try {
+    ({ sessionId } = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget,
+      () => client.prepare(userId, key, SESSION_SETUP)));
+  } catch (e) {
+    // A refused prepare was never accepted, so the next one needs a new key; any other failure may
+    // have been, so its key is kept to get the same session back.
+    if (isRefusal(e)) {
+      await db.runTransaction(async tx => {
+        if (classSessionOf(await tx.get(classRef)).prepareKey === key) {
+          tx.update(classRef, { [`${FIELD}.prepareKey`]: admin.firestore.FieldValue.delete() });
+        }
+      });
+    }
+    throw e;
+  }
   return db.runTransaction(async tx => {
     const state = classSessionOf(await tx.get(classRef));
     if (state.prepareKey === key) {

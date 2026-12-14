@@ -29,6 +29,10 @@ describe("refusalFailure", () => {
     expect(failure(500)).toMatchObject({ state: "unknown", code: "HTTP_500" });
   });
 
+  it("maps a 403 with no code to unknown HTTP_403", () => {
+    expect(failure(403)).toMatchObject({ state: "unknown", code: "HTTP_403" });
+  });
+
   it("maps a 402 with no code to retryable HTTP_402", () => {
     expect(failure(402)).toMatchObject({ state: "retryable", code: "HTTP_402" });
   });

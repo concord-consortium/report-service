@@ -56,9 +56,9 @@ const promptOf = (authoredState: string) => {
 };
 
 // Every visible question's authored prompt is kept; visible text blocks fill what is left, in
-// authored order; the page name (else "Page <n>") stands in for an empty page. Question prompts
-// come first because simulation pages, such as Wildfire's (activity 14384, pages 164319 and 164320),
-// run past 1,500 characters with their questions last, where a plain cut would drop them.
+// authored order; the page name (else "Page <n>") stands in for an empty page. Question prompts take
+// priority over text because simulation pages, such as Wildfire's (activity 14384, pages 164319 and
+// 164320), run past 1,500 characters with their questions last, where a plain cut would drop them.
 export function taskPrompt(activity: Activity, page: Page): string {
   const { orientation, body } = assemblePageContext(activity, page);
   const items = body

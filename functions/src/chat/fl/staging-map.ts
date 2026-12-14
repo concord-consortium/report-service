@@ -34,8 +34,7 @@ export interface StagingIdMap {
   activities: StagingMapActivity[];
 }
 
-// A turn's place as the Activity Player names it, and as the catalog knows it. contentSha256 is set
-// only for a translated place: the map's hash, which the catalog's must equal.
+// A turn's place as the Activity Player names it, and as the catalog knows it.
 export interface TurnPlace {
   lessonId: string;
   activityId: string;
@@ -46,6 +45,7 @@ export interface TurnPlace {
 
 export interface CatalogIds extends TurnPlace {
   taskId: string;
+  // set only for a translated place: the map's hash, which the catalog's must equal
   contentSha256?: string;
 }
 
@@ -107,3 +107,14 @@ export function createStagingMapLoader(
 
 export const firestoreStagingMapReader = (db: admin.firestore.Firestore) =>
   async () => (await db.doc(STAGING_MAP_PATH).get()).data();
+
+// The loader the deployed functions share, built on first use so firebase-admin is initialized.
+export function defaultStagingMapLoader(): () => Promise<StagingIdMap | undefined> {
+  let loader: (() => Promise<StagingIdMap | undefined>) | undefined;
+  return () => {
+    if (!loader) {
+      loader = createStagingMapLoader(firestoreStagingMapReader(admin.firestore()));
+    }
+    return loader();
+  };
+}

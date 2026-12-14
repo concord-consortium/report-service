@@ -13,6 +13,7 @@ import { createFlClient } from "./client";
 import { LeaseBudget } from "./lease";
 import { createForeverLearningProvider } from "./provider";
 import { createReceiptRelay } from "./receipts";
+import { createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
 import { FlStub } from "./stub";
 
 export const FIXTURES = path.join(__dirname, "__fixtures__");
@@ -88,7 +89,10 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
 
   const depsFor = (opts: DepsOptions = {}) => {
     const client = clientFor(opts);
-    const provider = createForeverLearningProvider({ client, db: db(), newBudget: opts.newBudget });
+    const provider = createForeverLearningProvider({
+      client, db: db(), newBudget: opts.newBudget,
+      loadStagingMap: createStagingMapLoader(firestoreStagingMapReader(db())),
+    });
     const deps: HandlerDeps = {
       providers: () => createProviderRegistry({
         foreverlearning: () => provider,

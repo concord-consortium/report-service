@@ -56,7 +56,6 @@ describe("chat", () => {
     const ids: string[] = [];
     const turn = await chat(client, ids);
     expect(turn.requestId).toMatch(/^req_2f4e/);
-    expect(turn.sessionId).toBe("fdb6bc14-0af3-4659-acfd-f3ee5530e3a3");
     expect((turn.packet as any).disposition).toBe("reply");
     expect(turn.sessionEnded).toBe(false);
     expect(ids).toEqual([turn.requestId]);

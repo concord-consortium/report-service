@@ -19,7 +19,7 @@ import { buildContext } from "./packet";
 import { toReply } from "./reply";
 import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
 import { classSessionOf, markClassSessionClosed, openClassSession } from "./session";
-import { StagingIdMap, createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
+import { StagingIdMap } from "./staging-map";
 import { validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -63,11 +63,11 @@ export interface FlProviderDeps {
   client: FlClient;
   db: admin.firestore.Firestore;
   newBudget?: () => LeaseBudget;
-  loadStagingMap?: () => Promise<StagingIdMap | undefined>;
+  loadStagingMap: () => Promise<StagingIdMap | undefined>;
 }
 
 export function createForeverLearningProvider({
-  client, db, newBudget = newLeaseBudget, loadStagingMap = createStagingMapLoader(firestoreStagingMapReader(db)),
+  client, db, newBudget = newLeaseBudget, loadStagingMap,
 }: FlProviderDeps): TutorProvider {
   // A refused session is closed only when its status says so; an active session, or a check that
   // fails or cannot be had, is blocked.
@@ -186,7 +186,7 @@ export function createForeverLearningProvider({
     };
   };
 
-  // Recovery only marks the saved reservation's resend mode and clears the delivery; the drain's next
+  // A retry only marks the saved reservation's resend mode and clears the delivery; the drain's next
   // turn resends it through processTurn, with the same checks, timeouts and failure recording as any
   // turn. A retryable refusal was never accepted, and after 409 REQUEST_FAILED the old key is
   // refused, so it gets a new key; an unknown outcome keeps its key, so ForeverLearning replays a

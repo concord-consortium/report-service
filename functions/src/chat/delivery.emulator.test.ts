@@ -324,7 +324,25 @@ describeEmu("the drain's delivery seam [emulator]", () => {
     expect((await messagesCol.doc("delivery-missing").get()).exists).toBe(false);
   });
 
-  it("starts a new provider conversation when the match changes, and again on the switch back", async () => {
+  it("keeps each provider's state across a switch to another provider and back", async () => {
+    const { conversation, parentRef, send } = await setup();
+    const fake = fakeProvider(async () => ({ reply: { userText: "fl" }, state: { fl: fake.turns.length } }));
+    const openai = fakeProvider(async () => ({ reply: { userText: "oa" }, state: { oa: openai.turns.length } }));
+    const deps = depsFor({ fake: fake.provider, openai: openai.provider });
+
+    await handleMessageCreate(await send("u1", OTHER_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u2", FAKE_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u3", OTHER_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u4", FAKE_ACTIVITY), conversation, deps);
+
+    expect(openai.turns.map(t => t.state)).toEqual([{}, { oa: 1 }]);
+    expect(fake.turns.map(t => t.state)).toEqual([{}, { fl: 1 }]);
+    const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+    expect(session).toMatchObject({ provider: "fake", assistantId: "entry-fake" });
+    expect(session.providerEntries).toEqual({ openai: null, fake: "entry-fake" });
+  });
+
+  it("continues only the last turn's provider state on a session with no providerEntries", async () => {
     const { conversation, parentRef, send } = await setup();
     await parentRef.collection("server").doc("session").set({
       provider: "openai", assistantId: null, providerState: { openai: { earlier: true }, fake: { earlier: true } },
@@ -333,15 +351,11 @@ describeEmu("the drain's delivery seam [emulator]", () => {
     const openai = fakeProvider(async () => ({ reply: { userText: "oa" }, state: { oa: 1 } }));
     const deps = depsFor({ fake: fake.provider, openai: openai.provider });
 
-    await handleMessageCreate(await send("u1", FAKE_ACTIVITY), conversation, deps);
-    await handleMessageCreate(await send("u2", OTHER_ACTIVITY), conversation, deps);
-    await handleMessageCreate(await send("u3", OTHER_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u1", OTHER_ACTIVITY), conversation, deps);
+    await handleMessageCreate(await send("u2", FAKE_ACTIVITY), conversation, deps);
 
+    expect(openai.turns.map(t => t.state)).toEqual([{ earlier: true }]);
     expect(fake.turns.map(t => t.state)).toEqual([{}]);
-    expect(openai.turns.map(t => t.state)).toEqual([{}, { oa: 1 }]);
-    const session = (await parentRef.collection("server").doc("session").get()).data() as any;
-    expect(session).toMatchObject({ provider: "openai", assistantId: null });
-    expect(session.providerState).toMatchObject({ fake: { fl: 1 }, openai: { oa: 1 } });
   });
 
   it("starts a new provider conversation when the entry changes on the same provider", async () => {

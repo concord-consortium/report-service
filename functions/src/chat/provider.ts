@@ -30,7 +30,7 @@ export interface ChatTurn {
   parent: Record<string, any>;
   // read at the start of the drain, with each earlier turn's commit applied
   session: Partial<SessionDoc>;
-  // session.providerState[the turn's provider id] ?? {}, or {} when the turn's provider or entry differs
+  // session.providerState[the turn's provider id] ?? {}, or {} when that state belongs to another entry
   // from the session's
   state: Record<string, unknown>;
   learner: LearnerContext | null;

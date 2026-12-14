@@ -15,7 +15,6 @@ export interface FlConfig {
 
 export interface CollectedTurn {
   requestId: string;
-  sessionId: string;
   // the parsed display part, not yet validated
   packet: unknown;
   sessionEnded: boolean;
@@ -184,7 +183,6 @@ export function createFlClient(config: FlConfig): FlClient {
             typeof json?.request_id === "string" ? json.request_id : undefined);
         }
 
-        let sessionId: string | undefined;
         const displays: string[] = [];
         const seen = new Set<string>();
         let sessionEnded = false;
@@ -193,9 +191,6 @@ export function createFlClient(config: FlConfig): FlClient {
             seen.add(e.type);
             if (e.type === "metadata" && typeof e.request_id === "string" && !requestId) {
               requestId = e.request_id;
-              if (typeof e.sessionId === "string") {
-                sessionId = e.sessionId;
-              }
               await onRequestId(requestId);
             } else if (e.type === "content" && e.part === "display" && typeof e.text === "string") {
               displays.push(e.text);
@@ -235,7 +230,7 @@ export function createFlClient(config: FlConfig): FlClient {
         } catch (e) {
           throw unconfirmed(requestId);
         }
-        return { requestId, sessionId: sessionId ?? "", packet, sessionEnded };
+        return { requestId, packet, sessionEnded };
       } finally {
         clearTimeout(timer);
       }

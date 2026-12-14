@@ -2,6 +2,7 @@
 // to the reply they name through that reply's server-only record. Takes neither the conversation lock
 // nor the class lease, so a receipt never waits behind a turn.
 import * as admin from "firebase-admin";
+import { setTimeout as sleep } from "timers/promises";
 
 import { Conversation } from "../conversation";
 import { learnerRef } from "../learner";
@@ -53,8 +54,6 @@ async function claim(snap: Snap): Promise<boolean> {
     return true;
   });
 }
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 // Of two receipts about the same reply, a reservation governs a final receipt about the same component,
 // and the same step unless the final receipt names none (a message's, a directive's, or a whole-tour

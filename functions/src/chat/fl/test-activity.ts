@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { parseActivityResource } from "../fetch-activity";
+import { PermanentUnitError } from "../permanent-error";
 import { Activity, Page } from "../types";
 import { ApCatalog } from "./catalog";
 import { StagingIdMap } from "./staging-map";
@@ -45,4 +46,14 @@ export const stagingActivityJson = (map: StagingIdMap, productionId: number): st
     page.id = staging ? Number(staging.staging_page_id) : 90000 + page.id;
   }
   return JSON.stringify(raw);
+};
+
+// The code a call fails with as a PermanentUnitError, "no error" when it returns, or what else it threw.
+export const codeOf = (fn: () => unknown) => {
+  try {
+    fn();
+  } catch (e) {
+    return e instanceof PermanentUnitError ? e.code : `not a PermanentUnitError: ${e}`;
+  }
+  return "no error";
 };

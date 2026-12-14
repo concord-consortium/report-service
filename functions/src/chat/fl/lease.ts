@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
+import { setTimeout as sleep } from "timers/promises";
 
 import { ChatTurnError } from "../codes";
 import { FL_LEASE_MARGIN_MS, FL_LEASE_WAIT_MS } from "./constants";
@@ -17,8 +18,6 @@ export interface LeaseBudget {
 }
 
 export const newLeaseBudget = (now = Date.now()): LeaseBudget => ({ deadline: now + FL_LEASE_WAIT_MS });
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 // Deletes the lease only while `holder` still holds it.
 async function releaseClassLease(classRef: DocumentReference, holder: string): Promise<void> {

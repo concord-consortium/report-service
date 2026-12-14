@@ -1,8 +1,7 @@
-import { PermanentUnitError } from "../permanent-error";
 import { ApCatalog } from "./catalog";
 import { betweenTurnActivity, newInterval } from "./interval";
 import { ContextInput, buildContext } from "./packet";
-import { catalogFixture, loadActivity, pageOf, stagingMapFixture } from "./test-activity";
+import { catalogFixture, codeOf, loadActivity, pageOf, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
 
 const activity = loadActivity(14384);
@@ -75,14 +74,7 @@ describe("buildContext", () => {
     ["an activity", { activityId: "99999" }],
     ["a page", { pageId: "164325" }],
   ] as Array<[string, object]>)("refuses %s the catalog does not list", (_, doc) => {
-    let error: unknown;
-    try {
-      buildContext(input({}, doc));
-    } catch (e) {
-      error = e;
-    }
-    expect(error).toBeInstanceOf(PermanentUnitError);
-    expect((error as PermanentUnitError).code).toBe("CATALOG_MISMATCH");
+    expect(codeOf(() => buildContext(input({}, doc)))).toBe("CATALOG_MISMATCH");
   });
 
   describe("on a staging page", () => {
@@ -92,15 +84,6 @@ describe("buildContext", () => {
     const staging = (overrides: Partial<ContextInput> = {}) => input({
       catalog: twoSequences(), lessonId: STAGING_LESSON, stagingMap: stagingMapFixture(), ...overrides,
     }, { activityId: "1533", pageId: "3146", activityUrl: STAGING_SEQUENCE_URL });
-    const codeOf = (fn: () => unknown) => {
-      try {
-        fn();
-      } catch (e) {
-        return e instanceof PermanentUnitError ? e.code : `not a PermanentUnitError: ${e}`;
-      }
-      return "no error";
-    };
-
     it("sends the packet the production page sends, with the turn's own page visit", () => {
       const packet = buildContext(staging());
 

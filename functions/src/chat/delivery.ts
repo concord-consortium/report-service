@@ -31,7 +31,7 @@ const newDelivery = (messageId: string, state: string, code: string, requestId?:
 
 // The session write a turn's pending delivery commits with.
 export interface DeliverySession {
-  fields: Omit<SessionDoc, "providerState">;
+  fields: Omit<SessionDoc, "providerState" | "providerEntries">;
   providerId: string;
   state: Record<string, unknown>;
 }

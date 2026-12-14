@@ -1,7 +1,7 @@
 // Runs under `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
 import * as admin from "firebase-admin";
 
-import { FlClient } from "./client";
+import { FlClient, FlRequestError } from "./client";
 import { newLeaseBudget } from "./lease";
 import { SESSION_SETUP, classSessionOf, markClassSessionClosed, openClassSession } from "./session";
 
@@ -10,8 +10,9 @@ const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(20000);
 
-// A client whose prepare answers one session per key, as ForeverLearning does.
-const fakeClient = (delayMs = 0) => {
+// A client whose prepare answers one session per key, as ForeverLearning does, after throwing each of
+// `failures` in turn.
+const fakeClient = (delayMs = 0, failures: Error[] = []) => {
   const keys: string[] = [];
   const sessions = new Map<string, string>();
   const client = {
@@ -19,6 +20,10 @@ const fakeClient = (delayMs = 0) => {
       keys.push(key);
       expect(setup).toBe(SESSION_SETUP);
       await new Promise(resolve => setTimeout(resolve, delayMs));
+      const failure = failures.shift();
+      if (failure) {
+        throw failure;
+      }
       if (!sessions.has(key)) {
         sessions.set(key, `session-${sessions.size + 1}`);
       }
@@ -51,6 +56,25 @@ describeEmu("the class's ForeverLearning session [emulator]", () => {
     const fake = fakeClient();
     expect(await openClassSession(ref, fake.client, "ap-1", newLeaseBudget())).toBe("open-1");
     expect(fake.keys).toEqual([]);
+  });
+
+  it("prepares under a new key after a refused prepare", async () => {
+    const ref = await classDoc();
+    const fake = fakeClient(0, [new FlRequestError("refused", 402)]);
+    await expect(openClassSession(ref, fake.client, "ap-1", newLeaseBudget())).rejects.toThrow("refused");
+    expect((await stateOf(ref)).prepareKey).toBeUndefined();
+    expect(await openClassSession(ref, fake.client, "ap-1", newLeaseBudget())).toBe("session-1");
+    expect(fake.keys).toHaveLength(2);
+    expect(fake.keys[1]).not.toBe(fake.keys[0]);
+  });
+
+  it("prepares under the same key after a prepare that timed out", async () => {
+    const ref = await classDoc();
+    const fake = fakeClient(0, [new FlRequestError("timed out")]);
+    await expect(openClassSession(ref, fake.client, "ap-1", newLeaseBudget())).rejects.toThrow("timed out");
+    expect(await openClassSession(ref, fake.client, "ap-1", newLeaseBudget())).toBe("session-1");
+    expect(fake.keys).toHaveLength(2);
+    expect(fake.keys[1]).toBe(fake.keys[0]);
   });
 
   it("prepares a session for a class with none and stores it", async () => {

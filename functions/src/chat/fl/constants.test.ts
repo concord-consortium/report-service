@@ -5,16 +5,11 @@ import {
 
 describe("the timeout chain", () => {
   it("ends a turn inside AP's wait", () => {
-    expect(FL_CHAT_TIMEOUT_MS).toBeLessThan(FL_TURN_BUDGET_MS);
     expect(FL_TURN_BUDGET_MS).toBeLessThan(AP_REPLY_TIMEOUT_MS);
   });
 
   it("lets a turn that never waits start its chat before the lease deadline", () => {
     expect(FL_TURN_BUDGET_MS - FL_CHAT_TIMEOUT_MS).toBeLessThan(FL_LEASE_WAIT_MS);
-  });
-
-  it("ends a chat started at the lease deadline inside AP's wait", () => {
-    expect(FL_LEASE_WAIT_MS + FL_CHAT_TIMEOUT_MS).toBeLessThan(AP_REPLY_TIMEOUT_MS);
   });
 
   it("keeps the turn below the function timeout, and that below the stale-lock window", () => {

@@ -19,7 +19,7 @@ import { PermanentUnitError } from "./permanent-error";
 import { ChatUnit, ProviderRegistry, RecoveryDisposition, TutorProvider } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
-import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
+import { SessionDoc, addServerDocWrites, addSessionWrite, providerStateFor, readSession, sessionRef } from "./session";
 
 // One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
 // kind filtered out in JS) can carry a later timestamp than still-queued older messages, so during a deep
@@ -144,6 +144,18 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
     return q;
   };
+  // Recovery controls only, so a held queue's backlog of logs is never read while finding them.
+  const controlsAfterQuery = (cursor: MsgSnap | null) => {
+    let q: admin.firestore.Query = messagesCol
+      .where("kind", "==", "recovery")
+      .orderBy("createdAt")
+      .orderBy(FieldPath.documentId())
+      .limit(DRAIN_BATCH);
+    if (cursor) {
+      q = q.startAfter(cursor);
+    }
+    return q;
+  };
   // A recovery control is pending until consumed, so one written while another invocation held the
   // lock is taken in order by the drain that holds it.
   const isPending = (d: MsgSnap) => {
@@ -243,9 +255,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // run: each is taken in order from behind the held turns, until one clears the delivery.
   let parentHeld: Record<string, any> = p0;
   let scan = lastSnap;
+  let heldSteps = 0;
   while (parentHeld.delivery) {
-    const window = await afterCursorQuery(scan).get();
-    const control = window.docs.find(d => d.get("kind") === "recovery" && d.get("processedAt") === undefined);
+    if (heldSteps++ >= MAX_DRAIN_SKIPS) {
+      await handOff(ctx);
+      return;
+    }
+    const window = await controlsAfterQuery(scan).get();
+    const control = window.docs.find(d => d.get("processedAt") === undefined);
     if (control) {
       if (owned(control)) {
         if (await recover(control) === "accepted") {
@@ -422,12 +439,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
       const learnerNow = learnerPath ? await loadLearner() : null;
       const parentNow = (await parentRef.get()).data() ?? {};
-      // A changed match starts a new provider conversation; the stored transcript continues.
-      const matchChanged = session.provider !== providerId
-        || (session.assistantId ?? null) !== (assistant?.id ?? null);
       calledProviderId = providerId;
       providerTurns++;
-      const turnState = matchChanged ? {} : session.providerState?.[providerId] ?? {};
+      // A provider's state continues while its entry does; the stored transcript always continues.
+      const turnState = providerStateFor(session, providerId, assistant?.id ?? null);
       const deliverySession: DeliverySession = {
         fields: { ...sessionIdentity(conversation), owner, assistantId: assistant?.id ?? null, provider: providerId },
         providerId,
@@ -530,13 +545,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         writeBatch.set(serverCol.doc(`reply-${replyRef.id}`), turnResult.replyRecord);
       }
     }
-    for (const [id, data] of Object.entries(turnResult.serverDocs ?? {})) {
-      if (data) {
-        writeBatch.set(serverCol.doc(id), data);
-      } else {
-        writeBatch.delete(serverCol.doc(id));
-      }
-    }
+    addServerDocWrites(writeBatch, parentRef, turnResult.serverDocs);
     if (turnResult.resolvesNotice) {
       const noticeRef = messagesCol.doc(turnResult.resolvesNotice.noticeId);
       if ((await noticeRef.get()).exists) {

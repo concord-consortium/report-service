@@ -6,7 +6,7 @@ import { LearnerDoc } from "./learner";
 import { pickOwnerFields } from "./owner";
 import { RecoveryDisposition, RecoveryEffects, RecoveryResult } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
-import { SessionDoc, providerStateWrite, sessionRef } from "./session";
+import { SessionDoc, addServerDocWrites, providerStateWrite, sessionRef } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type Snap = admin.firestore.DocumentSnapshot;
@@ -71,14 +71,7 @@ function writeEffects(tx: Transaction, control: Snap, parentRef: DocumentReferen
   if (Object.keys(parentFields).length > 0) {
     tx.set(parentRef, parentFields, { merge: true });
   }
-  for (const [id, data] of Object.entries(effects.serverDocs ?? {})) {
-    const ref = parentRef.collection("server").doc(id);
-    if (data) {
-      tx.set(ref, data);
-    } else {
-      tx.delete(ref);
-    }
-  }
+  addServerDocWrites(tx, parentRef, effects.serverDocs);
   if (effects.resolveNotice && notice?.exists) {
     tx.update(notice.ref, { resolved: true, resolution: effects.resolveNotice.resolution });
   }

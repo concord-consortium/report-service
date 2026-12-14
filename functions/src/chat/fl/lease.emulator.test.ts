@@ -1,5 +1,6 @@
 // Runs under `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
 import * as admin from "firebase-admin";
+import { setTimeout as sleep } from "timers/promises";
 
 import { ChatTurnError } from "../codes";
 import { newLeaseBudget, withClassLease } from "./lease";
@@ -8,8 +9,6 @@ const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(20000);
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 describeEmu("the class session lease [emulator]", () => {
   let db: admin.firestore.Firestore;

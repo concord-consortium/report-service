@@ -163,6 +163,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect(await replies(a.messagesCol)).toHaveLength(2);
     expect(await replies(b.messagesCol)).toHaveLength(1);
+    expect(stub.requests.map(r => r.route)).toEqual(["chat", "chat"]);
     const spans = stub.requests.map(r => [r.start, r.end as number]).sort((x, y) => x[0] - y[0]);
     for (let i = 1; i < spans.length; i++) {
       expect(spans[i][0]).toBeGreaterThanOrEqual(spans[i - 1][1]);

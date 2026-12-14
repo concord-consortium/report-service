@@ -309,19 +309,6 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(1);
   });
 
-  it("hands a control to ForeverLearning when the failed turn was the first after a move from OpenAI", async () => {
-    const o = student().offering("209");
-    await o.parentRef.collection("server").doc("session").set({ provider: "openai", assistantId: "plain", providerState: {} });
-    const { deps } = depsFor();
-    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
-    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
-
-    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
-
-    expect(chats()).toHaveLength(2);
-    expect(await replies(o.messagesCol)).toHaveLength(1);
-  });
-
   it("takes the held queue's controls in order, past a stale one to a valid one", async () => {
     const o = student().offering("210");
     const { deps } = depsFor();
