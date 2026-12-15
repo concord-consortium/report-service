@@ -111,7 +111,11 @@ export async function consumeControl(control: Snap, disposition: RecoveryDisposi
       writeEffects(tx, fresh, parentRef, effects, past, notice);
       if (effects.clearDelivery) {
         const resend = effects.resendMessageId && providerId
-          ? { messageId: effects.resendMessageId, provider: providerId } : FieldValue.delete();
+          ? {
+            messageId: effects.resendMessageId, provider: providerId,
+            ...(effects.resendNoticeId ? { noticeId: effects.resendNoticeId } : {}),
+          }
+          : FieldValue.delete();
         tx.set(sessionRef(parentRef), { resend }, { mergeFields: ["resend"] });
       }
     }

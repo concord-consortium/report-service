@@ -93,6 +93,8 @@ export interface RecoveryEffects {
   serverDocs?: Record<string, Record<string, unknown> | null>;
   // the message the drain resends through this provider, whatever its activity's entry is by then
   resendMessageId?: string;
+  // the delivery notice that resend's reply resolves
+  resendNoticeId?: string;
 }
 
 export interface RecoveryResult {

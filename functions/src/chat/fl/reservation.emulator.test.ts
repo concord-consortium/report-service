@@ -100,12 +100,12 @@ describeEmu("the request reservation [emulator]", () => {
     const ref = freshRef();
     await reserve(ref, ["u1"], () => input());
     await noteRequestId(ref, "req_1");
-    await ref.update({ resend: "new_key", noticeId: "delivery-d1" });
+    await ref.update({ resend: "new_key" });
 
     const renewed = await renewKey(ref);
 
     expect(renewed.key).not.toBe("k1");
-    expect(renewed).toMatchObject({ bodyJson: "{\"prompt\":\"hi\"}", resend: "same_key", noticeId: "delivery-d1" });
+    expect(renewed).toMatchObject({ bodyJson: "{\"prompt\":\"hi\"}", resend: "same_key" });
     expect(renewed.requestId).toBeUndefined();
     const saved = (await ref.get()).data();
     expect(saved).toEqual(renewed);

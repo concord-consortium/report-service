@@ -203,13 +203,15 @@ export function createForeverLearningProvider({
     if (collected.sessionEnded) {
       await markClassSessionClosed(classRef, sessionId);
     }
+    const resent = turn.session.resend;
+    const lastId = turn.unit.docs[turn.unit.docs.length - 1].id;
     return {
       reply,
       state: { ...sent, sessionId, interval: acceptInterval(sent.interval, accepted) },
       replyRecord: record,
       serverDocs: { request: null },
-      ...(reservation.resend && reservation.noticeId
-        ? { resolvesNotice: { noticeId: reservation.noticeId, resolution: "recovered" as const } }
+      ...(resent?.noticeId && resent.messageId === lastId
+        ? { resolvesNotice: { noticeId: resent.noticeId, resolution: "recovered" as const } }
         : {}),
     };
   };
@@ -233,12 +235,12 @@ export function createForeverLearningProvider({
       // An unknown outcome may have been committed, so only its saved request may go again. Without
       // one, the retry leaves a request with no body, which the resend refuses as damaged (blocked)
       // instead of building and charging a new one.
-      const request = saved ? { ...saved, resend, noticeId }
-        : resend === "same_key" ? { version: 1, sourceIds: [delivery.messageId], resend, noticeId } : null;
+      const request = saved ? { ...saved, resend }
+        : resend === "same_key" ? { version: 1, sourceIds: [delivery.messageId], resend } : null;
       return {
         disposition: "accepted",
         effects: {
-          clearDelivery: true, resendMessageId: delivery.messageId,
+          clearDelivery: true, resendMessageId: delivery.messageId, resendNoticeId: noticeId,
           ...(request ? { serverDocs: { request } } : {}),
         },
       };

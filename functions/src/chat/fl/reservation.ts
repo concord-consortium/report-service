@@ -22,8 +22,6 @@ export interface Reservation {
   requestId?: string;
   // set by recovery: resend the saved body under its own key, or under a new one
   resend?: "same_key" | "new_key";
-  // the notice of the failure being retried, set by recovery
-  noticeId?: string;
 }
 
 export type ReservationInput = Omit<Reservation, "version" | "sourceIds" | "bodyHash">;

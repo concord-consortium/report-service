@@ -332,6 +332,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
     expect(await replies(o.messagesCol)).toHaveLength(1);
     expect((await parentOf(o)).delivery).toBeUndefined();
+    expect(await notices(o)).toEqual([expect.objectContaining({ resolved: true, resolution: "recovered" })]);
   });
 
   const holdLease = (classRef: admin.firestore.DocumentReference) =>

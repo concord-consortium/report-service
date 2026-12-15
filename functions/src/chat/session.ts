@@ -28,6 +28,7 @@ export interface SessionDoc {
 export interface Resend {
   messageId: string;
   provider: string;
+  noticeId?: string;
 }
 
 export interface DeliveryProvider {
