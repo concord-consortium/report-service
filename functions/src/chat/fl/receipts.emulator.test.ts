@@ -579,6 +579,30 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
       expect((await receiptTrackRef(ref).get()).exists).toBe(false);
     });
 
+    it("starts no dead reservation for a held final once its invocation is past its window", async () => {
+      const o = student().offering("339");
+      const { replyId } = await answered(o);
+      const { deps } = depsFor({ deadRelayWindowMs: 1_000 });
+      const final = await leftBehind(o, `${replyId}-final`, { sourceMessageId: replyId, status: "rendered" });
+      await receiptTrackRef(final).update({ relaySince: admin.firestore.Timestamp.fromMillis(Date.now() - STALE_LOCK_MS - 5000) });
+      const r1 = await leftBehind(o, `${replyId}-r1`,
+        { sourceMessageId: replyId, status: "reserved", relayingAt: longAgo(), pageVisitId: "pv-r1" });
+      const r2 = await leftBehind(o, `${replyId}-r2`,
+        { sourceMessageId: replyId, status: "reserved", relayingAt: longAgo(), pageVisitId: "pv-r2" });
+      stub.script("delivery", { json: "probes/delivery-reserved.json", delayMs: 1_500 });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries().map(r => bodyOf(r).binding.page_visit_id)).toEqual(["pv-r1"]);
+      expect((await r1.get()).get("mayPresent")).toBe(true);
+      expect((await r2.get()).get("mayPresent")).toBeUndefined();
+      expect((await final.get()).get("relayedAt")).toBeUndefined();
+      expect((await receiptTrackRef(r2).get()).exists).toBe(true);
+      expect((await receiptTrackRef(final).get()).exists).toBe(true);
+      await receiptTrackRef(r2).delete();
+      await receiptTrackRef(final).delete();
+    });
+
     it("never claims a final receipt given up as not relayed", async () => {
       const o = student().offering("338");
       const { deps, replyId } = await answered(o);
