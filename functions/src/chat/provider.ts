@@ -30,22 +30,41 @@ export interface ChatTurn {
   parent: Record<string, any>;
   // read at the start of the drain, with each earlier turn's commit applied
   session: Partial<SessionDoc>;
-  // session.providerState[the turn's provider id] ?? {}
+  // session.providerState[the turn's provider id] ?? {}, or {} when that state belongs to another entry
+  // from the session's
   state: Record<string, unknown>;
   learner: LearnerContext | null;
+  // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known
+  markPending(requestId?: string): Promise<void>;
 }
 
 export interface Highlight {
   label: string;
+  op?: "highlight" | "focus";
+}
+
+export interface Reply {
+  userText: string | null;
+  highlights?: Highlight[];
+  // the client reserves the reply with the provider before showing it
+  needsReservation?: boolean;
+  // kept in the transcript, never shown as a new message
+  historyOnly?: boolean;
 }
 
 export interface TurnResult {
   // null: no assistant doc
-  reply: { userText: string | null; highlights?: Highlight[] } | null;
+  reply: Reply | null;
   // replaces session.providerState[the turn's provider id]
   state: Record<string, unknown>;
   // replaces the class doc's providerState[the turn's provider id] when present; last writer wins across a class's offerings
   learnerState?: Record<string, unknown>;
+  // written beside the session doc as server/reply-<assistant doc id>, in the reply's commit
+  replyRecord?: Record<string, unknown>;
+  // server-only docs under {parentPath}/server/ to set (a map) or delete (null), in the same commit
+  serverDocs?: Record<string, Record<string, unknown> | null>;
+  // the delivery notice a recovered turn's reply resolves
+  resolvesNotice?: { noticeId: string; resolution: "recovered" };
 }
 
 export interface RecoveryRequest {
@@ -60,10 +79,30 @@ export interface RecoveryRequest {
 
 export type RecoveryDisposition = "accepted" | "stale_or_invalid";
 
+// What an accepted control changes besides provider state, written in the transaction that consumes
+// the control, so a redelivered control changes nothing twice.
+export interface RecoveryEffects {
+  // delete the parent's delivery, so the drain's fence lets the queue run
+  clearDelivery?: boolean;
+  // move the cursor past this message, consuming the failed turn
+  advancePastMessageId?: string;
+  resolveNotice?: { noticeId: string; resolution: "continued" };
+  // write a resolved new_session notice placed at the control's activity and page
+  newSessionNotice?: boolean;
+  // {parent}/server docs by id: data to set, or null to delete
+  serverDocs?: Record<string, Record<string, unknown> | null>;
+  // the message the drain resends through this provider, whatever its activity's entry is by then
+  resendMessageId?: string;
+  // the delivery notice that resend's reply resolves
+  resendNoticeId?: string;
+}
+
 export interface RecoveryResult {
   disposition: RecoveryDisposition;
   state?: Record<string, unknown>;
   learnerState?: Record<string, unknown>;
+  // applied only when the disposition is "accepted"
+  effects?: RecoveryEffects;
 }
 
 export interface TutorProvider {

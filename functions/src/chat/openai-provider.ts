@@ -102,7 +102,8 @@ export function createOpenAIProvider(args: {
   const { openai, model, genericText, defaultAuthoringHost } = args;
 
   // An anonymous or old-path parent may hold its page's conversationId and promptInstalled. Used when
-  // the session doc has none for the page, and moved there by the next successful turn.
+  // the session doc has none for the page; the next successful turn's commit moves them there, deleting
+  // them from the parent.
   const legacyState = (turn: ChatTurn): Partial<OpenAIPageState> => {
     if (isLearnerConversation(turn.conversation)) {
       return {};

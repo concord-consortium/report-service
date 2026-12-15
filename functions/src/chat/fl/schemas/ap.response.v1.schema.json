@@ -1,0 +1,448 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "ap.response_packet.v1"
+    },
+    "disposition": {
+      "enum": [
+        "reply",
+        "no_reply"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "requested_help",
+        "learner_question",
+        "useful_intervention",
+        "no_intervention_needed",
+        "session_closeout"
+      ]
+    },
+    "learner_message": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "format": {
+              "const": "text_bold"
+            }
+          },
+          "required": [
+            "text",
+            "format"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "directives": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "directive_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "tier": {
+                "const": "observe"
+              },
+              "basis": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "state_epoch": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "state_cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  }
+                },
+                "required": [
+                  "state_epoch",
+                  "state_cursor"
+                ]
+              },
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "minItems": 1,
+                "maxItems": 8
+              },
+              "op": {
+                "enum": [
+                  "highlight",
+                  "focus"
+                ]
+              },
+              "target": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "interactive_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "target_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "interactive_id",
+                  "target_id"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "directive_id",
+              "tier",
+              "basis",
+              "evidence_refs",
+              "op",
+              "target",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "directive_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "tier": {
+                "const": "observe"
+              },
+              "basis": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "state_epoch": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "state_cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  }
+                },
+                "required": [
+                  "state_epoch",
+                  "state_cursor"
+                ]
+              },
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "minItems": 1,
+                "maxItems": 8
+              },
+              "op": {
+                "const": "tour"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "step_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "target": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "interactive_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "target_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      },
+                      "required": [
+                        "interactive_id",
+                        "target_id"
+                      ]
+                    },
+                    "caption": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "advance": {
+                      "const": "learner_next"
+                    }
+                  },
+                  "required": [
+                    "step_id",
+                    "target",
+                    "caption",
+                    "advance"
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 8
+              }
+            },
+            "required": [
+              "directive_id",
+              "tier",
+              "basis",
+              "evidence_refs",
+              "op",
+              "steps"
+            ]
+          }
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 4
+    },
+    "in_reply_to": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client_request_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "investigation_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "page_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trigger_kind": {
+          "enum": [
+            "learner_text",
+            "learner_help",
+            "system_event",
+            "session_closeout"
+          ]
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "learner_text",
+                    "learner_help",
+                    "system_event"
+                  ]
+                },
+                "origin": {
+                  "enum": [
+                    "chat",
+                    "interactive",
+                    "activity_player"
+                  ]
+                },
+                "target": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "interactive_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "target_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  },
+                  "required": [
+                    "interactive_id",
+                    "target_id"
+                  ]
+                },
+                "opportunity_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "kind",
+                "origin"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accepted_activity": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "capture_epoch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "to_revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20
+                }
+              },
+              "required": [
+                "capture_epoch",
+                "to_revision"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "client_request_id",
+        "investigation_id",
+        "page_id",
+        "trigger_kind",
+        "trigger",
+        "accepted_activity"
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {
+          "enum": [
+            "chat",
+            "interactive",
+            "none"
+          ]
+        },
+        "page_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interactive_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "const": "history_only"
+        }
+      },
+      "required": [
+        "surface",
+        "page_id",
+        "interactive_id",
+        "fallback"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "disposition",
+    "reason",
+    "learner_message",
+    "directives",
+    "in_reply_to",
+    "delivery"
+  ]
+}

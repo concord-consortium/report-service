@@ -1,0 +1,12 @@
+data: {"type":"metadata","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","request_id":"req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"requested_help\",\"learner_message\":{\"format\":\"text_bold\",\"text\":\"I can help you find it. In the Wildfire Explorer, look for the **Terrain Setup** button in the model controls.\\n\\nClick **Terrain Setup** to open the settings for wind speed and direction. Then adjust the wind speed, place sparks in the zones, and run the model.\"},\"directives\":[],\"in_reply_to\":{\"client_request_id\":\"69dfae5f-27aa-4af7-9a8e-420522ad431d\",\"investigation_id\":\"523c24e2-ba5f-400d-9eda-72d143555bae\",\"page_id\":\"164363\",\"trigger_kind\":\"learner_text\",\"trigger\":{\"kind\":\"learner_text\",\"origin\":\"chat\"},\"accepted_activity\":{\"capture_epoch\":\"5d2caa6c-f96a-4964-b253-fc0763e69f5a\",\"to_revision\":\"0\"}},\"delivery\":{\"surface\":\"chat\",\"page_id\":\"164363\",\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":0,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"done","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","stopReason":"end_turn","commercial":{"request_id":"req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

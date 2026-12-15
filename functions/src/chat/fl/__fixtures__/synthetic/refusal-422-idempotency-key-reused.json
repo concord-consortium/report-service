@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "IDEMPOTENCY_KEY_REUSED",
+  "message": "Idempotency key reused",
+  "request_id": "req_synthetic_idempotency_key_reused"
+}

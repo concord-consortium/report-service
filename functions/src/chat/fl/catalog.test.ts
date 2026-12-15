@@ -1,0 +1,68 @@
+import { ApCatalog, cachedCatalog, catalogPlace, clearCatalogCache } from "./catalog";
+import { catalogFixture, codeOf } from "./test-activity";
+
+const catalog = catalogFixture();
+
+
+describe("catalogPlace", () => {
+  it("finds the activity, page and page task", () => {
+    const place = catalogPlace(catalog, "14384", "164319");
+    expect(place.activity.activity_id).toBe("14384");
+    expect(place.page.page_id).toBe("164319");
+    expect(place.taskId).toBe("page:164319");
+  });
+
+  it("refuses an activity, a page or a page task the catalog does not list", () => {
+    expect(codeOf(() => catalogPlace(catalog, "99999", "164319"))).toBe("CATALOG_MISMATCH");
+    expect(codeOf(() => catalogPlace(catalog, "14384", "164325"))).toBe("CATALOG_MISMATCH");
+    const noTask: ApCatalog = JSON.parse(JSON.stringify(catalog));
+    const page = noTask.registry.activities.find(a => a.activity_id === "14384")!.pages.find(p => p.page_id === "164319")!;
+    page.task_ids = page.task_ids.filter(t => t !== "page:164319");
+    expect(page.task_ids.length).toBeGreaterThan(0);
+    expect(codeOf(() => catalogPlace(noTask, "14384", "164319"))).toBe("CATALOG_MISMATCH");
+    const noSequence: ApCatalog = JSON.parse(JSON.stringify(catalog));
+    noSequence.registry.activities.find(a => a.activity_id === "14384")!.sequence_ids = [];
+    expect(codeOf(() => catalogPlace(noSequence, "14384", "164319"))).toBe("CATALOG_MISMATCH");
+  });
+
+  it("refuses a catalog whose activity or page is missing its lists", () => {
+    for (const damage of [
+      (a: any) => { delete a.pages; },
+      (a: any) => { delete a.sequence_ids; },
+      (a: any) => { delete a.pages.find((p: any) => p.page_id === "164319").task_ids; },
+    ]) {
+      const damaged: ApCatalog = JSON.parse(JSON.stringify(catalog));
+      damage(damaged.registry.activities.find(a => a.activity_id === "14384"));
+      expect(codeOf(() => catalogPlace(damaged, "14384", "164319"))).toBe("CATALOG_MISMATCH");
+    }
+  });
+});
+
+describe("cachedCatalog", () => {
+  beforeEach(clearCatalogCache);
+
+  it("reads a session's catalog once", async () => {
+    const read = jest.fn(async () => catalog);
+    expect(await cachedCatalog("s1", read)).toBe(catalog);
+    expect(await cachedCatalog("s1", read)).toBe(catalog);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps at most 50 sessions, dropping the oldest", async () => {
+    for (let i = 0; i < 51; i++) {
+      await cachedCatalog(`s${i}`, async () => catalog);
+    }
+    const read = jest.fn(async () => catalog);
+    await cachedCatalog("s50", read);
+    expect(read).not.toHaveBeenCalled();
+    await cachedCatalog("s0", read);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches nothing when the read fails", async () => {
+    await expect(cachedCatalog("s1", async () => { throw new Error("down"); })).rejects.toThrow("down");
+    const read = jest.fn(async () => catalog);
+    await cachedCatalog("s1", read);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});

@@ -2,8 +2,7 @@
 
 // Serves activities from a stub instead of the network and records each fetched URL. `pageIds` maps an
 // activity id to its page ids; a URL whose activity is not listed gets the first entry's pages. A
-// `status` other than 200 answers every fetch with that error status and an empty HTML body. The jest
-// env has no AbortController, which fetchWithGuards needs, so a no-op one is provided.
+// `status` other than 200 answers every fetch with that error status and an empty HTML body.
 export const stubActivityFetch = (
   pageIds: string | Record<string, Array<string | number>>, opts: { status?: number } = {}
 ) => {
@@ -12,10 +11,7 @@ export const stubActivityFetch = (
   const fallback = Object.values(byActivity)[0] ?? [];
   const urls: string[] = [];
   const g = global as any;
-  const restore = { fetch: g.fetch, AbortController: g.AbortController };
-  if (!g.AbortController) {
-    g.AbortController = class { public signal = undefined; public abort() { /* no-op */ } };
-  }
+  const restore = g.fetch;
   g.fetch = async (url: string) => {
     urls.push(url);
     if (status !== 200) {
@@ -31,8 +27,7 @@ export const stubActivityFetch = (
     };
   };
   const restoreFetch = () => {
-    g.fetch = restore.fetch;
-    g.AbortController = restore.AbortController;
+    g.fetch = restore;
   };
   return Object.assign(restoreFetch, { urls });
 };

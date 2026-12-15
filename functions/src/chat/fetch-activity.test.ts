@@ -1,19 +1,5 @@
-/**
- * @jest-environment node
- */
-// Fetch-hardening unit tests — pure, no emulator/network (global.fetch is stubbed).
-//
-// The deployed function runs on Node 22, which provides fetch / AbortController / TextEncoder /
-// TextDecoder as globals. The jest-24 sandbox predates them, so polyfill the ones the code-under-test
-// touches (fetch itself is stubbed per-test; the trivial AbortController is enough since the stub
-// ignores the abort signal). TextEncoder/Decoder come from Node's `util`.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-import { TextEncoder as NodeTextEncoder, TextDecoder as NodeTextDecoder } from "util";
-const g = global as any;
-g.TextEncoder = g.TextEncoder ?? NodeTextEncoder;
-g.TextDecoder = g.TextDecoder ?? NodeTextDecoder;
-g.AbortController = g.AbortController ?? class { public signal = {}; public abort() { /* no-op */ } };
-
+// Fetch-hardening unit tests: pure, no emulator or network. The test environment
+// (test-env/node22-environment.js) supplies Node 22's fetch, which each test replaces with a stub.
 import {
   AUTHORING_HOSTS,
   FETCH_TIMEOUT_MS,

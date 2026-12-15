@@ -1,0 +1,15 @@
+{
+  "schema": "ap.delivery_receipt.v1",
+  "session_id": "8f6c2278-3f90-4dea-ad01-e11090c2e01c",
+  "status": "reserved",
+  "binding": {
+    "basis": null,
+    "page_visit_id": "pv-2bb881560e95",
+    "interactive_id": null
+  },
+  "step_id": "",
+  "component": "message",
+  "receipt_id": "5d61aece-5c3f-4511-a933-02c28f8bf856",
+  "request_id": "req_464e1c44447b1103a6cbe7108326e1d3dba21c575f52154ca86661af770b787f",
+  "may_present": true
+}

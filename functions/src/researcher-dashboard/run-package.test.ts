@@ -1,6 +1,3 @@
-/**
- * @jest-environment node
- */
 import http from "http"
 import express from "express"
 import { AddressInfo } from "net"

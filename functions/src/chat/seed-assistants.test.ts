@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { clearActivityCache } from "./fetch-activity";
-import { FetchJson, buildAssistantConfig } from "./seed-assistants";
+import { FetchJson, SeedInput, buildAssistantConfig } from "./seed-assistants";
 import { stubActivityFetch } from "./test-helpers";
 
 const HOST = "authoring.concord.org";
@@ -151,17 +151,20 @@ describe("buildAssistantConfig", () => {
     expect(doc.resources).toEqual([]);
   });
 
+  const committed = () => JSON.parse(fs.readFileSync(path.join(__dirname, "../../chat-assistants.json"), "utf8"));
+
   it("builds the checked-in dev entries against recorded sequences 855 and 856", async () => {
-    const file = JSON.parse(fs.readFileSync(path.join(__dirname, "../../chat-assistants.json"), "utf8"));
+    const file = committed();
     expect(Object.keys(file).sort()).toEqual(["report-service-dev", "report-service-pro"]);
-    const dev = file["report-service-dev"];
-    expect(dev).toHaveLength(2);
+    expect(file["report-service-dev"].map((e: SeedInput) => e.id))
+      .toEqual(["wildfire-855", "wildfire-856", "wildfire-767", "wildfire-768"]);
     expect(file["report-service-pro"]).toEqual([]);
-    for (const e of dev) {
+    for (const e of file["report-service-dev"]) {
       expect(e).toMatchObject({
         provider: "foreverlearning", view: "page", studentCanChooseView: false, forwardLogsWhileClosed: true,
       });
     }
+    const dev = file["report-service-dev"].slice(0, 2);
     const fixture = (n: number) =>
       JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/sequence-${n}.json`), "utf8"));
     const fetchJson = serving({
@@ -177,5 +180,28 @@ describe("buildAssistantConfig", () => {
       ...[14383, 14384, 14385, 14386, 14387].map(id => `${HOST}/activities/${id}`),
     ]);
     expect(doc.resources.filter(r => r.assistantId === "wildfire-856")).toHaveLength(6);
+  });
+
+  it("gives each staging copy's dev entry the staging pages the ID map pairs with its production entry's", () => {
+    const map = JSON.parse(fs.readFileSync(path.join(__dirname, "../../fl-staging-id-map.json"), "utf8"));
+    const stagingPage = new Map<string, string>();
+    for (const a of map.activities) {
+      for (const p of a.pages) {
+        stagingPage.set(p.page_id, p.staging_page_id);
+      }
+    }
+    const dev: SeedInput[] = committed()["report-service-dev"];
+    const byId = new Map(dev.map(e => [e.id, e]));
+    expect(map.sequences).toHaveLength(2);
+    for (const { sequence_id: production, staging_sequence_id: staging } of map.sequences) {
+      const prod = byId.get(`wildfire-${production}`) as SeedInput;
+      const copy = byId.get(`wildfire-${staging}`) as SeedInput;
+      expect(copy.sequenceUrls).toEqual([`https://authoring.lara.staging.concord.org/api/v1/sequences/${staging}.json`]);
+      expect(copy.pageIds).toHaveLength((prod.pageIds as number[]).length);
+      expect(copy.pageIds).toEqual((prod.pageIds as number[]).map(id => Number(stagingPage.get(String(id)))));
+      const { id: _p, sequenceUrls: _ps, pageIds: _pp, ...prodRest } = prod;
+      const { id: _c, sequenceUrls: _cs, pageIds: _cp, ...copyRest } = copy;
+      expect(copyRest).toEqual(prodRest);
+    }
   });
 });

@@ -1,0 +1,12 @@
+data: {"type":"metadata","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","request_id":"req_62f3fa3c56cbcfe52b55acde20d8c215c131c930194e2505af32a3a824a5f488"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"learner_question\",\"learner_message\":{\"format\":\"text_bold\",\"text\":\"You’re looking for the wind-direction control in the model. It is named **Wind direction**.\\n\\nOpen **Terrain Setup**, go to its second page, and use the **Wind direction** control to rotate the arrow. Then run the model to observe how the fire spreads.\"},\"directives\":[{\"directive_id\":\"focus-wind-direction\",\"tier\":\"observe\",\"basis\":{\"state_epoch\":\"5d2caa6c-f96a-4964-b253-fc0763e69f5a\",\"state_cursor\":\"0\"},\"evidence_refs\":[\"page 164363 task 375087\",\"current task asks how wind speed affects wildfire spread\"],\"op\":\"focus\",\"target\":{\"interactive_id\":\"reference-interactive\",\"target_id\":\"terrain-wind\"},\"label\":\"Wind direction control\"}],\"in_reply_to\":{\"client_request_id\":\"2d1ca1f8-7e1c-4c49-afbd-b129412aa492\",\"investigation_id\":\"523c24e2-ba5f-400d-9eda-72d143555bae\",\"page_id\":\"164363\",\"trigger_kind\":\"learner_text\",\"trigger\":{\"kind\":\"learner_text\",\"origin\":\"interactive\",\"target\":{\"interactive_id\":\"reference-interactive\",\"target_id\":\"restart-button\"}},\"accepted_activity\":{\"capture_epoch\":\"5d2caa6c-f96a-4964-b253-fc0763e69f5a\",\"to_revision\":\"0\"}},\"delivery\":{\"surface\":\"interactive\",\"page_id\":\"164363\",\"interactive_id\":\"reference-interactive\",\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":2,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"done","sessionId":"c42b6420-de40-4679-91d1-37ed23804882","stopReason":"end_turn","commercial":{"request_id":"req_62f3fa3c56cbcfe52b55acde20d8c215c131c930194e2505af32a3a824a5f488","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

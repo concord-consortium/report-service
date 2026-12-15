@@ -1,0 +1,82 @@
+{
+  "session_id": "REPLACE_WITH_YOUR_PREPARED_SESSION_ID",
+  "prompt": "Where do I change the wind speed?",
+  "context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "e56e5960-3a13-437e-90a7-3dfa89b04464",
+        "investigation_id": "846f3479-a584-47e4-906e-c11a1ae8e652",
+        "turn": 1
+      }
+    },
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "6bf9b48f-72b0-48fc-95b8-bbcbafb4a9d1",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "page:164363",
+      "task_prompt": "Experiment with different wind speeds. Watch how the wildfires spread. How does wind speed affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "16747e66-0d95-4dec-a342-e67741b5c9a9",
+        "state_cursor": "0"
+      },
+      "snapshot": {
+        "wind_speed": 10,
+        "wind_direction": "north",
+        "running": false,
+        "zones": 2
+      },
+      "capabilities": {
+        "target_ids": [
+          "restart-button",
+          "clear-all-button",
+          "terrain-button",
+          "spark-button",
+          "start-button",
+          "terrain-panel-container",
+          "terrain-next",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour"
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "16747e66-0d95-4dec-a342-e67741b5c9a9",
+      "from_revision": "0",
+      "to_revision": "0",
+      "events": [],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "probe-0.1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  }
+}

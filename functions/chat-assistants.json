@@ -23,6 +23,30 @@
       "studentCanChooseView": false,
       "forwardLogsWhileClosed": true,
       "pageIds": [164362, 164363, 164364, 164369, 164370, 164371, 164372, 164378, 164380, 164382, 164387]
+    },
+    {
+      "id": "wildfire-767",
+      "enabled": true,
+      "provider": "foreverlearning",
+      "activityUrls": [],
+      "sequenceUrls": ["https://authoring.lara.staging.concord.org/api/v1/sequences/767.json"],
+      "intro": null,
+      "view": "page",
+      "studentCanChooseView": false,
+      "forwardLogsWhileClosed": true,
+      "pageIds": [3146, 3147, 3148, 3154, 3155, 3156, 3157, 3162, 3165, 3167, 3174]
+    },
+    {
+      "id": "wildfire-768",
+      "enabled": true,
+      "provider": "foreverlearning",
+      "activityUrls": [],
+      "sequenceUrls": ["https://authoring.lara.staging.concord.org/api/v1/sequences/768.json"],
+      "intro": null,
+      "view": "page",
+      "studentCanChooseView": false,
+      "forwardLogsWhileClosed": true,
+      "pageIds": [3189, 3190, 3191, 3196, 3197, 3198, 3199, 3205, 3207, 3209, 3214]
     }
   ],
   "report-service-pro": []

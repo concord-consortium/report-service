@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // Writes config/chatAssistants for one project from ../chat-assistants.json. Run through
 // `npm run seed:chat-assistants -- --project <id> [--dry-run] [--emulator]`, which builds first.
-const { execSync } = require("child_process");
 const path = require("path");
-const admin = require("firebase-admin");
 
 const { buildAssistantConfig } = require("../lib/chat/seed-assistants");
 const { ASSISTANT_CONFIG_PATH } = require("../lib/chat/assistants");
 const { FETCH_TIMEOUT_MS } = require("../lib/chat/fetch-activity");
+const { FUNCTIONS_DIR, seededFrom, useEmulator, writeSeed } = require("./seed-common");
 
 const PROJECTS = ["report-service-dev", "report-service-pro"];
 
@@ -41,18 +40,11 @@ async function main() {
   if (emulator && project !== "report-service-dev") {
     throw new Error("--emulator seeds the emulator's project, report-service-dev");
   }
-  if (!emulator && process.env.FIRESTORE_EMULATOR_HOST) {
-    throw new Error("FIRESTORE_EMULATOR_HOST is set; pass --emulator or unset it");
-  }
-  if (emulator && !process.env.FIRESTORE_EMULATOR_HOST) {
-    process.env.FIRESTORE_EMULATOR_HOST = "localhost:9090";
-  }
-  const file = require(path.join(__dirname, "..", "chat-assistants.json"));
+  useEmulator(emulator);
+  const file = require(path.join(FUNCTIONS_DIR, "chat-assistants.json"));
   const entries = file[project];
   const doc = await buildAssistantConfig(entries, fetchJson);
-  const dirty = execSync("git status --porcelain -- chat-assistants.json", { cwd: path.join(__dirname, "..") })
-    .toString().trim() !== "";
-  doc.seededFrom = execSync("git rev-parse HEAD").toString().trim() + (dirty ? "-dirty" : "");
+  doc.seededFrom = seededFrom("chat-assistants.json");
 
   const pages = doc.assistants.reduce((n, a) => n + (a.pageIds ? a.pageIds.length : 0), 0);
   console.log(`${project}${emulator ? " (emulator)" : ""}: ${doc.assistants.length} entries, ` +
@@ -61,10 +53,7 @@ async function main() {
     console.log(JSON.stringify(doc, null, 2));
     return;
   }
-  admin.initializeApp({ projectId: project });
-  doc.seededAt = admin.firestore.FieldValue.serverTimestamp();
-  await admin.firestore().doc(ASSISTANT_CONFIG_PATH).set(doc);
-  console.log(`wrote ${ASSISTANT_CONFIG_PATH}`);
+  await writeSeed(project, ASSISTANT_CONFIG_PATH, doc);
 }
 
 main().catch((e) => {

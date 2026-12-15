@@ -9,20 +9,20 @@ import * as admin from "firebase-admin";
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
 import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
+import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending, unconfirmedPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
+import { STALE_LOCK_MS } from "./fl/constants";
+import { DeliveryFailure } from "./fl/errors";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import { ChatUnit, ProviderRegistry, RecoveryDisposition, TutorProvider } from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
-import { SessionDoc, addSessionWrite, readSession, sessionRef } from "./session";
+import {
+  SessionDoc, addServerDocWrites, addSessionWrite, providerEntryOf, providerStateFor, readSession, sessionRef,
+} from "./session";
 
-// reclaim a lock whose owner crashed mid-drain, so a conversation can't wedge forever.
-// INVARIANT: STALE_LOCK_MS must exceed the function's configured timeout (default 60s, no timeoutSeconds
-// set), or a still-running slow drain could be reclaimed by a racing trigger → two concurrent drains. If
-// timeoutSeconds is ever raised, raise this above it (or add a fencing token).
-const STALE_LOCK_MS = 5 * 60 * 1000;
 // One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
 // kind filtered out in JS) can carry a later timestamp than still-queued older messages, so during a deep
 // backlog they ACCUMULATE ahead of the cursor (the cursor only ever points at a user/log doc) and can fill
@@ -30,8 +30,8 @@ const STALE_LOCK_MS = 5 * 60 * 1000;
 // queue is empty. The idle branch handles this with an explicit window-saturation guard (scan past a
 // full block instead of going idle), so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS
 // relationship.
-const DRAIN_BATCH = 200;
-// Safety valve against a pathological drain loop: an invocation runs at most this many provider turns.
+export const DRAIN_BATCH = 200;
+// An invocation runs at most this many provider units, then hands the rest to a wake.
 const MAX_DRAIN_TURNS = 100;
 // Steps that call no provider (stepped-over docs, recovery controls, scans past non-pending docs) have
 // their own budget; reaching it hands the rest to a wake rather than failing the conversation.
@@ -99,17 +99,33 @@ function wakeFields(conversation: Conversation): Record<string, string> {
     .filter(([k, v]) => k !== "parentPath" && typeof v === "string")) as Record<string, string>;
 }
 
+const wakeDoc = (conversation: Conversation) => ({
+  conversation: wakeFields(conversation),
+  createdAt: admin.firestore.FieldValue.serverTimestamp(),
+});
+
 // Ends this invocation with work still queued: frees the lock (status stays "generating", so AP keeps
 // showing the tutor at work) and asks chatTutorWake to drain the rest in a fresh invocation.
 async function handOff(ctx: DrainContext): Promise<void> {
   const db = admin.firestore();
   const batch = db.batch();
   batch.set(ctx.parentRef, { lockedAt: admin.firestore.FieldValue.delete() }, { merge: true });
-  batch.set(db.collection(WAKE_COLLECTION).doc(), {
-    conversation: wakeFields(ctx.conversation),
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
-  });
+  batch.set(db.collection(WAKE_COLLECTION).doc(), wakeDoc(ctx.conversation));
   await batch.commit();
+}
+
+// Asks chatTutorWake to drain the conversation once its lock is free: the wake retries while it is held.
+export async function requestWake(conversation: Conversation): Promise<void> {
+  await admin.firestore().collection(WAKE_COLLECTION).add(wakeDoc(conversation));
+}
+
+// The entry a provider's last turn ran on, standing in for one the assistant config no longer routes
+// the activity to. Its id is only for the provider to read; the session keeps entryId, null included.
+function sentWith(entryId: string | null, providerId: string): AssistantEntry {
+  return {
+    id: entryId ?? "", enabled: true, provider: providerId, intro: null,
+    view: "page", studentCanChooseView: false, forwardLogsWhileClosed: false,
+  };
 }
 
 // The session doc's identity fields: who the conversation is and where it lives.
@@ -138,6 +154,18 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // would remove it (deferred).
   const afterCursorQuery = (cursor: MsgSnap | null) => {
     let q: admin.firestore.Query = messagesCol
+      .orderBy("createdAt")
+      .orderBy(FieldPath.documentId())
+      .limit(DRAIN_BATCH);
+    if (cursor) {
+      q = q.startAfter(cursor);
+    }
+    return q;
+  };
+  // Recovery controls only, so a held queue's backlog of logs is never read while finding them.
+  const controlsAfterQuery = (cursor: MsgSnap | null) => {
+    let q: admin.firestore.Query = messagesCol
+      .where("kind", "==", "recovery")
       .orderBy("createdAt")
       .orderBy(FieldPath.documentId())
       .limit(DRAIN_BATCH);
@@ -236,6 +264,51 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return disposition;
   };
 
+  // Set once a turn succeeds or a provider accepts a recovery control. A drain with neither (a late trigger
+  // for a doc an earlier drain already handled, a rejected control, or only stepped-over docs) leaves the
+  // parent's error in place.
+  let worked = false;
+
+  // While a recorded delivery failure holds the queue, its recovery controls are the only docs that
+  // run: each is taken in order from behind the held turns, until one clears the delivery.
+  let parentHeld: Record<string, any> = p0;
+  let scan = lastSnap;
+  let heldSteps = 0;
+  while (parentHeld.delivery) {
+    if (heldSteps++ >= MAX_DRAIN_SKIPS) {
+      await handOff(ctx);
+      return;
+    }
+    const window = await controlsAfterQuery(scan).get();
+    const control = window.docs.find(d => d.get("processedAt") === undefined);
+    if (control) {
+      if (owned(control)) {
+        if (await recover(control) === "accepted") {
+          worked = true;
+        }
+      } else {
+        await consumeControl(control, "stale_or_invalid");
+      }
+      parentHeld = (await parentRef.get()).data() ?? {};
+      scan = control;
+    } else if (window.docs.length === DRAIN_BATCH) {
+      scan = window.docs[window.docs.length - 1];
+    } else {
+      break;
+    }
+  }
+  // A control that consumed the failed turn moved the cursor past it.
+  if (parentHeld.lastProcessedMessageId && parentHeld.lastProcessedMessageId !== p0.lastProcessedMessageId) {
+    const cursorSnap = await messagesCol.doc(parentHeld.lastProcessedMessageId).get();
+    if (cursorSnap.exists) {
+      lastSnap = cursorSnap as MsgSnap;
+    }
+  }
+  // A recorded delivery failure holds every later message until it is resolved.
+  if (await deliveryFence(ctx, parentHeld, session) === "held") {
+    return;
+  }
+
   // Set when a unit was stepped over as a poison pill, so the idle commit below can settle to `error`
   // instead of a healthy-looking `idle` after dropping a student's turn. CLEARED by any later unit that
   // succeeds: `status` describes the conversation NOW, and a skip followed by a good answer means the
@@ -243,10 +316,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
-  // Set once a turn succeeds or a provider accepts a recovery control. A drain with neither (a late trigger
-  // for a doc an earlier drain already handled, a rejected control, or only stepped-over docs) leaves the
-  // parent's error in place.
-  let worked = false;
   // User turns each provider has run in this invocation. Log units never count: a provider can take
   // them in without calling anything.
   const turns = new Map<string, number>();
@@ -257,10 +326,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   let providerTurns = 0;
 
   for (;;) {
-    // Pathological drain length. Throw so the catch sets status:"error" (self-heals: acquire proceeds on
-    // anything != "generating"); the persisted cursor means the next trigger continues in order.
+    // A long drain hands the rest to a fresh invocation; the persisted cursor keeps the order.
     if (providerTurns >= MAX_DRAIN_TURNS) {
-      throw new Error("chat drain exceeded MAX_DRAIN_TURNS");
+      await handOff(ctx);
+      return;
     }
     if (steps - providerTurns >= MAX_DRAIN_SKIPS) {
       await handOff(ctx);
@@ -319,8 +388,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
 
     const head = pending[0];
-    // The persisted cursor stays put: a control changes no cursor, and once consumed it is no
-    // longer pending, so a later drain scans past it.
+    // Once consumed, a control is no longer pending, so a later drain scans past it.
     if (head.get("kind") === "recovery") {
       if (owned(head)) {
         if (await recover(head) === "accepted") {
@@ -343,6 +411,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
 
     let committed;
     let calledProviderId: string | undefined;
+    let pendingRecorded: { requestId?: string } | undefined;
     try {
       const place = placeOf(conversation, unit.docs[0].data());
       if (!place) {
@@ -362,7 +431,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         index = index ?? await ctx.loadAssistants();
         assistant = resolveAssistant(index, host, place.activityId);
       }
-      if (assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
+      // A retried message goes back through the provider that sent it, whatever its entry is now.
+      const resendTo = unit.kind === "user" && session.resend?.messageId === last.id ? session.resend.provider : undefined;
+      let entryId = assistant?.id ?? null;
+      if (resendTo && (assistant?.provider ?? DEFAULT_PROVIDER_ID) !== resendTo) {
+        entryId = providerEntryOf(session, resendTo) ?? null;
+        assistant = sentWith(entryId, resendTo);
+      }
+      if (!resendTo && assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
         if (unit.kind === "log") {
           await stepOver(last);
           continue;
@@ -390,6 +466,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       const parentNow = (await parentRef.get()).data() ?? {};
       calledProviderId = providerId;
       providerTurns++;
+      // A provider's state continues while its entry does; the stored transcript always continues.
+      const turnState = providerStateFor(session, providerId, entryId);
+      const deliverySession: DeliverySession = {
+        fields: { ...sessionIdentity(conversation), owner, assistantId: entryId, provider: providerId },
+        providerId,
+        state: turnState,
+      };
       const result = await asProviderError(() => provider.processTurn({
         conversation,
         unit,
@@ -399,14 +482,29 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         owner,
         parent: parentNow,
         session,
-        state: session.providerState?.[providerId] ?? {},
+        state: turnState,
         learner: learnerNow && {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
+        markPending: async requestId => {
+          await recordPending(ctx, unit, deliverySession, requestId);
+          pendingRecorded = { requestId };
+        },
       }));
-      committed = { place, assistant, providerId, result, learnerNow };
+      committed = { place, assistant, providerId, result, learnerNow, deliverySession };
     } catch (e) {
+      // A failed delivery is recorded for the student to recover, never stepped over or retried here.
+      if (e instanceof DeliveryFailure) {
+        await recordFailure(ctx, unit, e, calledProviderId);
+        throw new RecordedDelivery(e);
+      }
+      if (pendingRecorded) {
+        console.error(`[chat] ${parentRef.path}: turn ${last.id} failed after it was sent`, e);
+        const failure = await unconfirmedPending(ctx, pendingRecorded.requestId);
+        await recordFailure(ctx, unit, failure, calledProviderId);
+        throw new RecordedDelivery(failure);
+      }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
       // next trigger retry. Skipping one would silently swallow the student's message.
       if (!(e instanceof PermanentUnitError)) {
@@ -437,7 +535,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
     const {
       place: turnPlace, assistant: turnAssistant, providerId: turnProviderId, result: turnResult,
-      learnerNow: turnLearner,
+      learnerNow: turnLearner, deliverySession: { fields: sessionFields },
     } = committed;
 
     lastSnap = last;
@@ -445,41 +543,77 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     // land or none, so a crash between the reply and the cursor can't duplicate the assistant doc (a
     // pre-commit crash re-processes the unit but wrote nothing: only a possible provider re-bill
     // remains, the documented replay risk).
-    const writeBatch = db.batch();
-    if (unit.kind === "user" && turnResult.reply) {
-      const reply: Record<string, any> = {
-        kind: "assistant",
-        userText: turnResult.reply.userText,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        activityId: pageIdValue(turnPlace.activityId),
-        pageId: pageIdValue(turnPlace.pageKey),
-        sourceMessageId: last.id,
-        ...owner,
-      };
-      if (turnResult.reply.highlights && turnResult.reply.highlights.length > 0) {
-        reply.highlights = turnResult.reply.highlights;
+    try {
+      const writeBatch = db.batch();
+      const serverCol = parentRef.collection("server");
+      if (unit.kind === "user" && turnResult.reply) {
+        const replyRef = messagesCol.doc();
+        const reply: Record<string, any> = {
+          kind: "assistant",
+          userText: turnResult.reply.userText,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          activityId: pageIdValue(turnPlace.activityId),
+          pageId: pageIdValue(turnPlace.pageKey),
+          sourceMessageId: last.id,
+          ...owner,
+        };
+        if (turnResult.reply.highlights && turnResult.reply.highlights.length > 0) {
+          reply.highlights = turnResult.reply.highlights;
+        }
+        if (turnResult.reply.needsReservation) {
+          reply.needsReservation = true;
+        }
+        if (turnResult.reply.historyOnly) {
+          reply.historyOnly = true;
+        }
+        writeBatch.set(replyRef, reply);
+        if (turnResult.replyRecord) {
+          writeBatch.set(serverCol.doc(`reply-${replyRef.id}`), turnResult.replyRecord);
+        }
       }
-      writeBatch.set(messagesCol.doc(), reply);
+      addServerDocWrites(writeBatch, parentRef, turnResult.serverDocs);
+      if (turnResult.resolvesNotice) {
+        const noticeRef = messagesCol.doc(turnResult.resolvesNotice.noticeId);
+        if ((await noticeRef.get()).exists) {
+          writeBatch.update(noticeRef, { resolved: true, resolution: turnResult.resolvesNotice.resolution });
+        }
+      }
+      addSessionWrite(writeBatch, sessionDocRef, sessionFields, turnProviderId, turnResult.state);
+      if (session.resend) {
+        writeBatch.set(sessionDocRef, { resend: admin.firestore.FieldValue.delete() }, { mergeFields: ["resend"] });
+      }
+      if (turnLearner && turnResult.learnerState) {
+        addLearnerStateWrite(writeBatch, turnLearner.ref, turnProviderId, turnResult.learnerState);
+      }
+      writeBatch.set(parentRef, {
+        lastProcessedCreatedAt: last.get("createdAt"),
+        lastProcessedMessageId: last.id,
+        delivery: admin.firestore.FieldValue.delete(),
+        // an old per-page parent's OpenAI state, which the session write in this batch holds
+        conversationId: admin.firestore.FieldValue.delete(),
+        promptInstalled: admin.firestore.FieldValue.delete(),
+      }, { merge: true });
+      await writeBatch.commit();
+    } catch (e) {
+      if (!pendingRecorded) {
+        throw e;
+      }
+      // A pending turn's request may have reached the provider, so a commit that did not land is an
+      // unconfirmed delivery; one that landed despite the error stands.
+      const landed = (await parentRef.get()).data() ?? {};
+      if (landed.lastProcessedMessageId !== last.id || landed.delivery) {
+        console.error(`[chat] ${parentRef.path}: turn ${last.id} was answered but not saved`, e);
+        const failure = await unconfirmedPending(ctx, (pendingRecorded as { requestId?: string }).requestId);
+        await recordFailure(ctx, unit, failure, calledProviderId);
+        throw new RecordedDelivery(failure);
+      }
     }
-    const sessionFields = {
-      ...sessionIdentity(conversation),
-      owner,
-      assistantId: turnAssistant?.id ?? null,
-      provider: turnProviderId,
-    };
-    addSessionWrite(writeBatch, sessionDocRef, sessionFields, turnProviderId, turnResult.state);
-    if (turnLearner && turnResult.learnerState) {
-      addLearnerStateWrite(writeBatch, turnLearner.ref, turnProviderId, turnResult.learnerState);
-    }
-    writeBatch.set(parentRef, {
-      lastProcessedCreatedAt: last.get("createdAt"),
-      lastProcessedMessageId: last.id,
-    }, { merge: true });
-    await writeBatch.commit();
 
     session = {
       ...session, ...sessionFields,
       providerState: { ...session.providerState, [turnProviderId]: turnResult.state },
+      providerEntries: { ...session.providerEntries, [turnProviderId]: sessionFields.assistantId },
+      resend: undefined,
     };
     if (turnLearner && turnResult.learnerState) {
       turnLearner.doc = {

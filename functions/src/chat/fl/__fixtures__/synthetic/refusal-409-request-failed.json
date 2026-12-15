@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "REQUEST_FAILED",
+  "message": "Request failed",
+  "request_id": "req_synthetic_request_failed"
+}

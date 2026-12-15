@@ -4,8 +4,10 @@ import * as admin from "firebase-admin";
 
 import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
-import { Conversation, inOffering, wakeConversation } from "./conversation";
-import { DrainContext, acquireLock, processAndDrain } from "./drain";
+import { Conversation, inOffering, isLearnerConversation, wakeConversation } from "./conversation";
+import { RecordedDelivery } from "./delivery";
+import { DrainContext, acquireLock, processAndDrain, requestWake } from "./drain";
+import { ReceiptRelay } from "./fl/receipts";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
 import { consumeControl } from "./recovery";
@@ -15,6 +17,8 @@ type Snap = admin.firestore.DocumentSnapshot;
 export interface HandlerDeps {
   providers: () => ProviderRegistry;
   loadAssistants: () => Promise<AssistantIndex>;
+  // relays a learner's receipt docs; without it, receipts start no work
+  relayReceipt?: ReceiptRelay;
 }
 
 type LockOutcome = "drained" | "busy" | "refused";
@@ -47,6 +51,10 @@ async function lockAndDrain(
   try {
     await processAndDrain(ctx);
   } catch (e: any) {
+    if (e instanceof RecordedDelivery) {
+      console.warn(`[chat] ${parentRef.path}: ${e.message}`);
+      return "drained";
+    }
     // status:"error" self-heals: acquireLock proceeds on anything but "generating".
     await parentRef.set({ status: "error", error: String(e?.message || e), errorCode: errorCodeOf(e) },
       { merge: true });
@@ -59,7 +67,7 @@ async function lockAndDrain(
 }
 
 // Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
-// order; anything else (assistant docs, receipts) starts no work.
+// order; a learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
   if (!doc) {
@@ -67,6 +75,12 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
   }
   if (!inOffering(conversation, doc)) {
     console.warn(`[chat] doc ${snap.id} names offering ${doc.resource_link_id}, not ${conversation.offeringId}; ignored`);
+    return null;
+  }
+  if (doc.kind === "receipt") {
+    if (isLearnerConversation(conversation) && deps.relayReceipt) {
+      await deps.relayReceipt(snap, conversation);
+    }
     return null;
   }
   if (doc.kind === "recovery") {
@@ -77,7 +91,12 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
     }
   }
   if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
-    await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
+    const outcome = await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
+    // A drain held by a delivery failure may have looked for recovery docs before this one was
+    // written, so a recovery that finds the lock taken leaves a wake behind it.
+    if (outcome === "busy" && doc.kind === "recovery") {
+      await requestWake(conversation);
+    }
   }
   return null;
 }

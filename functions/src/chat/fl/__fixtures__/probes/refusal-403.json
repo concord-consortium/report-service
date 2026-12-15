@@ -1,0 +1,6 @@
+{
+  "error": true,
+  "code": "DEVELOPER_OPERATION_REFUSED",
+  "message": "Operation not permitted",
+  "request_id": "cd48f106-c5c1-472d-8454-4d619cc793f4"
+}

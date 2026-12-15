@@ -7,7 +7,8 @@
 // All three act only on a doc's creation and hand it to ./chat/handle-create.ts, which takes the
 // per-conversation lock and runs the drain in ./chat/drain.ts (firebase-admin only, so that logic is
 // emulator-testable without firebase-functions). This file owns only the trigger registration, the
-// params and secret, and the provider registry.
+// params and secrets, and the provider registry.
+import * as admin from "firebase-admin";
 import * as functions from "firebase-functions";
 import { defineSecret, defineString } from "firebase-functions/params";
 
@@ -15,10 +16,16 @@ import { defaultAssistantLoader } from "./chat/assistants";
 import { learnerConversation, legacyConversation } from "./chat/conversation";
 import { CHAT_GENERIC_PROMPT } from "./chat/generic-prompt";
 import { WAKE_COLLECTION } from "./chat/drain";
+import { createFlClient } from "./chat/fl/client";
+import { CHAT_FUNCTION_TIMEOUT_S } from "./chat/fl/constants";
+import { createForeverLearningProvider } from "./chat/fl/provider";
+import { createReceiptRelay } from "./chat/fl/receipts";
+import { defaultStagingMapLoader } from "./chat/fl/staging-map";
 import { HandlerDeps, handleMessageCreate, handleWake } from "./chat/handle-create";
 import { createOpenAIClient } from "./chat/openai";
 import { createOpenAIProvider } from "./chat/openai-provider";
 import { createProviderRegistry } from "./chat/provider";
+import { DEFAULT_PROVIDER_ID, FOREVERLEARNING_PROVIDER_ID } from "./chat/provider-ids";
 
 // Only the API key is a true secret (defineSecret). OPENAI_MODEL stays a defineString
 // param (server-side config, re-confirm the flagship as it advances). The generic tutor prompt is a
@@ -31,19 +38,32 @@ const openaiModel = defineString("OPENAI_MODEL");
 // .env.report-service-dev / .env.report-service-pro; an unset or non-allowlisted value falls back to
 // the allowlist default inside defaultActivityUrl.
 const authoringHost = defineString("AUTHORING_HOST");
+// ForeverLearning's API (scopes chat and sessions:read) and the Activity Player assignment it answers for.
+const flApiKey = defineSecret("FL_API_KEY");
+const flBaseUrl = defineString("FL_BASE_URL");
+const flAssignmentId = defineString("FL_ASSIGNMENT_ID");
 
 const loadAssistants = defaultAssistantLoader();
+const loadStagingMap = defaultStagingMapLoader();
+
+const flClient = () => createFlClient({
+  baseUrl: flBaseUrl.value(), assignmentId: flAssignmentId.value(), apiKey: flApiKey.value(),
+});
 
 const deps: HandlerDeps = {
   providers: () => createProviderRegistry({
-    openai: () => createOpenAIProvider({
+    [DEFAULT_PROVIDER_ID]: () => createOpenAIProvider({
       openai: createOpenAIClient(openaiKey.value()),
       model: openaiModel.value(),
       genericText: CHAT_GENERIC_PROMPT,
       defaultAuthoringHost: authoringHost.value() || undefined,
     }),
+    [FOREVERLEARNING_PROVIDER_ID]: () => createForeverLearningProvider({
+      client: flClient(), db: admin.firestore(), loadStagingMap,
+    }),
   }),
   loadAssistants,
+  relayReceipt: (snap, conversation) => createReceiptRelay(flClient(), admin.firestore())(snap, conversation),
 };
 
 const LEGACY_MESSAGES = "sources/{source}/chats/{key}/activities/{activityId}/pages/{pageId}/messages/{messageId}";
@@ -51,8 +71,11 @@ const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/me
 
 // The message triggers must stay no-retry: a deterministic failure, such as a bad activityUrl, would
 // re-acquire and re-drain forever, burning fetch and provider calls. chatTutorWake retries: handleWake
-// records a drain failure instead of throwing it.
-const tutorFunction = (failurePolicy = false) => functions.runWith({ secrets: [openaiKey], failurePolicy }).firestore;
+// records a drain failure instead of throwing it. The timeout bounds a ForeverLearning turn
+// (fl/constants.ts orders it against the turn and the stale-lock window).
+const tutorFunction = (failurePolicy = false) => functions
+  .runWith({ secrets: [openaiKey, flApiKey], timeoutSeconds: CHAT_FUNCTION_TIMEOUT_S, failurePolicy })
+  .firestore;
 
 // onWrite rather than onCreate: changing a deployed function's event type in place is untested. Acts
 // only on a creation, like chatTutorLearner.

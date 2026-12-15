@@ -1,0 +1,8 @@
+{
+  "error": true,
+  "code": "DEVELOPER_INVALID_REQUEST",
+  "message": "Invalid request",
+  "request_id": "2e463726-2535-47b8-a7ec-6fb56288855c",
+  "field": "context",
+  "issue": "invalid_value"
+}

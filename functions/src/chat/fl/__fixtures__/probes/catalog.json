@@ -1,0 +1,1351 @@
+{
+  "schema": "ap.catalog.v1",
+  "contract": "ap.native.v1",
+  "content_release": "ap-learn-contract-sanity-20261203",
+  "composition_hash": "4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb",
+  "release_id": "f544215d-47c3-4ab7-9213-a487bb237571",
+  "rate_id": "1656d622-fe24-4e1f-80e5-1e362b66db1b",
+  "session_id": "8f6c2278-3f90-4dea-ad01-e11090c2e01c",
+  "registry": {
+    "schema_version": 1,
+    "registry_version": "wildfire-20261201-v2",
+    "policy_ref": "wildfire-protection-v2",
+    "activities": [
+      {
+        "activity_id": "14383",
+        "sequence_ids": [
+          "855"
+        ],
+        "content_sha256": "32b441a23b8495698b5d3065f2f7fb15ff97523ad498f73bc5882f8d3cae353a",
+        "pages": [
+          {
+            "page_id": "164310",
+            "task_ids": [
+              "page:164310",
+              "374866-ManagedInteractive",
+              "374867-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164311",
+            "task_ids": [
+              "page:164311",
+              "374869-ManagedInteractive",
+              "374870-ManagedInteractive",
+              "374871-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164312",
+            "task_ids": [
+              "page:164312",
+              "374875-ManagedInteractive",
+              "374876-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164313",
+            "task_ids": [
+              "page:164313",
+              "374877-ManagedInteractive",
+              "374878-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164314",
+            "task_ids": [
+              "page:164314",
+              "374884-ManagedInteractive",
+              "374881-ManagedInteractive",
+              "374883-ManagedInteractive",
+              "374882-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164315",
+            "task_ids": [
+              "page:164315",
+              "374886-ManagedInteractive",
+              "374887-ManagedInteractive",
+              "374888-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14384",
+        "sequence_ids": [
+          "855"
+        ],
+        "content_sha256": "86887a4137f9a80146abed51834ce8b90f7bceea38aa490364e65134da51a63f",
+        "pages": [
+          {
+            "page_id": "164317",
+            "task_ids": [
+              "page:164317",
+              "374889-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164318",
+            "task_ids": [
+              "page:164318",
+              "374894-ManagedInteractive",
+              "374893-ManagedInteractive",
+              "374892-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164319",
+            "task_ids": [
+              "page:164319",
+              "374900-ManagedInteractive",
+              "374902-ManagedInteractive",
+              "374899-ManagedInteractive",
+              "374901-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&severeDroughtAvailable=false&showBurnIndex=false&forestWithSuppressionAvailable=false&hazbotRules=23&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164320",
+            "task_ids": [
+              "page:164320",
+              "374904-ManagedInteractive",
+              "374908-ManagedInteractive",
+              "374907-ManagedInteractive",
+              "374906-ManagedInteractive",
+              "374905-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false&hazbotRules=24&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164321",
+            "task_ids": [
+              "page:164321",
+              "374910-ManagedInteractive",
+              "374911-ManagedInteractive",
+              "374912-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=mountainTwoZoneFixedTerrain&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false&hazbotRules=25&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164322",
+            "task_ids": [
+              "page:164322",
+              "374915-ManagedInteractive",
+              "374913-ManagedInteractive",
+              "374916-ManagedInteractive",
+              "374914-ManagedInteractive",
+              "374917-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164323",
+            "task_ids": [
+              "page:164323",
+              "374921-ManagedInteractive",
+              "374920-ManagedInteractive",
+              "374919-ManagedInteractive",
+              "374918-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164324",
+            "task_ids": [
+              "page:164324",
+              "374922-ManagedInteractive",
+              "374923-ManagedInteractive",
+              "374924-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14385",
+        "sequence_ids": [
+          "855"
+        ],
+        "content_sha256": "77c28f9cd1ca82c0a8d4707dc3a6fd43e10dab1fdef88873f07a68d0f526d169",
+        "pages": [
+          {
+            "page_id": "164326",
+            "task_ids": [
+              "page:164326",
+              "374927-ManagedInteractive",
+              "374928-ManagedInteractive",
+              "374925-ManagedInteractive",
+              "374926-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164327",
+            "task_ids": [
+              "page:164327",
+              "374935-ManagedInteractive",
+              "374936-ManagedInteractive",
+              "374934-ManagedInteractive",
+              "374937-ManagedInteractive",
+              "374933-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=threeGreenZonePlains&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&hazbotRules=32&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164328",
+            "task_ids": [
+              "page:164328",
+              "374938-ManagedInteractive",
+              "374940-ManagedInteractive",
+              "374941-ManagedInteractive",
+              "374945-ManagedInteractive",
+              "374944-ManagedInteractive",
+              "374943-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=mountainTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&hazbotRules=33&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164329",
+            "task_ids": [
+              "page:164329",
+              "374947-ManagedInteractive",
+              "374946-ManagedInteractive",
+              "374951-ManagedInteractive",
+              "374950-ManagedInteractive",
+              "374953-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=shrubThreeZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=true&severeDroughtAvailable=false&hazbotRules=34&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164330",
+            "task_ids": [
+              "page:164330",
+              "374954-ManagedInteractive",
+              "374959-ManagedInteractive",
+              "374957-ManagedInteractive",
+              "374960-ManagedInteractive",
+              "374958-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=mountainTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=true&severeDroughtAvailable=false&hazbotRules=35&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164331",
+            "task_ids": [
+              "page:164331",
+              "374962-ManagedInteractive",
+              "374961-ManagedInteractive",
+              "374963-ManagedInteractive",
+              "374966-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164332",
+            "task_ids": [
+              "page:164332",
+              "374968-ManagedInteractive",
+              "374967-ManagedInteractive",
+              "374969-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164333",
+            "task_ids": [
+              "page:164333",
+              "374972-ManagedInteractive",
+              "374973-ManagedInteractive",
+              "374974-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14386",
+        "sequence_ids": [
+          "855"
+        ],
+        "content_sha256": "0f223df4cfca806be3ad71a796fe87df0d9cf7adeffb9a47d203e7710d5d1d63",
+        "pages": [
+          {
+            "page_id": "164335",
+            "task_ids": [
+              "page:164335",
+              "374979-ManagedInteractive",
+              "374978-ManagedInteractive",
+              "374977-ManagedInteractive",
+              "374976-ManagedInteractive",
+              "374975-ManagedInteractive",
+              "374980-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=defaultTwoZoneFixedTerrain&windSpeed=2&windDirection=270.5&sparks=[[74500,34420],[74500,34420]]&helitackAvailable=false&fireLineAvailable=false&severeDroughtAvailable=false&showBurnIndex=false&&hazbotRules=41&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164336",
+            "task_ids": [
+              "page:164336",
+              "374981-ManagedInteractive",
+              "374983-ManagedInteractive",
+              "374985-ManagedInteractive",
+              "374984-ManagedInteractive",
+              "374986-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164337",
+            "task_ids": [
+              "page:164337",
+              "374988-ManagedInteractive",
+              "374989-ManagedInteractive",
+              "374990-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164338",
+            "task_ids": [
+              "page:164338",
+              "374999-ManagedInteractive",
+              "374998-ManagedInteractive",
+              "374997-ManagedInteractive",
+              "374996-ManagedInteractive",
+              "374995-ManagedInteractive",
+              "375000-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=townsThreeZone&windSpeed=4&windDirection=100&sparks=[[50000,40000],[50000,40000],[50000,40000]]&severeDroughtAvailable=false&showBurnIndex=false&hazbotRules=44&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164339",
+            "task_ids": [
+              "page:164339",
+              "375001-ManagedInteractive",
+              "375002-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164340",
+            "task_ids": [
+              "page:164340",
+              "375006-ManagedInteractive",
+              "375005-ManagedInteractive",
+              "375004-ManagedInteractive",
+              "375008-ManagedInteractive",
+              "375007-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=dryTownsThreeZone&sparks=[[35000,31000],[35000,31000],[35000,31000]]&windSpeed=6&windDirection=265&severeDroughtAvailable=false&hazbotRules=46&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164341",
+            "task_ids": [
+              "page:164341",
+              "375009-ManagedInteractive",
+              "375010-ManagedInteractive",
+              "375011-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14387",
+        "sequence_ids": [
+          "855"
+        ],
+        "content_sha256": "5d7a8583fdef2f8f4ba8e831428c48ff10d571f9d3caeaca5ae66a4f18f9c453",
+        "pages": [
+          {
+            "page_id": "164343",
+            "task_ids": [
+              "page:164343",
+              "375012-ManagedInteractive",
+              "375015-ManagedInteractive",
+              "375016-ManagedInteractive",
+              "375017-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164344",
+            "task_ids": [
+              "page:164344",
+              "375018-ManagedInteractive",
+              "375019-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164345",
+            "task_ids": [
+              "page:164345",
+              "375021-ManagedInteractive",
+              "375022-ManagedInteractive",
+              "375023-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164346",
+            "task_ids": [
+              "page:164346",
+              "375027-ManagedInteractive",
+              "375028-ManagedInteractive",
+              "375026-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164347",
+            "task_ids": [
+              "page:164347",
+              "375032-ManagedInteractive",
+              "375029-ManagedInteractive",
+              "375031-ManagedInteractive",
+              "375030-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/branch/master/index.html?preset=fiveTownsThreeZone&severeDroughtAvailable&windSpeed=2&windDirection=165&showBurnIndex=true&hazbotRules=54&showZoneLines"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164348",
+            "task_ids": [
+              "page:164348",
+              "375033-ManagedInteractive",
+              "375034-ManagedInteractive",
+              "375035-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164349",
+            "task_ids": [
+              "page:164349",
+              "375037-ManagedInteractive",
+              "375038-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164350",
+            "task_ids": [
+              "page:164350",
+              "375039-ManagedInteractive",
+              "375040-ManagedInteractive",
+              "375041-ManagedInteractive",
+              "375044-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14388",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "6a893c4fed1867871f27321c35f1157f78472124c4e823e5befb2d50f9842efb",
+        "pages": [
+          {
+            "page_id": "164353",
+            "task_ids": [
+              "page:164353",
+              "375050-ManagedInteractive",
+              "375051-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164354",
+            "task_ids": [
+              "page:164354",
+              "375055-ManagedInteractive",
+              "375056-ManagedInteractive",
+              "375057-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164355",
+            "task_ids": [
+              "page:164355",
+              "375059-ManagedInteractive",
+              "375060-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164356",
+            "task_ids": [
+              "page:164356",
+              "375061-ManagedInteractive",
+              "375062-ManagedInteractive",
+              "375066-ManagedInteractive",
+              "375063-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164357",
+            "task_ids": [
+              "page:164357",
+              "375068-ManagedInteractive",
+              "375067-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164358",
+            "task_ids": [
+              "page:164358",
+              "375070-ManagedInteractive",
+              "375071-ManagedInteractive",
+              "375072-ManagedInteractive",
+              "375073-ManagedInteractive",
+              "375074-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14389",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+        "pages": [
+          {
+            "page_id": "164360",
+            "task_ids": [
+              "page:164360",
+              "375075-ManagedInteractive",
+              "375076-ManagedInteractive",
+              "375078-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164361",
+            "task_ids": [
+              "page:164361",
+              "375079-ManagedInteractive",
+              "375080-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164362",
+            "task_ids": [
+              "page:164362",
+              "375084-ManagedInteractive",
+              "375083-ManagedInteractive",
+              "375085-ManagedInteractive",
+              "375086-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&severeDroughtAvailable=false&showBurnIndex=false&forestWithSuppressionAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164363",
+            "task_ids": [
+              "page:164363",
+              "375087-ManagedInteractive",
+              "375088-ManagedInteractive",
+              "375089-ManagedInteractive",
+              "375090-ManagedInteractive",
+              "375091-ManagedInteractive",
+              "375092-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164364",
+            "task_ids": [
+              "page:164364",
+              "375093-ManagedInteractive",
+              "375094-ManagedInteractive",
+              "375096-ManagedInteractive",
+              "375095-ManagedInteractive",
+              "375097-ManagedInteractive",
+              "375098-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=shrubThreeZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164365",
+            "task_ids": [
+              "page:164365",
+              "375099-ManagedInteractive",
+              "375100-ManagedInteractive",
+              "375101-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164366",
+            "task_ids": [
+              "page:164366",
+              "375103-ManagedInteractive",
+              "375102-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14390",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "2a45120084a07ca6e9be278a466049ac0f0cdc4c0a7dedded1c267cd660158bc",
+        "pages": [
+          {
+            "page_id": "164368",
+            "task_ids": [
+              "page:164368",
+              "375106-ManagedInteractive",
+              "375107-ManagedInteractive",
+              "375105-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164369",
+            "task_ids": [
+              "page:164369",
+              "375109-ManagedInteractive",
+              "375108-ManagedInteractive",
+              "375110-ManagedInteractive",
+              "375111-ManagedInteractive",
+              "375112-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=threeGreenZonePlains&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164370",
+            "task_ids": [
+              "page:164370",
+              "375113-ManagedInteractive",
+              "375114-ManagedInteractive",
+              "375115-ManagedInteractive",
+              "375117-ManagedInteractive",
+              "375118-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=mountainTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164371",
+            "task_ids": [
+              "page:164371",
+              "375119-ManagedInteractive",
+              "375120-ManagedInteractive",
+              "375121-ManagedInteractive",
+              "375122-ManagedInteractive",
+              "375123-ManagedInteractive",
+              "375124-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=shrubThreeZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=true&severeDroughtAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164372",
+            "task_ids": [
+              "page:164372",
+              "375125-ManagedInteractive",
+              "375126-ManagedInteractive",
+              "375127-ManagedInteractive",
+              "375128-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=mountainTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=true&severeDroughtAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164373",
+            "task_ids": [
+              "page:164373",
+              "375129-ManagedInteractive",
+              "375133-ManagedInteractive",
+              "375130-ManagedInteractive",
+              "375134-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164374",
+            "task_ids": [
+              "page:164374",
+              "375138-ManagedInteractive",
+              "375136-ManagedInteractive",
+              "375137-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      },
+      {
+        "activity_id": "14391",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "3de79850ba79e3b98ec6cb2bff741d45a1cc5e4cd446a22c8b288988dbc72fc0",
+        "pages": [
+          {
+            "page_id": "164376",
+            "task_ids": [
+              "page:164376",
+              "375140-ManagedInteractive",
+              "375141-ManagedInteractive",
+              "375142-ManagedInteractive",
+              "375144-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164377",
+            "task_ids": [
+              "page:164377",
+              "375145-ManagedInteractive",
+              "375146-ManagedInteractive",
+              "375147-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164378",
+            "task_ids": [
+              "page:164378",
+              "375151-ManagedInteractive",
+              "375153-ManagedInteractive",
+              "375152-ManagedInteractive",
+              "375149-ManagedInteractive",
+              "375154-ManagedInteractive",
+              "375155-ManagedInteractive",
+              "375150-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=defaultTwoZone&windSpeed=2&windDirection=270.5&helitackAvailable=false&fireLineAvailable=false&severeDroughtAvailable=false&showBurnIndex=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164379",
+            "task_ids": [
+              "page:164379",
+              "375156-ManagedInteractive",
+              "375157-ManagedInteractive",
+              "375158-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164380",
+            "task_ids": [
+              "page:164380",
+              "375161-ManagedInteractive",
+              "375165-ManagedInteractive",
+              "375162-ManagedInteractive",
+              "375166-ManagedInteractive",
+              "375163-ManagedInteractive",
+              "375164-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=townsThreeZone&windSpeed=4&windDirection=100&sparks=[[50000,40000],[50000,40000],[50000,40000]]&severeDroughtAvailable=false&showBurnIndex=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164381",
+            "task_ids": [
+              "page:164381",
+              "375168-ManagedInteractive",
+              "375169-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164382",
+            "task_ids": [
+              "page:164382",
+              "375171-ManagedInteractive",
+              "375172-ManagedInteractive",
+              "375174-ManagedInteractive",
+              "375175-ManagedInteractive",
+              "375173-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=dryTownsThreeZone&sparks=[[35000,31000],[35000,31000],[35000,31000]]&windSpeed=6&windDirection=265&severeDroughtAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          }
+        ]
+      },
+      {
+        "activity_id": "14392",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "8b2dfaaf3bf87eb7a47f2766054ad34cb8c0ffdb194070be0b8ffdffa8ebf188",
+        "pages": [
+          {
+            "page_id": "164384",
+            "task_ids": [
+              "page:164384",
+              "375176-ManagedInteractive",
+              "375179-ManagedInteractive",
+              "375180-ManagedInteractive",
+              "375181-ManagedInteractive",
+              "375182-ManagedInteractive",
+              "375183-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164385",
+            "task_ids": [
+              "page:164385",
+              "375184-ManagedInteractive",
+              "375185-ManagedInteractive",
+              "375186-ManagedInteractive",
+              "375187-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164386",
+            "task_ids": [
+              "page:164386",
+              "375190-ManagedInteractive",
+              "375191-ManagedInteractive",
+              "375189-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164387",
+            "task_ids": [
+              "page:164387",
+              "375192-ManagedInteractive",
+              "375193-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=fiveTownsThreeZone&severeDroughtAvailable&windSpeed=2&windDirection=165&showBurnIndex=true"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "fireline-button",
+              "helitack-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          },
+          {
+            "page_id": "164388",
+            "task_ids": [
+              "page:164388",
+              "375194-ManagedInteractive",
+              "375195-ManagedInteractive",
+              "375196-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164389",
+            "task_ids": [
+              "page:164389",
+              "375200-ManagedInteractive",
+              "375201-ManagedInteractive",
+              "375203-ManagedInteractive",
+              "375202-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          },
+          {
+            "page_id": "164390",
+            "task_ids": [
+              "page:164390",
+              "375204-ManagedInteractive",
+              "375205-ManagedInteractive",
+              "375206-ManagedInteractive"
+            ],
+            "model_urls": [],
+            "target_ids": [],
+            "operations": []
+          }
+        ]
+      }
+    ]
+  },
+  "request_id": "16a4b265-7a86-42a6-a923-27d5bf6709ea"
+}
