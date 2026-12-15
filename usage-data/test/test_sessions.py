@@ -11,9 +11,9 @@ SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "
 # every third session, whose gaps are 40 minutes, teacher and CODAP extras, SageModeler values and learner keys on
 # a quarter of the rows.
 EVENTS = """
-INSERT INTO events (id, session, application, activity, event, event_value, parameters, extras, "timestamp",
+INSERT INTO events (session, application, activity, event, event_value, parameters, extras, "timestamp",
                     learner_host, learner_key_hash)
-SELECT i::VARCHAR,
+SELECT
   CASE WHEN i % 37 = 0 THEN '' ELSE 's' || (i % 300)::VARCHAR END,
   ['CODAP', 'CODAPV3', 'Activity Player', 'CLUE', 'GeniStarDev', 'portal-report', NULL, ''][1 + (i % 300) % 8],
   'a',

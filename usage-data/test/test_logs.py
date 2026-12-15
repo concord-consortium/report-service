@@ -52,16 +52,17 @@ class LoadTest(StorageAssertions, unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.__exit__(None, None, None)
 
-    def test_strings_are_stored_with_zstd(self):
+    def test_strings_are_stored_with_zstd_except_where_events_names_a_method(self):
         self.assert_zstd_format(self.db)
+        self.assert_events_compression(self.db)
 
     def q(self, sql):
         return duck.run(self.db, sql, readonly=True)
 
-    def test_columns_are_the_raw_log_less_username_and_time(self):
+    def test_columns_are_the_raw_log_less_id_username_and_time(self):
         self.assertEqual([r[0] for r in self.q("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events' "
                                                "ORDER BY column_index;")],
-                         ["id", "session", "application", "activity", "event", "event_value", "parameters", "extras",
+                         ["session", "application", "activity", "event", "event_value", "parameters", "extras",
                           "timestamp", "learner_host", "learner_key_hash"])
 
     def test_hash_is_python_hmac(self):
@@ -97,8 +98,8 @@ class LoadTest(StorageAssertions, unittest.TestCase):
         self.assertNotIn(FIXTURE_KEY, dump)
 
     def test_raw_values_are_kept(self):
-        self.assertEqual(self.q("SELECT id, event, \"timestamp\" FROM events WHERE session = 's-ap';"),
-                         [["1", "change_activity_page", "1736866800123"]])
+        self.assertEqual(self.q("SELECT event, \"timestamp\" FROM events WHERE session = 's-ap';"),
+                         [["change_activity_page", "1736866800123"]])
 
     def test_load_log_rows_equal_per_month_counts(self):
         self.assertEqual(self.q("SELECT source_month, rows, files FROM load_log ORDER BY 1;"),

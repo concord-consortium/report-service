@@ -1,5 +1,7 @@
 -- logs.py prepends keys.HMAC_MACRO, the TEMP hmac() used for learner_key_hash below.
 SET preserve_insertion_order = false;
+-- events' columns name their own compression, and a disabled method would override dict_fsst.
+SET disabled_compression_methods = 'fsst,dictionary';
 BEGIN;
 INSERT INTO events
 WITH r AS (
@@ -11,7 +13,7 @@ WITH r AS (
   FROM r
 )
 SELECT
-  id, session, application,
+  session, application,
   CASE WHEN uuid_k IS NULL THEN activity ELSE replace(activity, uuid_k, kh) END,
   event,
   CASE WHEN uuid_k IS NULL THEN event_value ELSE replace(event_value, uuid_k, kh) END,

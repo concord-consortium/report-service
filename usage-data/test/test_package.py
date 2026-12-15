@@ -76,9 +76,10 @@ class PackageTest(StorageAssertions, unittest.TestCase):
                                     package.duckdb_version()]])
         self.assertEqual(rows[0], rows[1])
 
-    def test_files_stay_in_the_zstd_format_after_packaging(self):
+    def test_files_keep_their_compression_after_packaging(self):
         for f in (package.LOGS_FILE, package.PORTAL_LARA_FILE):
             self.assert_zstd_format(self.path(f))
+        self.assert_events_compression(self.path(package.LOGS_FILE))
 
     def test_rendered_docs_have_no_placeholder_and_show_the_counts(self):
         readme, guide = self.text["README.md"], self.text["DATA-GUIDE.md"]

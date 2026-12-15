@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
+SCHEMA = os.path.join(HERE, "..", "src", "sql", "schema.sql")
 
 from lib import mysql_export  # noqa: E402
 
@@ -39,15 +41,22 @@ class TempDir:
 
 
 def storage_format(db_path):
-    """(storage version tag, sorted compressions of the file's VARCHAR segments)."""
+    """(storage version tag, sorted compressions of the VARCHAR segments of every table but events)."""
     from lib import duck
     tag = duck.scalar(db_path, "SELECT tags['storage_version'] FROM duckdb_databases() WHERE NOT internal;",
                       readonly=True)
-    tables = [r[0] for r in duck.run(db_path, "SELECT table_name FROM duckdb_tables() WHERE NOT internal;",
-                                     readonly=True)]
+    tables = [r[0] for r in duck.run(db_path, "SELECT table_name FROM duckdb_tables() WHERE NOT internal "
+                                     "AND table_name <> 'events';", readonly=True)]
     sql = " UNION ".join(f"SELECT DISTINCT compression FROM pragma_storage_info('{t}') WHERE segment_type = 'VARCHAR'"
                          for t in tables)
     return tag, sorted(r[0] for r in duck.run(db_path, sql + ";", readonly=True))
+
+
+def declared_compression():
+    """{column: method} for each events column schema.sql names a compression for."""
+    with open(SCHEMA) as fh:
+        events = re.search(r"CREATE TABLE IF NOT EXISTS events \((.*?)\);", fh.read(), re.S).group(1)
+    return {c: m.upper() for c, m in re.findall(r"^\s*(\w+) VARCHAR USING COMPRESSION (\w+)", events, re.M)}
 
 
 class StorageAssertions:
@@ -58,6 +67,15 @@ class StorageAssertions:
         self.assertEqual(tag, "v1.5.0+", db_path)
         self.assertIn("ZSTD", comps, db_path)
         self.assertLessEqual(set(comps), {"ZSTD", "Uncompressed"}, db_path)
+
+    def assert_events_compression(self, db_path):
+        """Every segment of each events string column uses the compression schema.sql names for it."""
+        from lib import duck
+        declared = declared_compression()
+        self.assertEqual(set(declared.values()), {"ZSTD", "DICT_FSST"})
+        rows = duck.run(db_path, "SELECT column_name, string_agg(DISTINCT compression, ',') FROM pragma_storage_info('events') "
+                                 "WHERE segment_type = 'VARCHAR' GROUP BY column_name;", readonly=True)
+        self.assertEqual(dict(rows), declared, db_path)
 
 
 def quiet_log(step, message):
