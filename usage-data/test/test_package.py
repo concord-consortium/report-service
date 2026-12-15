@@ -88,6 +88,9 @@ class PackageTest(StorageAssertions, unittest.TestCase):
         events = self.manifest["tables"][package.LOGS_FILE]["events"]
         self.assertGreater(events, 0)
         self.assertIn(f"{events:,} logged events", readme)
+        logs_bytes = self.manifest["files"][package.LOGS_FILE]["bytes"]
+        self.assertIn(f"costs Concord about ${logs_bytes / 1e9 * 0.09:.2f} in data", readme)
+        self.assertIn("about $0.09 per GB", readme)
         self.assertIn("| 2025/01 | 3 | 2 |", guide)
         self.assertIn(f"| `portal_learners` | {self.manifest['tables'][package.PORTAL_LARA_FILE]['portal_learners']:,} |",
                       guide)

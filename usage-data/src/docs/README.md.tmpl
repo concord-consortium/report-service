@@ -32,7 +32,7 @@ To query the files on S3 without downloading them, skip steps 2 and 3 and see [O
 
 1. Click *Open Connection*, choose *Amazon S3*, and enter your access key ID and secret access key.
 2. You won't see the bucket listed, since you can only read one folder of it. Choose *Go > Go to Folder...* and enter `${output_folder}`.
-3. Select the five files above and download them into one folder of your own. `logs-24mo.duckdb` is large, so this takes a while.
+3. Select the five files above and download them into one folder of your own. `logs-24mo.duckdb` is large, so this takes a while, and each download of it costs Concord about ${logs_download_cost} in data transferred out of AWS.
 
 **With the AWS CLI:**
 
@@ -110,7 +110,7 @@ Each query reads only the parts of the files it needs, so this suits:
 - Questions answered from `sessions` (about 10 million rows) or the portal and LARA tables. A month of `sessions` by product took about 20 seconds in a test.
 - `events` over a few days at most, filtered on `timestamp`, or a sample with `LIMIT`. The filter lets DuckDB skip the rest of the file; an hour of events took about 6 seconds.
 
-Download the files instead for anything that needs more of `events` than a few days: counts across months, searching inside `parameters` or `extras`, or joining `events` to another table. Such a query pulls a large part of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for; a download moves it once. Download too for repeated heavy queries and for working offline.
+Download the files instead for anything that needs more of `events` than a few days: counts across months, searching inside `parameters` or `extras`, or joining `events` to another table. Such a query pulls a large part of the ${logs_size} file over the network every time it runs, so it is slow, and each run adds to the data transferred out of AWS that Concord pays for, about ${transfer_rate} per GB at AWS's list price; a download moves it once. Download too for repeated heavy queries and for working offline.
 
 The same rule applies: the results stay on Concord machines.
 

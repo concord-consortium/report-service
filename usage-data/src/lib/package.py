@@ -131,6 +131,9 @@ def sample_queries_md(blocks):
     return "\n".join(out).rstrip() + "\n"
 
 
+TRANSFER_OUT_USD_PER_GB = 0.09
+
+
 def gb(n):
     return f"{n / 1e9:.1f} GB"
 
@@ -163,6 +166,8 @@ def doc_values(manifest, allowlist, access_contact, output_prefix, portal_lara_b
         "logs_size": gb(logs_bytes),
         "portal_lara_size": gb(portal_lara_bytes),
         "total_size": gb(logs_bytes + portal_lara_bytes),
+        "transfer_rate": f"${TRANSFER_OUT_USD_PER_GB:.2f}",
+        "logs_download_cost": f"${logs_bytes / 1e9 * TRANSFER_OUT_USD_PER_GB:.2f}",
         "event_rows": f"{manifest['tables'][LOGS_FILE]['events']:,}",
         "session_rows": f"{manifest['tables'][LOGS_FILE]['sessions']:,}",
         "log_months_table": log_rows,
