@@ -10,11 +10,11 @@ import { sameOwner } from "../owner";
 import { ChatTurn, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { cachedCatalog } from "./catalog";
-import { FlClient } from "./client";
+import { FlClient, SessionStatus } from "./client";
 import { FL_CHAT_TIMEOUT_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { DeliveryFailure, SessionRefused } from "./errors";
 import { Interval, acceptInterval, betweenTurnActivity, newInterval } from "./interval";
-import { LeaseBudget, newLeaseBudget, withClassLease } from "./lease";
+import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext } from "./packet";
 import { toReply } from "./reply";
 import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
@@ -56,8 +56,11 @@ const sentState = (bodyJson: string, state: FlConversationState): FlConversation
   };
 };
 
-// The one action each delivery state offers; blocked offers none.
-const OFFERED: Record<string, string> = { retryable: "retry", unknown: "retry", failed: "continue", closed: "new_session" };
+// The one action each delivery state offers. A blocked delivery is never resent, so the student
+// continues past it.
+const OFFERED: Record<string, string> = {
+  retryable: "retry", unknown: "retry", failed: "continue", blocked: "continue", closed: "new_session",
+};
 
 export interface FlProviderDeps {
   client: FlClient;
@@ -69,21 +72,33 @@ export interface FlProviderDeps {
 export function createForeverLearningProvider({
   client, db, newBudget = newLeaseBudget, loadStagingMap,
 }: FlProviderDeps): TutorProvider {
-  // A refused session is closed only when its status says so; an active session, or a check that
-  // fails or cannot be had, is blocked.
+  // A refused session is closed only when its status says so. A status check that gets no answer, or
+  // cannot get the lease, leaves the refusal unknown, so the student can resend the saved request;
+  // any other answer is blocked. The check has a try at the lease even after the turn's waits have
+  // run out, since a refusal can come late in a stream.
   const refusal = async (classRef: DocumentReference, userId: string, sessionId: string, budget: LeaseBudget,
                          e: SessionRefused): Promise<DeliveryFailure> => {
-    let status: string;
+    let status: SessionStatus;
     try {
-      status = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, () => client.sessionStatus(userId, sessionId));
+      status = await withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
+        () => client.sessionStatus(userId, sessionId));
     } catch (err) {
-      status = "unknown";
+      status = "unanswered";
     }
     if (status === "closed") {
       await markClassSessionClosed(classRef, sessionId);
       return new DeliveryFailure("closed", "DEVELOPER_OPERATION_REFUSED", e.requestId);
     }
-    return new DeliveryFailure("blocked", "DEVELOPER_OPERATION_REFUSED", e.requestId);
+    return new DeliveryFailure(status === "unanswered" ? "unknown" : "blocked", "DEVELOPER_OPERATION_REFUSED",
+      e.requestId);
+  };
+
+  // A turn that could not get the class lease in time sent nothing under its saved request's key. A
+  // retry resending a saved request under its own key keeps that key, since its first send may have
+  // landed (unknown); any other request may go again under a new one (retryable).
+  const busy = async (ref: DocumentReference, keepsKey: boolean): Promise<DeliveryFailure> => {
+    const saved = (await ref.get()).data();
+    return new DeliveryFailure(keepsKey ? "unknown" : "retryable", "SESSION_BUSY", saved?.requestId);
   };
 
   // A new request body for the turn: the page walk, the pinned catalog and the packet, validated.
@@ -128,48 +143,60 @@ export function createForeverLearningProvider({
     const ref = reservationRef(db.doc(turn.conversation.parentPath));
     const sourceIds = turn.unit.docs.map(d => d.id);
     await discardUnsent(ref, sourceIds);
-    let reservation: Reservation;
-    // A saved request is resent even on a closed session: ForeverLearning replays it if it was
-    // committed, and refuses it if not, which the status check then records as closed.
-    if ((await ref.get()).exists) {
-      reservation = await reserve(ref, sourceIds, () => {
-        throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
-      });
-      if (reservation.resend === "new_key") {
-        reservation = await renewKey(ref);
+    let keepsKey = false;
+    const send = async () => {
+      let saved: Reservation;
+      // A saved request is resent even on a closed session: ForeverLearning replays it if it was
+      // committed, and refuses it if not, which the status check then records as closed.
+      if ((await ref.get()).exists) {
+        saved = await reserve(ref, sourceIds, () => {
+          throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
+        });
+        keepsKey = saved.resend === "same_key";
+        if (saved.resend === "new_key") {
+          saved = await renewKey(ref);
+        }
+      } else {
+        // A learner has one open ForeverLearning session per assignment, so a class doc that names
+        // another session, or marks this one closed, means this conversation's session has closed.
+        const classSession = classSessionOf(await classRef.get());
+        if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
+          throw new DeliveryFailure("closed", "SESSION_CLOSED");
+        }
+        const openSession = state.sessionId ?? await openClassSession(classRef, client, userId, budget);
+        const body = await buildBody(turn, state, userId, openSession, classRef, budget);
+        saved = await reserve(ref, sourceIds, () => ({ sessionId: openSession, key: randomUUID(), bodyJson: body }));
       }
-    } else {
-      // A learner has one open ForeverLearning session per assignment, so a class doc that names
-      // another session, or marks this one closed, means this conversation's session has closed.
-      const classSession = classSessionOf(await classRef.get());
-      if (state.sessionId && (classSession.sessionId !== state.sessionId || classSession.closed)) {
-        throw new DeliveryFailure("closed", "SESSION_CLOSED");
+      const { key, bodyJson } = saved;
+      let answer;
+      try {
+        answer = await withClassLease(classRef, FL_CHAT_TIMEOUT_MS, budget, async () => {
+          await turn.markPending(saved.requestId);
+          return client.chat(userId, key, bodyJson, id => noteRequestId(ref, id));
+        });
+      } catch (e) {
+        if (e instanceof SessionRefused) {
+          throw await refusal(classRef, userId, saved.sessionId, budget, e);
+        }
+        if (e instanceof DeliveryFailure && !e.requestId && saved.requestId) {
+          throw new DeliveryFailure(e.state, e.code, saved.requestId);
+        }
+        throw e;
       }
-      const openSession = state.sessionId ?? await openClassSession(classRef, client, userId, budget);
-      const body = await buildBody(turn, state, userId, openSession, classRef, budget);
-      reservation = await reserve(ref, sourceIds, () => ({ sessionId: openSession, key: randomUUID(), bodyJson: body }));
-    }
-    const { sessionId, key, bodyJson } = reservation;
-    const sent = sentState(bodyJson, state);
-
-    if (Date.now() > budget.deadline) {
-      throw new ChatTurnError("SESSION_BUSY", "no time is left to send a ForeverLearning turn");
-    }
-    let collected;
+      return { reservation: saved, collected: answer };
+    };
+    let sendResult;
     try {
-      collected = await withClassLease(classRef, FL_CHAT_TIMEOUT_MS, budget, async () => {
-        await turn.markPending(reservation.requestId);
-        return client.chat(userId, key, bodyJson, id => noteRequestId(ref, id));
-      });
+      sendResult = await send();
     } catch (e) {
-      if (e instanceof SessionRefused) {
-        throw await refusal(classRef, userId, sessionId, budget, e);
-      }
-      if (e instanceof DeliveryFailure && !e.requestId && reservation.requestId) {
-        throw new DeliveryFailure(e.state, e.code, reservation.requestId);
+      if (e instanceof ChatTurnError && e.code === "SESSION_BUSY") {
+        throw await busy(ref, keepsKey);
       }
       throw e;
     }
+    const { reservation, collected } = sendResult;
+    const { sessionId } = reservation;
+    const sent = sentState(reservation.bodyJson, state);
 
     const pageVisitId = String(turn.unit.docs[0].get("pageVisitId") ?? "");
     const { reply, record, accepted } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);

@@ -228,7 +228,7 @@ describe("the other requests", () => {
       request_id: "req_1", component: "message", step_id: "", status: "reserved",
       binding: { page_visit_id: "pv-1", interactive_id: null, basis: null },
     }))).toMatchObject({ code: "PROVIDER_ERROR" });
-    expect(await client.sessionStatus("u", "s")).toBe("unknown");
+    expect(await client.sessionStatus("u", "s")).toBe("unanswered");
   });
 
   it("turns a fetch that fails outright into PROVIDER_ERROR", async () => {
@@ -242,12 +242,13 @@ describe("the other requests", () => {
       .toMatchObject({ code: "PROVIDER_ERROR" });
   });
 
-  it("reads both session statuses, and unknown on a failure", async () => {
+  it("reads both session statuses, unknown on a refusal and unanswered on a 5xx", async () => {
     const active = setup(() => json(read("probes/status-active.json")));
     expect(await active.client.sessionStatus("u", "s1")).toBe("active");
     expect(active.calls[0].url).toBe("https://fl.test/v1/session/status?session_id=s1");
     expect(await setup(() => json(read("probes/status-closed.json"))).client.sessionStatus("u", "s1")).toBe("closed");
     expect(await setup(() => json(read("probes/refusal-403.json"), 403)).client.sessionStatus("u", "s1")).toBe("unknown");
+    expect(await setup(() => json("{}", 503)).client.sessionStatus("u", "s1")).toBe("unanswered");
   });
 
   it.each([

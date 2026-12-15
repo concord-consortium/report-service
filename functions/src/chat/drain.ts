@@ -120,10 +120,10 @@ export async function requestWake(conversation: Conversation): Promise<void> {
 }
 
 // The entry a provider's last turn ran on, standing in for one the assistant config no longer routes
-// the activity to.
-function sentWith(session: Partial<SessionDoc>, providerId: string): AssistantEntry {
+// the activity to. Its id is only for the provider to read; the session keeps entryId, null included.
+function sentWith(entryId: string | null, providerId: string): AssistantEntry {
   return {
-    id: providerEntryOf(session, providerId) ?? "", enabled: true, provider: providerId, intro: null,
+    id: entryId ?? "", enabled: true, provider: providerId, intro: null,
     view: "page", studentCanChooseView: false, forwardLogsWhileClosed: false,
   };
 }
@@ -433,8 +433,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
       // A retried message goes back through the provider that sent it, whatever its entry is now.
       const resendTo = unit.kind === "user" && session.resend?.messageId === last.id ? session.resend.provider : undefined;
+      let entryId = assistant?.id ?? null;
       if (resendTo && (assistant?.provider ?? DEFAULT_PROVIDER_ID) !== resendTo) {
-        assistant = sentWith(session, resendTo);
+        entryId = providerEntryOf(session, resendTo) ?? null;
+        assistant = sentWith(entryId, resendTo);
       }
       if (!resendTo && assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
         if (unit.kind === "log") {
@@ -465,9 +467,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       calledProviderId = providerId;
       providerTurns++;
       // A provider's state continues while its entry does; the stored transcript always continues.
-      const turnState = providerStateFor(session, providerId, assistant?.id ?? null);
+      const turnState = providerStateFor(session, providerId, entryId);
       const deliverySession: DeliverySession = {
-        fields: { ...sessionIdentity(conversation), owner, assistantId: assistant?.id ?? null, provider: providerId },
+        fields: { ...sessionIdentity(conversation), owner, assistantId: entryId, provider: providerId },
         providerId,
         state: turnState,
       };

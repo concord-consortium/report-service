@@ -320,6 +320,7 @@ describe("chat rules: learner path creates", () => {
     ["a client mayPresent", { mayPresent: true }, []],
     ["a client relayedAt", { relayedAt: Date.now() }, []],
     ["a client relayingAt", { relayingAt: Date.now() }, []],
+    ["a client relayFailedAt", { relayFailedAt: Date.now() }, []],
     ["no pageVisitId", {}, ["pageVisitId"]],
   ];
   it.each(receiptDenials)("DENIES a receipt with %s", async (_label, extra, drop) => {

@@ -11,9 +11,9 @@ export class DeliveryFailure extends Error {
   }
 }
 
-// DEVELOPER_OPERATION_REFUSED, as a 403 or an `error` event: closed or blocked once the session
-// status is known. ForeverLearning answers a closed session and an unknown session id with the same
-// 403, so only the status check tells them apart.
+// DEVELOPER_OPERATION_REFUSED, as a 403 or an `error` event: closed or blocked by the status check's
+// answer, unknown when it gets none. ForeverLearning answers a closed session and an unknown session
+// id with the same 403, so only the status check tells them apart.
 export class SessionRefused extends Error {
   constructor(public readonly requestId?: string) {
     super("ForeverLearning refused the session (DEVELOPER_OPERATION_REFUSED)");

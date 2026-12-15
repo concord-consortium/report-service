@@ -546,4 +546,30 @@ describeEmu("the drain's delivery seam [emulator]", () => {
     expect((await parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
     expect((await parentRef.collection("server").doc("session").get()).get("resend")).toBeUndefined();
   });
+
+  it("keeps a null entry id, and the state saved under it, when a retried message's entry is removed", async () => {
+    const { conversation, parentRef, send, recoverDelivery } = await setup();
+    const states: Array<Record<string, unknown>> = [];
+    const fake = recoveringProvider();
+    const process = fake.provider.processTurn;
+    fake.provider.processTurn = async turn => {
+      states.push(turn.state);
+      return process(turn);
+    };
+    const deps = depsFor({ fake: fake.provider, openai: fakeProvider().provider });
+    fake.state.failNext = true;
+    await handleMessageCreate(await send("u1"), conversation, deps);
+    const failed = (await parentRef.get()).get("delivery");
+    const sessionDoc = parentRef.collection("server").doc("session");
+    await sessionDoc.set({ providerEntries: { fake: null }, providerState: { fake: { marker: "kept" } } }, { merge: true });
+
+    const removed = { ...deps, loadAssistants: async () => indexAssistants(undefined) };
+    await handleMessageCreate(await recoverDelivery("r1", failed.id), conversation, removed);
+
+    expect(states).toHaveLength(2);
+    expect(states[1]).toEqual({ marker: "kept" });
+    const session = (await sessionDoc.get()).data() as any;
+    expect(session.assistantId).toBeNull();
+    expect(session.providerEntries.fake).toBeNull();
+  });
 });

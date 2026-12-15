@@ -321,6 +321,121 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(fresh.sourceMessageId).toBeUndefined();
   });
 
+  it("retries a busy turn that saved no request by building a fresh one", async () => {
+    const o = student().offering("230");
+    const late = depsFor({ newBudget: () => ({ deadline: Date.now() - 1 }) }).deps;
+    await handleMessageCreate(await o.send("u1"), o.conversation, late);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY" });
+
+    expect(await control(o, "retry")).toMatchObject({ disposition: "accepted" });
+
+    expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect((await parentOf(o)).delivery).toBeUndefined();
+  });
+
+  const holdLease = (classRef: admin.firestore.DocumentReference) =>
+    classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
+  const freeLease = (classRef: admin.firestore.DocumentReference) =>
+    classRef.update("providerState.foreverlearning.lease", admin.firestore.FieldValue.delete());
+
+  it("resends a request saved before a busy lease under a new key", async () => {
+    const { classRef, offering } = student();
+    const o = offering("231");
+    const short = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) }).deps;
+    await handleMessageCreate(await o.send("u0"), o.conversation, short);
+    await holdLease(classRef);
+    await handleMessageCreate(await o.send("u1"), o.conversation, short);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY" });
+    const saved = (await o.parentRef.collection("server").doc("request").get()).data() as any;
+    await freeLease(classRef);
+
+    expect(await control(o, "retry")).toMatchObject({ disposition: "accepted" });
+
+    const resent = chats()[1];
+    expect(resent.body).toBe(saved.bodyJson);
+    expect(resent.headers["idempotency-key"]).not.toBe(saved.key);
+    expect((await replies(o.messagesCol)).map(d => d.get("sourceMessageId"))).toEqual(["u0", "u1"]);
+  });
+
+  it("records a new-key resend that cannot get the lease as retryable", async () => {
+    const { classRef, offering } = student();
+    const o = offering("231b");
+    const short = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) }).deps;
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, short);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "retryable", code: "REQUEST_FAILED" });
+    await holdLease(classRef);
+
+    expect(await control(o, "retry", {}, short)).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()).toHaveLength(1);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY" });
+  });
+
+  it("keeps the key of a same-key resend that cannot get the lease, and sends it on the next retry", async () => {
+    const { classRef, offering } = student();
+    const o = offering("232");
+    const short = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) }).deps;
+    stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { sse: "replays/hosted-replay-http-1.sse" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, short);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    const lostKey = chats()[0].headers["idempotency-key"];
+    await holdLease(classRef);
+
+    expect(await control(o, "retry", {}, short)).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()).toHaveLength(1);
+    expect((await parentOf(o)).delivery).toMatchObject({
+      state: "unknown", code: "SESSION_BUSY", requestId: LOST_REQUEST_ID,
+    });
+    expect((await o.parentRef.collection("server").doc("request").get()).get("key")).toBe(lostKey);
+    await freeLease(classRef);
+
+    expect(await control(o, "retry")).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()[1].headers["idempotency-key"]).toBe(lostKey);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("continues past a blocked delivery, resending nothing, and answers the message queued behind it", async () => {
+    const o = student().offering("233");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
+    stub.script("status", { json: "probes/status-active.json" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "blocked", code: "DEVELOPER_OPERATION_REFUSED" });
+    await o.send("u2");
+    stub.requests.length = 0;
+
+    expect(await control(o, "continue", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    expect(chats()).toHaveLength(1);
+    expect(bodyOf(chats()[0]).prompt).toBe("Why does wind matter?");
+    const parent = await parentOf(o);
+    expect(parent.delivery).toBeUndefined();
+    expect(parent.lastProcessedMessageId).toBe("u2");
+    expect((await replies(o.messagesCol)).map(d => d.get("sourceMessageId"))).toEqual(["u2"]);
+  });
+
+  it("closes a refusal left unknown once its same-key resend is refused and the status says closed", async () => {
+    const { classRef, offering } = student();
+    const o = offering("234");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403 }, { json: "probes/refusal-403.json", status: 403 });
+    stub.script("status", { json: "probes/status-closed.json", status: 500 }, { json: "probes/status-closed.json" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DEVELOPER_OPERATION_REFUSED" });
+
+    expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
+
+    const [first, resent] = chats();
+    expect(resent.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
+    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+  });
+
   it("keeps each failed retry's notice and marks only the last one recovered", async () => {
     const o = student().offering("207");
     const { deps } = depsFor();

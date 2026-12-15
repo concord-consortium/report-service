@@ -32,7 +32,9 @@ export interface ApDeliveryRequest {
   };
 }
 
-export type SessionStatus = "active" | "closed" | "unknown";
+// "unanswered" when no answer came (a network error, a timeout, a 408, a 429 or a 5xx); "unknown"
+// for an answer that names neither status, a refusal included.
+export type SessionStatus = "active" | "closed" | "unknown" | "unanswered";
 
 export interface FlClient {
   prepare(userId: string, key: string, setup: object): Promise<{ sessionId: string }>;
@@ -146,7 +148,7 @@ export function createFlClient(config: FlConfig): FlClient {
         const status = json?.session?.status;
         return status === "active" || status === "closed" ? status : "unknown";
       } catch (e) {
-        return "unknown";
+        return isRefusal(e) ? "unknown" : "unanswered";
       }
     },
 

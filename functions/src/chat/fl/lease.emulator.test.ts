@@ -3,7 +3,7 @@ import * as admin from "firebase-admin";
 import { setTimeout as sleep } from "timers/promises";
 
 import { ChatTurnError } from "../codes";
-import { newLeaseBudget, withClassLease } from "./lease";
+import { newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
@@ -61,6 +61,22 @@ describeEmu("the class session lease [emulator]", () => {
     });
     expect(Date.now() - started).toBeLessThan(500);
     expect(during.holder).not.toBe("dead");
+  });
+
+  it("takes no free lease once the budget's deadline has passed", async () => {
+    const ref = await seededClass();
+    const call = jest.fn(async () => "never");
+
+    await expect(withClassLease(ref, 1000, { deadline: Date.now() - 1 }, call)).rejects.toMatchObject({ code: "SESSION_BUSY" });
+
+    expect(call).not.toHaveBeenCalled();
+    expect(await leaseOf(ref)).toBeUndefined();
+  });
+
+  it("gives one more try at a free lease after the deadline", async () => {
+    const ref = await seededClass();
+
+    expect(await withClassLease(ref, 1000, oneMoreTry({ deadline: Date.now() - 1 }), async () => "called")).toBe("called");
   });
 
   it("gives up with SESSION_BUSY by the budget's deadline without calling", async () => {

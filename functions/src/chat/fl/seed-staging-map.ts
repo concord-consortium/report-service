@@ -22,10 +22,13 @@ function problemsOf(file: any): string[] {
   file.sequences.forEach((s: any, i: number) => {
     if (!isId(s?.staging_sequence_id) || !isId(s?.sequence_id)) {
       problems.push(`sequences[${i}]: staging_sequence_id and sequence_id must be numeric strings`);
+    } else if (sequences.has(s.staging_sequence_id)) {
+      problems.push(`sequences[${i}]: staging_sequence_id ${s.staging_sequence_id} is listed twice`);
     } else {
       sequences.set(s.staging_sequence_id, s.sequence_id);
     }
   });
+  const activities = new Set<string>();
   file.activities.forEach((a: any, i: number) => {
     const label = `activities[${i}]`;
     for (const key of ["staging_activity_id", "staging_sequence_id", "activity_id", "sequence_id"]) {
@@ -33,6 +36,11 @@ function problemsOf(file: any): string[] {
         problems.push(`${label}: ${key} must be a numeric string`);
       }
     }
+    const activity = `${a?.staging_lesson_id} ${a?.staging_activity_id}`;
+    if (activities.has(activity)) {
+      problems.push(`${label}: staging activity ${a?.staging_activity_id} of ${a?.staging_lesson_id} is listed twice`);
+    }
+    activities.add(activity);
     if (sequences.get(a?.staging_sequence_id) !== a?.sequence_id) {
       problems.push(`${label}: its sequence pair is not in sequences`);
     }
@@ -48,12 +56,17 @@ function problemsOf(file: any): string[] {
       problems.push(`${label}: pages must be a non-empty list`);
       return;
     }
+    const pageIds = new Set<string>();
     a.pages.forEach((p: any, j: number) => {
       const pageLabel = `${label}.pages[${j}]`;
       if (!isId(p?.staging_page_id) || !isId(p?.page_id)) {
         problems.push(`${pageLabel}: staging_page_id and page_id must be numeric strings`);
         return;
       }
+      if (pageIds.has(p.staging_page_id)) {
+        problems.push(`${pageLabel}: staging_page_id ${p.staging_page_id} is listed twice`);
+      }
+      pageIds.add(p.staging_page_id);
       const tasks = p.task_ids;
       if (typeof tasks !== "object" || tasks === null || Array.isArray(tasks)
           || !Object.values(tasks).every(t => typeof t === "string")) {

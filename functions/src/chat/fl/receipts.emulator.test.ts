@@ -6,7 +6,7 @@ import * as admin from "firebase-admin";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { STALE_LOCK_MS } from "./constants";
+import { FL_RECEIPT_RELAYS, STALE_LOCK_MS } from "./constants";
 import { flHarness, serveActivities } from "./emulator-harness";
 import { receiptTrackRef } from "./receipts";
 import deliveryRequestSchema from "./schemas/ap.delivery-request.v1.schema.json";
@@ -334,15 +334,51 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
     expect(deliveries()).toHaveLength(1);
   });
 
-  it("relays no receipt for a no_reply", async () => {
+  it("refuses a reservation for a no_reply without relaying it", async () => {
     const o = student().offering("314");
     const { deps, replyId, record } = await answered(o, "replays/local-v3-no-reply.sse");
     expect(record.disposition).toBe("no_reply");
 
-    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" });
+    const doc = await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
 
     expect(deliveries()).toHaveLength(0);
+    expect(doc.mayPresent).toBe(false);
     expect(doc.relayedAt).toBeUndefined();
+  });
+
+  it("marks a refused final receipt as never to be relayed, and deletes its tracking doc", async () => {
+    const o = student().offering("315");
+    const { deps, replyId } = await answered(o);
+    await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+    stub.script("delivery", { json: "probes/refusal-400-context.json", status: 400 });
+
+    const final = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" }, `${replyId}-final`);
+
+    expect(deliveries()).toHaveLength(2);
+    expect(final.relayFailedAt).toBeDefined();
+    expect(final.relayedAt).toBeUndefined();
+    expect((await receiptTrackRef(o.messagesCol.doc(`${replyId}-final`)).get()).exists).toBe(false);
+  });
+
+  it("leaves a final receipt held for a later receipt once its invocation is past its window", async () => {
+    const o = student().offering("316");
+    const { replyId } = await answered(o);
+    const { deps } = depsFor({ deadRelayWindowMs: -1 });
+    const reservationRef = o.messagesCol.doc(`${replyId}-reserved`);
+    await reservationRef.set({
+      ...o.owner, kind: "receipt", createdAt: admin.firestore.Timestamp.now(), component: "message", stepId: "",
+      activityId: 14384, pageId: 164319, pageVisitId: "pv-receipt", sourceMessageId: replyId, status: "reserved",
+    });
+    await receipt(o, deps, { sourceMessageId: replyId, status: "stale" }, `${replyId}-final`);
+
+    await handleMessageCreate(await reservationRef.get(), o.conversation, deps);
+
+    expect((await reservationRef.get()).get("mayPresent")).toBe(true);
+    expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved"]);
+    const final = o.messagesCol.doc(`${replyId}-final`);
+    expect((await final.get()).get("relayingAt")).toBeUndefined();
+    expect((await receiptTrackRef(final).get()).exists).toBe(true);
+    await receiptTrackRef(final).delete();
   });
 
   it("makes a timed-out delivery call again identically, and refuses the reservation when every call fails", async () => {
@@ -489,12 +525,67 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
       await receiptTrackRef(ref).delete();
     });
 
+    it("keeps a final receipt whose calls all go unanswered, and relays it at a receipt after the window", async () => {
+      const o = student().offering("336-retry");
+      const { replyId } = await answered(o);
+      const { deps } = depsFor({ requestTimeoutMs: 200 });
+      await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+      stub.script("delivery", { hang: true }, { hang: true }, { hang: true });
+
+      const failed = await receipt(o, deps, { sourceMessageId: replyId, status: "rendered" }, `${replyId}-final`);
+
+      expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "rendered", "rendered", "rendered"]);
+      expect(failed.relayingAt).toBeDefined();
+      expect(failed.relayedAt).toBeUndefined();
+      expect(failed.relayFailedAt).toBeUndefined();
+      const ref = o.messagesCol.doc(`${replyId}-final`);
+      expect((await receiptTrackRef(ref).get()).get("relays")).toBe(1);
+      await ref.update({ relayingAt: longAgo() });
+      await receiptTrackRef(ref).update({ relaySince: longAgo() });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries().map(r => bodyOf(r).status)).toEqual(["reserved", "rendered", "rendered", "rendered", "rendered"]);
+      expect((await ref.get()).get("relayedAt")).toBeDefined();
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
+    it("gives up a final receipt that has had its relays", async () => {
+      const o = student().offering("337");
+      const { deps, replyId } = await answered(o);
+      await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+      const ref = await leftBehind(o, `${replyId}-final`,
+        { sourceMessageId: replyId, status: "rendered", relayingAt: longAgo() });
+      await receiptTrackRef(ref).update({ relays: FL_RECEIPT_RELAYS });
+      stub.requests.length = 0;
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries()).toHaveLength(0);
+      expect((await ref.get()).get("relayFailedAt")).toBeDefined();
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
     it("deletes the tracking doc of a receipt already settled", async () => {
       const o = student().offering("335");
       const { deps, replyId } = await answered(o);
       const ref = await leftBehind(o, `${replyId}-reserved`, {
         sourceMessageId: replyId, status: "reserved", relayingAt: longAgo(), relayedAt: longAgo(), mayPresent: true,
       });
+
+      await nextReceipt(o, deps);
+
+      expect(deliveries()).toHaveLength(0);
+      expect((await receiptTrackRef(ref).get()).exists).toBe(false);
+    });
+
+    it("never claims a final receipt given up as not relayed", async () => {
+      const o = student().offering("338");
+      const { deps, replyId } = await answered(o);
+      await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+      const ref = await leftBehind(o, `${replyId}-final`,
+        { sourceMessageId: replyId, status: "rendered", relayingAt: longAgo(), relayFailedAt: longAgo() });
+      stub.requests.length = 0;
 
       await nextReceipt(o, deps);
 

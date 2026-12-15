@@ -24,5 +24,7 @@ export const CHAT_FUNCTION_TIMEOUT_S = 120;
 // How far into a receipt's invocation a relay that died may still be started: one takes at most a
 // reservation's calls, its close and one held final's calls.
 export const DEAD_RELAY_WINDOW_MS = CHAT_FUNCTION_TIMEOUT_S * 1000 - 3 * FL_DELIVERY_BUDGET_MS;
+// The relays any receipt gets, each of FL_DELIVERY_ATTEMPTS calls, before it is given up.
+export const FL_RECEIPT_RELAYS = 3;
 // A lock older than this belongs to an invocation the function timeout has already ended.
 export const STALE_LOCK_MS = (CHAT_FUNCTION_TIMEOUT_S + 30) * 1000;

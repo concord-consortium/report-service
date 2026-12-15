@@ -170,7 +170,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     }
   });
 
-  it("ends SESSION_BUSY with no chat when the lease outlasts the turn's deadline", async () => {
+  it("records a retryable SESSION_BUSY delivery, with no chat, when the lease outlasts the turn's deadline", async () => {
     const { classRef, offering } = student();
     const o = offering("108");
     const { deps } = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) });
@@ -178,39 +178,28 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     stub.requests.length = 0;
     await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
 
-    await expect(handleMessageCreate(await o.send("u1"), o.conversation, deps)).rejects.toThrow("busy");
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect(chats()).toHaveLength(0);
     const parent = (await o.parentRef.get()).data() as any;
-    expect(parent.errorCode).toBe("SESSION_BUSY");
-    expect(parent.status).toBe("error");
-    expect(parent.delivery).toBeUndefined();
+    expect(parent.delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY", messageId: "u1" });
     expect(parent.lastProcessedMessageId).toBe("u0");
-  });
-
-  it("sends no chat once the turn's deadline has passed, and sends the saved body on the next attempt", async () => {
-    const { offering } = student();
-    const o = offering("108b");
-    let spent = true;
-    const { deps } = depsFor({ newBudget: () => ({ deadline: spent ? Date.now() - 1 : Date.now() + 20_000 }) });
-    const u1 = await o.send("u1");
-
-    await expect(handleMessageCreate(u1, o.conversation, deps)).rejects.toThrow("no time is left");
-
-    expect(chats()).toHaveLength(0);
-    const parent = (await o.parentRef.get()).data() as any;
-    expect(parent).toMatchObject({ status: "error", errorCode: "SESSION_BUSY" });
-    expect(parent.delivery).toBeUndefined();
     const saved = (await o.parentRef.collection("server").doc("request").get()).data() as any;
     expect(saved.bodyJson).toEqual(expect.any(String));
+    expect(saved.resend).toBeUndefined();
+  });
 
-    spent = false;
-    await handleMessageCreate(u1, o.conversation, deps);
+  it("takes no lease once the turn's deadline has passed, even a free one, and saves no request", async () => {
+    const { classRef, offering } = student();
+    const o = offering("108b");
+    const { deps } = depsFor({ newBudget: () => ({ deadline: Date.now() - 1 }) });
 
-    expect(chats()).toHaveLength(1);
-    expect(chats()[0].body).toBe(saved.bodyJson);
-    expect(chats()[0].headers["idempotency-key"]).toBe(saved.key);
-    expect(await replies(o.messagesCol)).toHaveLength(1);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(stub.requests).toHaveLength(0);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "retryable", code: "SESSION_BUSY" });
+    expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
+    expect((await classRef.get()).get("providerState.foreverlearning.lease")).toBeUndefined();
   });
 
   it("answers past a saved request that was never sent for a message no longer queued", async () => {
@@ -322,8 +311,10 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
   it.each([
     ["a 403 on an active session", "blocked", "DEVELOPER_OPERATION_REFUSED", [{ json: "probes/refusal-403.json", status: 403 }],
      { json: "probes/status-active.json" }],
-    ["a 403 whose status check fails", "blocked", "DEVELOPER_OPERATION_REFUSED",
+    ["a 403 whose status check fails", "unknown", "DEVELOPER_OPERATION_REFUSED",
      [{ json: "probes/refusal-403.json", status: 403 }], { json: "probes/status-closed.json", status: 500 }],
+    ["a 403 whose status check is refused", "blocked", "DEVELOPER_OPERATION_REFUSED",
+     [{ json: "probes/refusal-403.json", status: 403 }], { json: "probes/refusal-403.json", status: 403 }],
     ["a 429", "retryable", "DEVELOPER_CAPACITY_LIMIT", [{ json: "synthetic/refusal-429-capacity-limit.json", status: 429 }],
      { json: "probes/status-active.json" }],
   ] as Array<[string, string, string, any[], any]>)("records %s as %s", async (name, state, code, answers, status) => {
@@ -337,6 +328,43 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state, code });
     expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
+  });
+
+  it("records a refusal as unknown when its status check cannot get the class lease", async () => {
+    const { classRef, offering } = student();
+    const o = offering("114b");
+    let deadline = () => Date.now() + 20_000;
+    const { deps } = depsFor({ newBudget: () => ({ deadline: deadline() }) });
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    stub.requests.length = 0;
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403, delayMs: 1_000 });
+    deadline = () => Date.now() + 1_500;
+
+    const turn = handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    while (chats().length === 0) {
+      await new Promise(r => setTimeout(r, 20));
+    }
+    await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
+    await turn;
+
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "unknown", code: "DEVELOPER_OPERATION_REFUSED" });
+  });
+
+  it("still checks the session's status for a refusal that comes after the turn's deadline", async () => {
+    const { classRef, offering } = student();
+    const o = offering("114c");
+    let deadline = () => Date.now() + 20_000;
+    const { deps } = depsFor({ newBudget: () => ({ deadline: deadline() }) });
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403, delayMs: 1_000 });
+    stub.script("status", { json: "probes/status-closed.json" });
+    deadline = () => Date.now() + 500;
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
+    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
   });
 
   it("checks the session's status for a refusal that comes as a stream error event", async () => {

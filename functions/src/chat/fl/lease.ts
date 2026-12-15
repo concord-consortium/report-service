@@ -19,6 +19,10 @@ export interface LeaseBudget {
 
 export const newLeaseBudget = (now = Date.now()): LeaseBudget => ({ deadline: now + FL_LEASE_WAIT_MS });
 
+// `budget`, or one that still allows a single try at the lease once `budget` has run out.
+export const oneMoreTry = (budget: LeaseBudget): LeaseBudget =>
+  ({ deadline: Math.max(budget.deadline, Date.now() + LEASE_POLL_MS) });
+
 // Deletes the lease only while `holder` still holds it.
 async function releaseClassLease(classRef: DocumentReference, holder: string): Promise<void> {
   await classRef.firestore.runTransaction(async tx => {
@@ -29,7 +33,8 @@ async function releaseClassLease(classRef: DocumentReference, holder: string): P
 }
 
 // Throws ChatTurnError("SESSION_BUSY") without calling `call` when the lease cannot be had by the
-// budget's deadline. A lease past its expiresAt belongs to a holder that died and is taken over.
+// budget's deadline, checked in the transaction that takes it, so no lease is taken after it. A lease
+// past its expiresAt belongs to a holder that died and is taken over.
 export async function withClassLease<T>(classRef: DocumentReference, callTimeoutMs: number,
                                         budget: LeaseBudget, call: () => Promise<T>): Promise<T> {
   const holder = randomUUID();
@@ -37,15 +42,18 @@ export async function withClassLease<T>(classRef: DocumentReference, callTimeout
     const taken = await classRef.firestore.runTransaction(async tx => {
       const lease = (await tx.get(classRef)).get(LEASE_FIELD);
       if (lease && lease.expiresAt > Date.now()) {
-        return false;
+        return "held";
+      }
+      if (Date.now() > budget.deadline) {
+        return "late";
       }
       tx.update(classRef, LEASE_FIELD, { holder, expiresAt: Date.now() + callTimeoutMs + FL_LEASE_MARGIN_MS });
-      return true;
+      return "taken";
     });
-    if (taken) {
+    if (taken === "taken") {
       break;
     }
-    if (Date.now() + LEASE_POLL_MS > budget.deadline) {
+    if (taken === "late" || Date.now() + LEASE_POLL_MS > budget.deadline) {
       throw new ChatTurnError("SESSION_BUSY", "the class's ForeverLearning session is busy");
     }
     await sleep(LEASE_POLL_MS);

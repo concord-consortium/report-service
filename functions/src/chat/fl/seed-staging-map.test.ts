@@ -35,6 +35,15 @@ describe("buildStagingMapDoc", () => {
     ["a sequence pair not in sequences", (m: any) => {
       m.activities[2].sequence_id = "856";
     }, /activities\[2\]: its sequence pair is not in sequences/],
+    ["a staging sequence listed twice", (m: any) => {
+      m.sequences.push({ ...m.sequences[0] });
+    }, /sequences\[\d+\]: staging_sequence_id \d+ is listed twice/],
+    ["a staging activity listed twice", (m: any) => {
+      m.activities.push(JSON.parse(JSON.stringify(m.activities[0])));
+    }, /activities\[\d+\]: staging activity \d+ of \S+ is listed twice/],
+    ["a staging page listed twice in one activity", (m: any) => {
+      m.activities[0].pages.push({ ...m.activities[0].pages[0] });
+    }, /activities\[0\]\.pages\[\d+\]: staging_page_id \d+ is listed twice/],
     ["a malformed hash", (m: any) => {
       m.activities[3].content_sha256 = "abc";
     }, /activities\[3\]: content_sha256 must be 64 hex characters/],
