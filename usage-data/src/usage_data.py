@@ -84,9 +84,10 @@ def window_last_month():
     return (first_of_this_month - datetime.timedelta(days=1)).replace(day=1)
 
 
-def conns():
+def take_conns():
+    """Takes the database passwords out of the environment, so no child process inherits them."""
     return {db: mysql_export.DbConn(db, os.environ[f"{db.upper()}_DB_HOST"], DB_PORT,
-                                    os.environ[f"{db.upper()}_DB_USER"], os.environ[f"{db.upper()}_DB_PASSWORD"])
+                                    os.environ[f"{db.upper()}_DB_USER"], os.environ.pop(f"{db.upper()}_DB_PASSWORD"))
             for db in ("portal", "lara")}
 
 
@@ -155,12 +156,12 @@ def smoke_output(result):
     log(step, f"probe put and deleted, result written to {result_uri}, {time.monotonic() - started:.1f}s")
 
 
-def smoke():
+def smoke(conns):
     month = window_last_month()
     result = {
         "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "image_tag": os.environ.get("IMAGE_TAG", "unknown"),
-        "databases": {name: smoke_db(conn, SMOKE_TABLES[name]) for name, conn in conns().items()},
+        "databases": {name: smoke_db(conn, SMOKE_TABLES[name]) for name, conn in conns.items()},
         "logs": smoke_logs(month),
     }
     smoke_output(result)
@@ -168,7 +169,7 @@ def smoke():
         raise StepFailed("FORCE_FAIL=1: failing on purpose to test the failure email")
 
 
-def full(current):
+def full(current, conns):
     """current is a one-item list naming the running step, for the failure line."""
     hmac_key = os.environ.pop("HMAC_KEY")
     months = logs.window(window_last_month())
@@ -178,14 +179,14 @@ def full(current):
     pl_db = os.path.join(WORK_DIR, package.PORTAL_LARA_FILE)
     out = os.path.join(WORK_DIR, "out")
     discard(logs_db, pl_db, out)
-    build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db)
+    build_and_publish(current, conns, hmac_key, months, started_at, allowlist, logs_db, pl_db)
 
 
-def build_and_publish(current, hmac_key, months, started_at, allowlist, logs_db, pl_db):
+def build_and_publish(current, conns, hmac_key, months, started_at, allowlist, logs_db, pl_db):
     log("window", f"{logs.month_key(months[0])} to {logs.month_key(months[-1])}, snapshot {started_at:%Y-%m-%d}")
 
     current[0] = "portal-lara"
-    portal_lara.build(conns(), pl_db, WORK_DIR, hmac_key, log, allowlist)
+    portal_lara.build(conns, pl_db, WORK_DIR, hmac_key, log, allowlist)
     current[0] = "logs"
     logs.load_window(logs_db, months, LOG_PREFIX, WORK_DIR, hmac_key, log)
     log("logs", f"largest child process peaked at {duck.peak_child_gb():.1f} GB")
@@ -220,11 +221,12 @@ def main():
         memory_limit = duck.configure(os.path.join(WORK_DIR, "duckdb-tmp"), os.environ.get("DUCKDB_MEMORY_LIMIT"))
         log("duckdb", f"memory_limit {memory_limit}, container {duck.container_memory() / 2**30:.1f} GiB")
         check_env()
+        conns = take_conns()
         if mode == "smoke":
             current[0] = "smoke"
-            smoke()
+            smoke(conns)
         elif mode == "full":
-            full(current)
+            full(current, conns)
         else:
             raise StepFailed(f"unknown MODE {mode!r}")
     except Exception as exc:

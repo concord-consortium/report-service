@@ -2,6 +2,7 @@ import datetime
 import functools
 import io
 import os
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -63,6 +64,21 @@ class FullRunTest(unittest.TestCase):
         self.assertNotIn(TEST_HMAC_KEY, out)
         self.assertNotIn(READER_PASSWORD, out)
 
+    def test_no_child_process_inherits_a_database_password(self):
+        envs = []
+
+        def recording(real):
+            def launch(*args, **kw):
+                envs.append(kw.get("env") or dict(os.environ))
+                return real(*args, **kw)
+            return launch
+        with mock.patch.object(subprocess, "run", recording(subprocess.run)), \
+                mock.patch.object(subprocess, "Popen", recording(subprocess.Popen)):
+            code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertGreater(len(envs), 10)
+        self.assertEqual([e for e in envs if READER_PASSWORD in e.values()], [])
+
     def test_dry_run_uploads_nothing(self):
         os.environ["DRY_RUN"] = "1"
         code, out = self.main()
@@ -83,7 +99,8 @@ class FullRunTest(unittest.TestCase):
         os.environ["DRY_RUN"] = "1"
         self.assertEqual(self.main()[0], 0)
         del os.environ["DRY_RUN"]
-        os.environ["HMAC_KEY"] = TEST_HMAC_KEY
+        os.environ.update({"HMAC_KEY": TEST_HMAC_KEY, "PORTAL_DB_PASSWORD": READER_PASSWORD,
+                           "LARA_DB_PASSWORD": READER_PASSWORD})
         code, out = self.main()
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.s3.calls), len(package.UPLOAD_ORDER))
