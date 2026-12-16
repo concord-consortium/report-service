@@ -2,14 +2,15 @@ import { TurnFailure } from "../permanent-error";
 
 export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
 
-// A turn whose outcome the conversation must record as a delivery: the drain writes it on the
-// parent with a notice and stops draining; it is never stepped over.
+// A turn whose outcome the conversation records as a delivery. For a turn the student is waiting on,
+// the drain writes it on the parent with a notice and stops draining; a quiet turn's settles and the
+// drain steps over it.
 export class DeliveryFailure extends TurnFailure {
-  // set on a chat refused before any stream began
+  // set on a request refused with an HTTP status before any stream began
   atDoor?: boolean;
   // set on a chat that got no HTTP answer at all
   noAnswer?: boolean;
-  // the HTTP status of a refusal at the door
+  // the HTTP status of a request refused before any stream began
   httpStatus?: number;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
@@ -40,7 +41,7 @@ export const IN_PROGRESS_CODES = new Set(["DEVELOPER_REQUEST_IN_PROGRESS", "REQU
 // answer, unknown when it gets none. ForeverLearning answers a closed session and an unknown session
 // id with the same 403, so only the status check tells them apart.
 export class SessionRefused extends Error {
-  // set on a chat refused before any stream began
+  // set on a request refused with an HTTP status before any stream began
   atDoor?: boolean;
   constructor(public readonly requestId?: string) {
     super("ForeverLearning refused the session (DEVELOPER_OPERATION_REFUSED)");

@@ -376,7 +376,7 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(Object.keys(record?.screened ?? {})).toEqual(["q3"]);
     const queued = await queueOf(s);
     expect(queued.map(d => d.get("signal"))).toEqual([expect.objectContaining({
-      eventId: "a2:r", occurredAt: new Date(t).toISOString(),
+      eventId: "a2:r", occurredAt: new Date(t).toISOString(), actor: "system",
       fields: expect.objectContaining({ origin: "restored", question_id: "q2", saved_before_ms: t - (queuedAt + 1) }),
     })]);
 

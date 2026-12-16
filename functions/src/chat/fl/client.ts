@@ -87,8 +87,9 @@ export interface FlClient {
   end(userId: string, sessionId: string, operationId: string): Promise<CloseResult>;
   discard(userId: string, sessionId: string, operationId: string): Promise<CloseResult>;
   catalog(userId: string, sessionId: string): Promise<ApCatalog>;
-  sessionStatus(userId: string, sessionId: string): Promise<SessionStatus>;
-  // Sends a saved body under its saved key; onRequestId runs as soon as the request's id is known.
+  sessionStatus(userId: string, sessionId: string, opts?: { timeoutMs?: number }): Promise<SessionStatus>;
+  // Sends a saved body under its saved key; onRequestId runs as soon as the request's id is known. A
+  // timeoutMs can shorten the client's chat timeout, never lengthen it.
   chat(userId: string, key: string, body: string, onRequestId: (id: string) => Promise<void>,
        opts?: { timeoutMs?: number }): Promise<ChatAnswer>;
   recover(userId: string, sessionId: string, requestId: string, opts?: { timeoutMs?: number }): Promise<Recovery>;
@@ -234,9 +235,10 @@ export function createFlClient(config: FlConfig): FlClient {
       return json as ApCatalog;
     },
 
-    async sessionStatus(userId, sessionId) {
+    async sessionStatus(userId, sessionId, opts = {}) {
       try {
-        const json = await request("GET", `/v1/session/status?session_id=${encodeURIComponent(sessionId)}`, userId);
+        const json = await request("GET", `/v1/session/status?session_id=${encodeURIComponent(sessionId)}`, userId,
+          { timeoutMs: opts.timeoutMs });
         const status = json?.session?.status;
         return status === "active" || status === "closed" ? status : "unknown";
       } catch (e) {
@@ -298,7 +300,7 @@ export function createFlClient(config: FlConfig): FlClient {
 
     async chat(userId, key, body, onRequestId, opts = {}) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? chatTimeoutMs);
+      const timer = setTimeout(() => controller.abort(), Math.min(opts.timeoutMs ?? chatTimeoutMs, chatTimeoutMs));
       let requestId: string | undefined;
       try {
         let res: Response;

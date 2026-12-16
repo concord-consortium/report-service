@@ -209,7 +209,7 @@ function resent(s: BatchSignal, now: number): QueuedSignal {
   const origin = s.signal.fields.origin === "cleared" ? "cleared" : "restored";
   return {
     signal: { ...s.signal, eventId: `${s.signal.eventId}:r`, occurredAt: new Date(now).toISOString(),
-      fields: { ...s.signal.fields, origin, saved_before_ms: Math.max(0, now - savedAt) } },
+      actor: origin === "restored" ? "system" : s.signal.actor, fields: { ...s.signal.fields, origin, saved_before_ms: Math.max(0, now - savedAt) } },
     sources: [],
     ...(s.hash ? { hash: s.hash } : {}),
   };

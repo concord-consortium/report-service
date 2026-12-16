@@ -371,6 +371,14 @@ describe("event-turn requests", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
+  it("never lets a chat's own timeout outlast the client's chat timeout", async () => {
+    const { client } = setup(hangs, { chatTimeoutMs: 100 });
+    const started = Date.now();
+    const e = await caught(chat(client, [], { timeoutMs: 60_000 }));
+    expect(e).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", noAnswer: true });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("returns an opportunity receipt answered as JSON", async () => {
     const { client } = setup(() => json(receipt));
     expect(await client.chat("u", "k", "{}", async () => undefined)).toEqual({ opportunity: JSON.parse(receipt) });

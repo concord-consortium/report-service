@@ -126,6 +126,22 @@ describeEmu("saved answers in Attention [emulator]", () => {
     }
   });
 
+  it("restores nothing for a question whose newest stored answer is emptied", async () => {
+    const s = student();
+    const o = s.offering("616");
+    await storeAnswer(o, OPEN_RESPONSE, openResponse("written first"));
+    await storeAnswer(o, OPEN_RESPONSE, openResponse(""));
+    await storeAnswer(o, "374892-ManagedInteractive", openResponse("kept"));
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, depsFor(stateOn()).deps);
+
+    const docs = await queueOf(s.classRef);
+    expect(docs.find(d => d.get("signal.type") === "activity_opened")!.get("signal.fields.restored_answers")).toBe(1);
+    const restored = docs.filter(d => d.get("signal.fields.origin") === "restored");
+    expect(restored.map(d => [d.get("signal.fields.question_id"), d.get("signal.fields.answer")]))
+      .toEqual([["374892-ManagedInteractive", "kept"]]);
+  });
+
   it("restores only the pages the entry's pageIds lists, and queues no forwarded answer from another page", async () => {
     const s = student();
     const o = s.offering("602");

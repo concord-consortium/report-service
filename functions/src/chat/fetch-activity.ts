@@ -176,17 +176,23 @@ interface CacheEntry {
 }
 const activityCache = new Map<string, CacheEntry>();
 
-// Fetch (or serve cached) the converted Activity for an already-resolved, allowlisted URL.
+// Fetch (or serve cached) the converted Activity for an already-resolved, allowlisted URL. A `timeoutMs`
+// can shorten the fetch's timeout, never lengthen it; with none left, a fetch the cache cannot answer fails
+// without being made.
 export async function getActivityResource(
   safeUrl: string,
-  opts: { ttlMs?: number; guards?: FetchGuardOptions } = {}
+  opts: { ttlMs?: number; guards?: FetchGuardOptions; timeoutMs?: number } = {}
 ): Promise<Activity> {
   const ttlMs = opts.ttlMs ?? CACHE_TTL_MS;
   const cached = activityCache.get(safeUrl);
   if (cached && Date.now() - cached.fetchedAt < ttlMs) {
     return cached.resource;
   }
-  const guards = opts.guards ?? { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: FETCH_MAX_BYTES };
+  if (opts.timeoutMs !== undefined && opts.timeoutMs <= 0) {
+    throw new ChatTurnError("ACTIVITY_FETCH_FAILED", "no time left for the activity fetch");
+  }
+  const guards = opts.guards
+    ?? { timeoutMs: Math.min(FETCH_TIMEOUT_MS, opts.timeoutMs ?? FETCH_TIMEOUT_MS), maxBytes: FETCH_MAX_BYTES };
   const fetched = await fetchWithGuards(safeUrl, guards);
   const resource = parseActivityResource(fetched);
   activityCache.set(safeUrl, { resource, fetchedAt: Date.now() });

@@ -428,13 +428,22 @@ export function createForeverLearningProvider({
   // A refused session is closed only when its status says so. A status check that gets no answer, or
   // cannot get the lease, leaves the refusal unknown, so the student can resend the saved request;
   // any other answer is blocked. The check has a try at the lease even after the turn's waits have
-  // run out, since a refusal can come late in a stream.
+  // run out, since a refusal can come late in a stream, and one that must end by `until` gets what is
+  // left, or no answer when nothing is.
   const refusal = async (classRef: DocumentReference, userId: string, recordKey: string, sessionId: string,
-                         budget: LeaseBudget, e: SessionRefused): Promise<DeliveryFailure> => {
+                         budget: LeaseBudget, e: SessionRefused, until?: number): Promise<DeliveryFailure> => {
     let status: SessionStatus;
     try {
-      status = await withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
-        () => client.sessionStatus(userId, sessionId));
+      status = await withClassLease<SessionStatus>(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget), async () => {
+        if (until === undefined) {
+          return client.sessionStatus(userId, sessionId);
+        }
+        const left = Math.min(FL_REQUEST_TIMEOUT_MS, until - Date.now());
+        if (left <= 0) {
+          return "unanswered";
+        }
+        return client.sessionStatus(userId, sessionId, { timeoutMs: left });
+      });
     } catch (err) {
       status = "unanswered";
     }
@@ -466,13 +475,14 @@ export function createForeverLearningProvider({
   // turn's comes from its triggering log, and its interval is the session's buffer with the unit's logs,
   // ending with the observation.
   const buildBody = async (turn: ChatTurn, state: FlConversationState, userId: string, sessionId: string,
-                           classRef: DocumentReference, budget: LeaseBudget) => {
+                           classRef: DocumentReference, budget: LeaseBudget, until?: number) => {
     const event = turn.event;
     const doc = turn.unit.docs[event ? turn.unit.docs.length - 1 : 0].data();
     const lessonId = resolveActivityUrl({
       activityUrl: String(doc.activityUrl), messageActivityId: String(doc.activityId), paramActivityId: turn.activityId,
     });
-    const activity = await getActivityResource(lessonId);
+    const activity = await getActivityResource(lessonId,
+      until === undefined ? {} : { timeoutMs: until - Date.now() });
     const page = findPage(activity, turn.pageKey);
     const catalog = await catalogFor(classRef, userId, sessionId, budget);
     const stagingMap = await loadStagingMap();
@@ -528,7 +538,6 @@ export function createForeverLearningProvider({
   // from. A quiet unit whose activity's session closed moves to an open one, and says so in `moved`.
   const sendTurn = async (turn: ChatTurn, classRef: DocumentReference, built: FlConversationState,
                           kept: FlConversationState, moved: { dropSession: boolean }): Promise<TurnResult> => {
-    let budget = newBudget();
     const userId = (turn.learner as { learnerId: string }).learnerId;
     const event = turn.event;
     const quiet = event !== null || (turn.unit.kind === "interactive" && turn.unit.docs[0].get("replyTo") === "interactive");
@@ -540,6 +549,10 @@ export function createForeverLearningProvider({
     const firstUpload = firstUploadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId);
     const started = Date.now();
     const limit = event ? turn.drainStartedAt + FL_EVENT_TURN_DEADLINE_MS : started + FL_TURN_BUDGET_MS;
+    // An event turn's lease waits end a request's time before its limit, and every call it makes ends by it.
+    const turnBudget = (): LeaseBudget =>
+      event ? { deadline: Math.min(newBudget().deadline, limit - FL_REQUEST_TIMEOUT_MS) } : newBudget();
+    let budget = turnBudget();
     const onRequestId = (id: string) => noteRequestId(ref, id);
     let keepsKey = false;
     // The failures that end an event turn with no recovery: the 409 retry's own outcome.
@@ -557,13 +570,14 @@ export function createForeverLearningProvider({
       withClassLease(classRef, "lease", FL_CHAT_TIMEOUT_MS, leaseBudget, async () => {
         await turn.markPending(saved.requestId,
           event ? (moved.dropSession ? withoutSession(kept, turnKey) : kept) as unknown as Record<string, unknown> : undefined);
-        const timeoutMs = until === undefined ? undefined : Math.max(1, Math.min(FL_CHAT_TIMEOUT_MS, until - Date.now()));
+        const timeoutMs = until === undefined ? undefined : Math.max(1, until - Date.now());
         return client.chat(userId, saved.key, saved.bodyJson, onRequestId, { timeoutMs });
       });
 
     // A refused session's status decides its failure, which keeps whether it was refused at the door.
     const refused = async (saved: Reservation, leaseBudget: LeaseBudget, e: SessionRefused) => {
-      const failure = await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, leaseBudget, e);
+      const failure = await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, leaseBudget, e,
+        event ? limit : undefined);
       failure.atDoor = e.atDoor;
       return failure;
     };
@@ -672,10 +686,15 @@ export function createForeverLearningProvider({
       if (e.state !== "unknown" || !requestId) {
         throw e;
       }
+      // With less than a request's time left, the recorded check asks /recover later.
+      if (limit - Date.now() < FL_REQUEST_TIMEOUT_MS) {
+        throw e;
+      }
       let recovery: Recovery;
       try {
         recovery = await withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
-          () => client.recover(userId, saved.sessionId, requestId));
+          () => client.recover(userId, saved.sessionId, requestId,
+            { timeoutMs: Math.max(1, Math.min(FL_REQUEST_TIMEOUT_MS, limit - Date.now())) }));
       } catch (err) {
         // A later /recover would be refused too, so a refusal ends the turn; one with no answer leaves a check.
         if (isRefusal(err)) {
@@ -736,7 +755,7 @@ export function createForeverLearningProvider({
       }
       const openSession = (moved.dropSession ? undefined : mine)
         ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload });
-      const body = await buildBody(turn, built, userId, openSession, classRef, budget);
+      const body = await buildBody(turn, built, userId, openSession, classRef, budget, event ? limit : undefined);
       return reserve(ref, sourceIds,
         () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
     };
@@ -754,17 +773,15 @@ export function createForeverLearningProvider({
     const send = async () => {
       const classSnap = await classRef.get();
       const mine = built.sessions?.[turnKey] ?? classFlStateOf(classSnap).activities?.[turnKey]?.sessionId;
-      let until: number | undefined;
+      let until = event ? limit : undefined;
       if (event && mine && eventChecksOf(classSnap)[mine]) {
         const claimed = await claimCheck(classRef, mine, Date.now());
         const outcome = claimed ? await runCheck(client, classRef, userId, claimed, limit) : "stay";
         if (outcome !== "done") {
           throw new ChatTurnError("PROVIDER_ERROR", "an earlier event turn on this session is unsettled");
         }
-        // The check can take most of the turn's limit, so the lease waits start after it and the chat
-        // ends by the limit.
-        budget = { deadline: Math.min(newBudget().deadline, limit - FL_REQUEST_TIMEOUT_MS) };
-        until = limit;
+        // The check can take most of the turn's limit, so the lease waits start after it.
+        budget = turnBudget();
       }
       let saved = await reserveTurn();
       let leaseBudget = budget;
@@ -796,7 +813,7 @@ export function createForeverLearningProvider({
           leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
           const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
             { current: true, retentionDays, firstUpload });
-          const bodyJson = await buildBody(turn, built, userId, fresh, classRef, leaseBudget);
+          const bodyJson = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, event ? limit : undefined);
           saved = await replaceReservation(ref, sourceIds,
             { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson }, classRef);
           until = limit;

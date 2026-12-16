@@ -301,6 +301,27 @@ describe("getActivityResource cache", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
+  it("ends a fetch by a timeoutMs shorter than its own", async () => {
+    (global as any).fetch = jest.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    const started = Date.now();
+    await expect(getActivityResource("https://authoring.concord.org/api/v1/activities/9.json", { timeoutMs: 50 }))
+      .rejects.toMatchObject({ code: "ACTIVITY_FETCH_FAILED" });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("fails without fetching when no time is left, and still serves the cache", async () => {
+    const spy = jest.fn(async () => textResponse(JSON.stringify({ version: 2, name: "X", pages: [] }), { contentType: "application/json" }));
+    (global as any).fetch = spy;
+    const url = "https://authoring.concord.org/api/v1/activities/9.json";
+    await expect(getActivityResource(url, { timeoutMs: 0 })).rejects.toMatchObject({ code: "ACTIVITY_FETCH_FAILED" });
+    expect(spy).not.toHaveBeenCalled();
+    await getActivityResource(url);
+    expect((await getActivityResource(url, { timeoutMs: 0 }) as any).name).toBe("X");
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it("re-fetches after the TTL expires", async () => {
     const spy = jest.fn(async () => textResponse(JSON.stringify({ version: 2, name: "X", pages: [] }), { contentType: "application/json" }));
     (global as any).fetch = spy;

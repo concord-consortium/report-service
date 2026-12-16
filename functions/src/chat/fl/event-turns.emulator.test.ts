@@ -357,22 +357,6 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
         return { o, classRef };
       };
 
-      it("is not sent again when the drain started too long ago to leave the event turn time", async () => {
-        const o = student().offering("334");
-        const { deps, provider } = depsFor({ ...events, chatTimeoutMs: 300 });
-        const late: TutorProvider = {
-          ...provider,
-          processTurn: turn => provider.processTurn({ ...turn, drainStartedAt: turn.drainStartedAt - FL_EVENT_TURN_DEADLINE_MS }),
-        };
-        stub.script("chat", { hang: true });
-
-        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation,
-          { ...deps, providers: () => createProviderRegistry({ foreverlearning: () => late }) });
-
-        expect(chats()).toHaveLength(1);
-        expect(await replies(o.messagesCol)).toHaveLength(0);
-      });
-
       it("is sent once more, the same body under the same key, and its reply written", async () => {
         const { o } = await lost("331");
 
@@ -409,6 +393,87 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
         expect(keyReused).toBe(body.code === "IDEMPOTENCY_KEY_REUSED");
         errors.mockRestore();
       });
+    });
+  });
+
+  describe("an event turn whose drain started long ago", () => {
+    // Deps whose provider sees the drain as started long enough ago to leave `leftMs` of the event turn's limit.
+    const leaving = (leftMs: number) => {
+      const { deps, provider } = depsFor(events);
+      const late: TutorProvider = {
+        ...provider,
+        processTurn: turn => provider.processTurn({
+          ...turn, drainStartedAt: turn.drainStartedAt - (FL_EVENT_TURN_DEADLINE_MS - leftMs),
+        }),
+      };
+      return { ...deps, providers: () => createProviderRegistry({ foreverlearning: () => late }) };
+    };
+
+    it("ends a chat with no answer by the limit, and sends it no more", async () => {
+      const o = student().offering("335");
+      stub.script("chat", { hang: true });
+      const started = Date.now();
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_500));
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(chats()).toHaveLength(1);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+    });
+
+    it("leaves /recover to the recorded check when less than a request's time is left", async () => {
+      const { classRef, offering } = student();
+      const o = offering("336");
+      stub.script("chat", { body: refusal("DEVELOPER_UNAVAILABLE", "req_late"), status: 503, delayMs: 1_500 });
+      stub.script("recover", { recover: "in_progress" });
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_000));
+
+      expect(chats()).toHaveLength(1);
+      expect(routes()).not.toContain("recover");
+      const checks = Object.values(eventChecksOf(await classRef.get()));
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toMatchObject({ requestId: "req_late" });
+    });
+
+    it("ends a slow activity fetch by the limit", async () => {
+      const o = student().offering("338");
+      const served = (globalThis as any).fetch;
+      (globalThis as any).fetch = (url: string, init?: RequestInit) => /\/api\/v1\/activities\//.test(url)
+        ? new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        })
+        : served(url, init);
+      const started = Date.now();
+      try {
+        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_000));
+      } finally {
+        (globalThis as any).fetch = served;
+      }
+
+      expect(Date.now() - started).toBeLessThan(7_500);
+      expect(chats()).toHaveLength(0);
+    });
+
+    it("ends the status check after a refused session by the limit", async () => {
+      const o = student().offering("339");
+      stub.script("chat", { body: refusal("DEVELOPER_OPERATION_REFUSED"), status: 403, delayMs: 3_000 });
+      stub.script("status", { hang: true });
+      const started = Date.now();
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_000));
+
+      expect(routes()).toContain("status");
+      expect(Date.now() - started).toBeLessThan(7_500);
+    });
+
+    it("sends no chat when the limit leaves less than a request's time after the lease wait", async () => {
+      const o = student().offering("337");
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(4_000));
+
+      expect(chats()).toHaveLength(0);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
     });
   });
 

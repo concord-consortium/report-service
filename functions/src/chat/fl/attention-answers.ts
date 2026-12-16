@@ -139,7 +139,7 @@ export async function restoreRead({ db, source, owner, activity, pageIds, taskOf
     const embed = embeds.get(refId);
     const questionId = embed && taskOf(embed.pageId, refId);
     const fields = embed && answerFields(data, embed.authoredState);
-    if (!questionId || !fields || fields.cleared) {
+    if (!questionId || !fields) {
       continue;
     }
     const updatedAt = doc.updateTime.toMillis();
@@ -148,7 +148,8 @@ export async function restoreRead({ db, source, owner, activity, pageIds, taskOf
       newest.set(questionId, { questionId, fields, updatedAt });
     }
   }
-  return { answers: [...newest.values()], restoredAt: snap.readTime };
+  // A question whose newest answer is emptied has no current work to restore.
+  return { answers: [...newest.values()].filter(a => !a.fields.cleared), restoredAt: snap.readTime };
 }
 
 const QUESTION_TYPES = ["open_response", "multiple_choice", "image_question"];
