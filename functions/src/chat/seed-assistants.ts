@@ -10,12 +10,13 @@ export type FetchJson = (url: string) => Promise<any>;
 export interface SeedInput {
   id: string; enabled: boolean; provider: string; activityUrls: string[]; sequenceUrls: string[];
   intro: string | null; view: AssistantView; studentCanChooseView: boolean; forwardLogsWhileClosed: boolean;
-  pageIds?: number[];
+  pageIds?: number[]; eventTurns?: boolean; uploadInteractiveLogs?: boolean; uploadInteractiveState?: boolean;
 }
 
+const OPTIONAL_BOOLEAN_KEYS = ["eventTurns", "uploadInteractiveLogs", "uploadInteractiveState"];
 const SEED_KEYS = [
   "id", "enabled", "provider", "activityUrls", "sequenceUrls", "intro", "view",
-  "studentCanChooseView", "forwardLogsWhileClosed", "pageIds",
+  "studentCanChooseView", "forwardLogsWhileClosed", "pageIds", ...OPTIONAL_BOOLEAN_KEYS,
 ];
 const BOOLEAN_KEYS = ["enabled", "studentCanChooseView", "forwardLogsWhileClosed"];
 
@@ -44,6 +45,11 @@ function shapeProblems(raw: any, label: string): string[] {
   for (const key of BOOLEAN_KEYS) {
     if (typeof raw[key] !== "boolean") {
       problems.push(`${label}: ${key} must be a boolean`);
+    }
+  }
+  for (const key of OPTIONAL_BOOLEAN_KEYS) {
+    if (raw[key] !== undefined && typeof raw[key] !== "boolean") {
+      problems.push(`${label}: ${key} must be a boolean when present`);
     }
   }
   if (!(KNOWN_PROVIDER_IDS as readonly unknown[]).includes(raw.provider)) {

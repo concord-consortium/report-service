@@ -80,7 +80,9 @@ describe("resolveAssistant", () => {
 });
 
 describe("assistantSettings", () => {
-  const RESPONSE_KEYS = ["provider", "intro", "view", "studentCanChooseView", "forwardLogsWhileClosed"];
+  const RESPONSE_KEYS = [
+    "provider", "intro", "view", "studentCanChooseView", "forwardLogsWhileClosed", "uploadInteractiveState",
+  ];
 
   it("returns exactly the response keys, without pageIds when there are none", () => {
     expect(Object.keys(assistantSettings(entry())).sort()).toEqual([...RESPONSE_KEYS].sort());
@@ -91,6 +93,19 @@ describe("assistantSettings", () => {
     const settings = assistantSettings(entry({ pageIds: [164319] }));
     expect(Object.keys(settings).sort()).toEqual([...RESPONSE_KEYS, "pageIds"].sort());
     expect(settings.pageIds).toEqual([164319]);
+  });
+
+  it.each<[string, Partial<AssistantEntry>]>([["with pageIds", { pageIds: [164319] }], ["without pageIds", {}]])(
+    "leaves eventTurns out of the response, %s", (_label, over) => {
+      expect(assistantSettings(entry({ ...over, eventTurns: true }))).toEqual(assistantSettings(entry(over)));
+    });
+
+  it("sends uploadInteractiveState, false when absent, and never uploadInteractiveLogs", () => {
+    expect(assistantSettings(entry()).uploadInteractiveState).toBe(false);
+    expect(assistantSettings(entry({ uploadInteractiveState: true })).uploadInteractiveState).toBe(true);
+    const logsOnly = assistantSettings(entry({ uploadInteractiveLogs: true }));
+    expect(logsOnly.uploadInteractiveState).toBe(false);
+    expect(Object.keys(logsOnly)).not.toContain("uploadInteractiveLogs");
   });
 });
 
