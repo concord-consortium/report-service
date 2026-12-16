@@ -155,7 +155,7 @@ describeEmu("moving between activities [emulator]", () => {
   it("prepares a session for an answer in the current activity, and nothing for one in another", async () => {
     const { classRef, offering } = student();
     const o = offering("326");
-    const { deps } = depsFor();
+    const { deps } = depsFor({ config: assistants({ uploadInteractiveState: true }), memoryKeySet: true });
     await log(o, deps, "l1", A);
     await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities", `326:${A}`),
       admin.firestore.FieldValue.delete());
@@ -165,10 +165,11 @@ describeEmu("moving between activities [emulator]", () => {
       await handleMessageCreate(await o.messagesCol.doc(id).get(), o.conversation, deps);
     };
 
+    const prepares = () => routes().filter(r => r === "prepare");
     await answer("a1", B);
-    expect(routes()).toEqual([]);
+    expect(prepares()).toEqual([]);
     await answer("a2", A);
-    expect(routes()).toEqual(["prepare"]);
+    expect(prepares()).toEqual(["prepare"]);
     expect(await currentOf(o)).toBe(String(A));
   });
 

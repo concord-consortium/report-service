@@ -158,7 +158,8 @@ export interface TutorProvider {
   // called before the drain settles an event turn whose outcome was lost: a dead drain's, or one
   // answered but not saved
   lostEvent?(input: LostEvent): Promise<void>;
-  // the class writes of a quiet unit a dead drain left in flight, committed as the drain settles it
+  // the class writes of a quiet unit whose turn was lost (a dead drain's, or one answered but not
+  // saved), committed with its settle
   lostWrites?(input: LostUnit): Promise<ClassWrite[]>;
 }
 

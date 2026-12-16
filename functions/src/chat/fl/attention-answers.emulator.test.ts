@@ -281,6 +281,22 @@ describeEmu("saved answers in Attention [emulator]", () => {
     expect((await recordOf(s.classRef, o))?.restoredAt).toBeUndefined();
   });
 
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ["saved answers off", { uploadInteractiveLogs: true }, true],
+    ["its page outside pageIds", { uploadInteractiveState: true, pageIds: [164319] }, true],
+    ["its entry taking it", { uploadInteractiveState: true }, false],
+  ])("prepares a session for the current activity's answer doc only when its entry would take the answer: %s",
+    async (_, entry, none) => {
+      const s = student();
+      const o = s.offering("615");
+      await o.parentRef.collection("server").doc("session").set({ activityCurrent: "14384" });
+      const { deps } = depsFor({ config: assistants(entry), memoryKeySet: true });
+      await handleMessageCreate(await sendAnswer(o, OPEN_RESPONSE, "new"), o.conversation, deps);
+
+      expect(stub.requests.filter(r => r.route === "prepare")).toHaveLength(none ? 0 : 1);
+      expect((await o.parentRef.get()).get("status")).toBe("idle");
+    });
+
   it("gives a session prepared before saved answers were on its restored answers with the next unit", async () => {
     const s = student();
     const o = s.offering("608");

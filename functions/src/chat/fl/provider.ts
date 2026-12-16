@@ -973,6 +973,10 @@ export function createForeverLearningProvider({
     const recordKey = recordKeyOf(owner, activityId);
     const turnDoc = kind === "user" || kind === "interactive";
     const recent = Date.now() - (prepareFailedAt.get(recordKey) ?? -Infinity) < FL_PREPARE_RETRY_MS;
+    const pageIds = assistant?.pageIds;
+    // An answer doc prepares a session only when its entry would take the answer.
+    const prepares = routed && (kind !== "answer" || (assistant?.uploadInteractiveState === true
+      && (!pageIds || pageIds.length === 0 || pageIds.includes(Number(doc.get("pageId"))))));
     try {
       const classRef = classOf(conversation, owner);
       const attentionAt = { assistant: assistant ?? null, source: conversation.source, owner, activityId };
@@ -981,7 +985,7 @@ export function createForeverLearningProvider({
         firstUpload: routed ? firstUploadFor(classRef, attentionAt, doc.data(), learnerId) : undefined,
         reread: routed ? rereadFor(classRef, attentionAt, doc.data(), learnerId) : undefined,
         pageId: String(doc.get("pageId")),
-        kind, activityId, client, userId: learnerId, retentionDays, routed: routed && !recent,
+        kind, activityId, client, userId: learnerId, retentionDays, routed: prepares && !recent,
         budget: turnDoc ? newBudget() : shortBudget(),
       });
     } catch (e: any) {
