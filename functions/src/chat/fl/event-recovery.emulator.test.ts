@@ -163,6 +163,18 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     expect(await checksOf(s.classRef)).toEqual({});
   });
 
+  it("starts the next event turn's lease waits once the check before it settles", async () => {
+    const { s, o } = await unsettled("407");
+    const { deps } = depsFor({ ...events, newBudget: () => ({ deadline: Date.now() + 1_000 }) });
+    stub.script("recover", { recover: "retired", delayMs: 1_500 });
+
+    await handleMessageCreate(await o.sendEventLog("e2", { runId: "run-2" }), o.conversation, deps);
+
+    expect(routes().filter(r => r === "chat" || r === "recover")).toEqual(["recover", "chat"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
   describe("a typed turn on a session the check holds", () => {
     it("makes the check in place of the wait, and its same-key resend is answered once the lock clears", async () => {
       const { s, o, deps } = await unsettled("411");

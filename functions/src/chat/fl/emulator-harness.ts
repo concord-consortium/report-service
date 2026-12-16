@@ -82,6 +82,7 @@ export const editedSse = (rel: string, change: (packet: any) => void): string =>
 
 // The Wildfire model on activity 14384's page 164319, as an interactive doc's map names it.
 export const WILDFIRE_INTERACTIVE = "106719-MwInteractive";
+export const WILDFIRE_URL = "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone";
 
 export const wildfireMap = () => ({
   interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },

@@ -9,7 +9,7 @@ import { ATTENTION_BATCHES, ATTENTION_RECEIPTS, uploadOnce } from "./attention-u
 import { clearCatalogCache } from "./catalog";
 import { createFlClient } from "./client";
 import { FL_SIGNAL_MAX_AGE_MS, FL_UPLOAD_REFUSED_MS } from "./constants";
-import { WILDFIRE_INTERACTIVE, assistants, flHarness, serveActivities } from "./emulator-harness";
+import { WILDFIRE_INTERACTIVE, WILDFIRE_URL, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { classFlStateOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
 
@@ -18,7 +18,6 @@ const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(30000);
 
-const WILDFIRE_URL = "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone";
 const B = "https://authoring.concord.org";
 
 describeEmu("Attention uploads [emulator]", () => {
@@ -95,6 +94,21 @@ describeEmu("Attention uploads [emulator]", () => {
       baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: fetch,
       memory: { apiKey: "mem_test", assignmentId: "asg_memory_test" },
     }),
+  });
+
+  it("uploads a new session's restored answers right after its activity_opened, ahead of the opening log's signals", async () => {
+    const s = student({ clock });
+    const o = s.offering("740");
+    await Promise.all(["374894", "374892"].map(n => db.collection("sources/s/answers").doc(`req-740-${n}`).set({
+      ...o.owner, question_id: `managed_interactive_${n}`, id: `req-740-${n}`, submitted: null, report_state: "{}",
+      type: "open_response_answer", answer: `answer ${n}`,
+    })));
+
+    await handleMessageCreate(await o.sendLog("l0", wind(1)), o.conversation, depsFor(bothOn).deps);
+
+    expect(uploads()).toHaveLength(1);
+    expect(types(0)).toEqual(["activity_opened", "answer_saved", "answer_saved", "page_opened", "setting_changed"]);
+    expect(sent(0).events[0].fields.restored_answers).toBe(2);
   });
 
   it("uploads the session's first signals at idle, numbered from 1 in a new stream, and empties the queue", async () => {

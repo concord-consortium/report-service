@@ -10,7 +10,7 @@ import { ATTENTION_QUEUE, queueInTransaction } from "./attention-queue";
 import { ATTENTION_BATCHES, unsavedAnswers } from "./attention-upload";
 import { clearCatalogCache } from "./catalog";
 import { FL_ATTENTION_WAIT_MS } from "./constants";
-import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { WILDFIRE_INTERACTIVE, WILDFIRE_URL, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { classFlStateOf, recordKeyOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
 import { MAX_UNSAVED_BYTES, validateContext } from "./validate";
@@ -179,6 +179,26 @@ describeEmu("Attention before a tutor request [emulator]", () => {
     expect(restored.map((e: any) => [e.fields.origin, e.fields.answer])).toEqual([["restored", "My saved answer."]]);
     const record = classFlStateOf(await s.classRef.get()).activities?.[recordKeyOf(o.owner, "14384")];
     expect(record?.firstUploadAt).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("counts no folded log in an event turn's dropped whose signal the upload just before it had accepted", async () => {
+    const events = { ...bothOn, config: assistants({ uploadInteractiveLogs: true, uploadInteractiveState: true, eventTurns: true }) };
+    const { o, deps } = await started("813", "ap-learn-attention-v1", events);
+    later(-3_000);
+    for (let i = 1; i <= 13; i++) {
+      await handleMessageCreate(await o.sendLog(`w${i}`, {
+        action: "WindUpdated", interactive_id: WILDFIRE_INTERACTIVE, interactive_url: WILDFIRE_URL, data: { speed: i },
+      }), o.conversation, deps);
+    }
+    expect(uploads()).toHaveLength(1);
+    later();
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(uploads()).toHaveLength(2);
+    expect(uploads()[1].end).toBeLessThanOrEqual(chats()[0].start);
+    expect(sent(1).events.map((e: any) => e.type)).toEqual(["setting_changed"]);
+    expect(lastChat().context.between_turn_activity.completeness).toMatchObject({ dropped: 0, coalesced: 4 });
   });
 
   it("sends the list without waiting past 3 seconds, and records no delivery, while the upload lease is held", async () => {

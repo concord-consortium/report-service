@@ -433,6 +433,10 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
           expect(chats()).toHaveLength(1);
           const sessionId = bodyOf(chats()[0]).session_id;
           expect(sessionId).not.toBe(old);
+          if (kind === "event") {
+            expect(bodyOf(chats()[0]).context.between_turn_activity.events.map((e: any) => e.event_id))
+              .toEqual(["q1", "opportunity-q1"]);
+          }
           if (other) {
             expect(sessionId).toBe("open-session");
           } else {
@@ -472,6 +476,11 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       const [refused, again] = chats();
       expect(bodyOf(refused).session_id).toBe(old);
       expect(bodyOf(again).session_id).not.toBe(old);
+      if (kind === "event") {
+        for (const body of [refused, again].map(bodyOf)) {
+          expect(body.context.between_turn_activity.events.map((e: any) => e.event_id)).toEqual(["i1", "opportunity-i1"]);
+        }
+      }
       expect(new Set(keys()).size).toBe(2);
       expect(routes()).toContain("prepare");
       const [, reply] = await replies(o.messagesCol);

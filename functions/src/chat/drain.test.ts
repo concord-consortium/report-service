@@ -1,5 +1,5 @@
 // Tests for the drain.
-//   - extractUnit (log coalescing + cap): PURE, always runs.
+//   - extractUnit (log coalescing + cap) and createdAtDate: PURE, always run.
 //   - processAndDrain, acquireLock, routing and the learner path: need the Firestore emulator, with fake
 //     providers and a fake OpenAI client (no network, no spend). They self-SKIP when FIRESTORE_EMULATOR_HOST
 //     is unset, and run under:
@@ -1332,18 +1332,22 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(fake.turns[0].event?.occurredAt).toEqual(new Date(1796408533668));
     });
 
-    it("keeps an observation log on OpenAI's old path a silent log turn", async () => {
-      const { parentRef, messagesCol, pageId } = freshPaths();
-      await parentRef.set({ run_key: "anon-run-0123456789", status: "generating",
-        conversationId: "conv_test", promptInstalled: true });
-      await messagesCol.doc("B").set({ kind: "log", action: "RunCompleted", createdAt: ts(BASE + 1),
-        run_key: "anon-run-0123456789", observation: completed, runId: "r1", interactive_id: "i1" });
+    it("keeps a completed run's log a silent log turn on OpenAI, though its entry takes event turns", async () => {
+      const setup = await learnerSetup("77");
+      await seedABC(setup);
       const openai = makeFakeOpenAI();
-
-      await processAndDrain(ctxFor(parentRef, messagesCol, openai, pageId));
+      const providers = createProviderRegistry({
+        openai: () => createOpenAIProvider({ openai: openai as any, model: "m", genericText: "generic" }),
+      });
+      const restore = stubActivityFetch({ 5: [1] });
+      try {
+        await processAndDrain(learnerCtx(setup, providers, eventEntry({ provider: "openai" })));
+      } finally {
+        restore();
+      }
 
       expect(openai.calls.responses).toBe(1);
-      expect((await messagesCol.where("kind", "==", "assistant").get()).empty).toBe(true);
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
     });
   });
 

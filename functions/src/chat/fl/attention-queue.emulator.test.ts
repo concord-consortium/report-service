@@ -7,15 +7,13 @@ import * as attentionUpload from "./attention-upload";
 import { ATTENTION_QUEUE } from "./attention-queue";
 import { reservationRef } from "./reservation";
 import { clearCatalogCache } from "./catalog";
-import { DepsOptions, WILDFIRE_INTERACTIVE, assistants, flHarness, serveActivities } from "./emulator-harness";
+import { DepsOptions, WILDFIRE_INTERACTIVE, WILDFIRE_URL, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(30000);
-
-const WILDFIRE_URL = "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone";
 
 describeEmu("the Attention queue [emulator]", () => {
   let db: admin.firestore.Firestore;

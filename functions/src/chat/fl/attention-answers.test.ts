@@ -2,8 +2,8 @@ import * as fs from "fs";
 import * as admin from "firebase-admin";
 import * as path from "path";
 import {
-  DRAWING_NO_TEXT, answerFields, answerHash, answerSignal, answersQuestionIdToRefId, atOrBefore, cutAnswer,
-  restoredSignals,
+  DRAWING_NO_TEXT, SIGNAL_ANSWER_MAX, answerFields, answerHash, answerSignal, answersQuestionIdToRefId, atOrBefore,
+  cutAnswer, restoredSignals,
 } from "./attention-answers";
 import { catalogTaskId } from "./staging-map";
 import { stagingMapFixture } from "./test-activity";
@@ -64,6 +64,14 @@ describe("answerFields", () => {
 });
 
 describe("cutAnswer", () => {
+  it("cuts to the length both the signal's answer field and unsaved_answers' text allow", () => {
+    const fixture = (...parts: string[]) => JSON.parse(fs.readFileSync(path.join(__dirname, ...parts), "utf8"));
+    const signal = fixture("__fixtures__", "attention", "ap-attention-signals-text.json");
+    const context = fixture("schemas", "ap.context.v1.schema.json");
+    expect(signal.events.answer_saved.fields.answer.text).toBe(SIGNAL_ANSWER_MAX);
+    expect(context.properties.unsaved_answers.items.anyOf[0].properties.text.maxLength).toBe(SIGNAL_ANSWER_MAX);
+  });
+
   it("keeps an answer of 4,000 characters or fewer whole, tabs and line breaks included", () => {
     const text = "a\tb\r\nc".padEnd(4_000, "x");
     expect(cutAnswer(text)).toEqual({ answer: text });

@@ -18,6 +18,8 @@ export interface QueuedSignal {
   sources: string[];
   // an answer_saved's whole answer, hashed
   hash?: string;
+  // the queue's order, when it is not the signal's occurredAt
+  at?: number;
 }
 
 export interface AttentionSwitches { logs: boolean; state: boolean }
@@ -50,8 +52,8 @@ const QUEUE_FIELDS = ["activityId", "sessionId", "entryId", "signal", "sources",
 // Where a signal is queued: its activity's session, and the assistant entry whose switches let it.
 export interface QueuePlace { activityId: string; sessionId: string; entryId: string }
 
-function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sources, hash }: QueuedSignal) {
-  const at = Date.parse(signal.occurredAt);
+function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sources, hash, at }: QueuedSignal) {
+  const occurred = Date.parse(signal.occurredAt);
   return {
     activityId,
     sessionId,
@@ -59,8 +61,8 @@ function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sour
     signal,
     sources: sources.length > 0 ? admin.firestore.FieldValue.arrayUnion(...sources) : [],
     answerHash: hash ?? null,
-    at,
-    expireAt: admin.firestore.Timestamp.fromMillis(at + FL_SIGNAL_TTL_MS),
+    at: at ?? occurred,
+    expireAt: admin.firestore.Timestamp.fromMillis(occurred + FL_SIGNAL_TTL_MS),
   };
 }
 

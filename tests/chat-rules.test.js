@@ -1,7 +1,8 @@
 // Chat security rules against the Firestore emulator: the old per-page path (anonymous and learner
 // docs under chats/{key}/activities/{activityId}/pages/{pageId}), the learner path
 // (chats/{uid}/offerings/{offeringId}), and the backend-only docs (server/session, the learner class
-// doc, config/chatAssistants, config/flStagingIdMap, chatWakes).
+// doc and its attentionQueue, attentionBatches and attentionReceipts, config/chatAssistants,
+// config/flStagingIdMap, chatWakes).
 //
 // Run from tests/ with:  npx firebase -c ../firebase.json emulators:exec --only firestore "npm test"
 // (the emulator from firebase-tools on Node 22, jest on Node 18; the @firebase/rules-unit-testing v1
