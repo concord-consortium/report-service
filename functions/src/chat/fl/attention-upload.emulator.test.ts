@@ -604,6 +604,68 @@ describeEmu("Attention uploads [emulator]", () => {
     expect((await recordOf(s.classRef, o))?.acceptedLogs).toEqual(["l0", ...sources.slice(10)]);
   });
 
+  // Queues page signals p0, p1 and so on, a millisecond apart, each standing for the logs given.
+  const queueLogSignals = async (s: Student, sessionId: string, logs: string[][]) => {
+    await db.runTransaction(async tx => {
+      queueInTransaction(tx, s.classRef, { activityId: "14384", sessionId, entryId: "wildfire-855" },
+        logs.map((sources, i) => ({
+          signal: { eventId: `p${i}`, type: "page_opened", occurredAt: new Date(t + i).toISOString(), actor: "user",
+            fields: { page_id: "164310" } },
+          sources,
+        })));
+    });
+  };
+  // 101 signals, the last two from one log, so a batch's 100-signal limit splits that log's signals.
+  const splitLog = [...Array.from({ length: 99 }, (): string[] => []), ["split"], ["split"]];
+
+  it("accepts a log whose signals a batch's limit splits only once its last signal is accepted", async () => {
+    const { s, sessionId, o } = await started("744");
+    await queueLogSignals(s, sessionId, splitLog);
+
+    await upload(s);
+
+    expect(sent(1).events).toHaveLength(100);
+    expect(await queueOf(s)).toHaveLength(1);
+    expect((await recordOf(s.classRef, o))?.acceptedLogs).toEqual(["l0"]);
+
+    later();
+    await upload(s);
+
+    expect(sent(2).events.map((e: any) => e.event_id)).toEqual(["p100"]);
+    expect((await recordOf(s.classRef, o))?.acceptedLogs).toEqual(["l0", "split"]);
+  });
+
+  it("never accepts a log one of whose signals a receipt dropped, though a later receipt accepts another", async () => {
+    const { s, sessionId, o } = await started("745");
+    await queueLogSignals(s, sessionId, splitLog);
+    stub.script("attention", { body: { accepted: 99, dropped_fields: 0, duplicate: false, safety: null,
+      request_id: "req_1", dropped_events: [{ index: 99, event_id: "p99", reason: "undeclared_type" }] }, status: 202 });
+
+    await upload(s);
+    later();
+    await upload(s);
+
+    expect(sent(2).events.map((e: any) => e.event_id)).toEqual(["p100"]);
+    const record = await recordOf(s.classRef, o);
+    expect(record?.acceptedLogs).toEqual(["l0"]);
+    expect(record?.droppedLogs).toEqual(["split"]);
+  });
+
+  it("never accepts a log whose signal a 400 dropped when the rebuilt batch's other signal is accepted", async () => {
+    const { s, sessionId, o } = await started("746");
+    await queueLogSignals(s, sessionId, [["split"], ["split"], ["other"]]);
+    stub.script("attention", { body: { code: "DEVELOPER_INVALID_REQUEST", field: "events[0].fields.page_id" }, status: 400 });
+
+    await upload(s);
+    later();
+    await upload(s);
+
+    expect(sent(2).events.map((e: any) => e.event_id)).toEqual(["p1", "p2"]);
+    const record = await recordOf(s.classRef, o);
+    expect(record?.acceptedLogs).toEqual(["l0", "other"]);
+    expect(record?.droppedLogs).toEqual(["split"]);
+  });
+
   it("records a receipt's safety block, and logs a critical one as an error", async () => {
     const { s, sessionId, o } = await started("718");
     await queueAnswers(s, o, sessionId, ["worrying"]);

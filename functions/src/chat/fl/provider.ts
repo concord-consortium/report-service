@@ -15,6 +15,7 @@ import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
 import {
   ActivityDoc, ChatTurn, ClassWrite, IdleInput, LostEvent, LostUnit, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider,
+  isAskedKind,
 } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
@@ -1026,7 +1027,7 @@ export function createForeverLearningProvider({
     const kind = doc.get("kind");
     const activityId = String(doc.get("activityId"));
     const recordKey = recordKeyOf(owner, activityId);
-    const turnDoc = kind === "user" || kind === "interactive";
+    const turnDoc = isAskedKind(kind);
     const recent = Date.now() - (prepareFailedAt.get(recordKey) ?? -Infinity) < FL_PREPARE_RETRY_MS;
     // An answer doc prepares a session only when its entry would take the answer.
     const prepares = routed && (kind !== "answer" || (attentionSwitches(assistant, memoryKeySet).state

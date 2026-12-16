@@ -12,6 +12,9 @@ export interface ChatUnit {
   docs: QueryDocumentSnapshot[];
 }
 
+// A doc kind that asks for a reply: its unit gets an assistant doc, and a retry resends it.
+export const isAskedKind = (kind: unknown): kind is "user" | "interactive" => kind === "user" || kind === "interactive";
+
 export interface EventObservation {
   current: boolean;
   completedRun: boolean;
@@ -147,8 +150,9 @@ export interface TutorProvider {
   onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs" | "classWrites">>;
   // called by the drain, under the lock
   recover(req: RecoveryRequest): Promise<RecoveryResult>;
-  // called for each learner doc of a unit, in order, before the unit's provider call, on a conversation
-  // routed to this provider or whose session doc has an activityCurrent
+  // called for each learner doc of a unit, in order, before the unit's provider call or its step-over (or
+  // its failure as a page or provider it cannot use), on a conversation routed to this provider or whose
+  // session doc has an activityCurrent
   switchActivity?(input: ActivityDoc): Promise<void>;
   // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
   // or at the delivery fence, and before a hand-off (turnPending)
@@ -194,7 +198,7 @@ export interface ActivityDoc {
 export interface IdleInput {
   conversation: Conversation;
   owner: Record<string, any>;
-  // a counted turn is still queued for a later invocation
+  // set on every hand-off of the rest of the queue to a wake, so the wake's drain does the idle work
   turnPending: boolean;
   // ms, when the drain started
   startedAt: number;

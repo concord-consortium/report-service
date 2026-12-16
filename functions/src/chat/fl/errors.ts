@@ -3,8 +3,8 @@ import { TurnFailure } from "../permanent-error";
 export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
 
 // A turn whose outcome the conversation records as a delivery. For a turn the student is waiting on,
-// the drain writes it on the parent with a notice and stops draining; a quiet turn's settles and the
-// drain steps over it.
+// the drain writes it on the parent with a notice and stops draining; a quiet turn's failure is settled
+// and the drain steps over it.
 export class DeliveryFailure extends TurnFailure {
   // set on a request refused with an HTTP status before any stream began
   atDoor?: boolean;

@@ -267,7 +267,6 @@ service cloud.firestore {
               'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount',
               'text', 'replyTo', 'targetId', 'interactive'];
     }
-    // A saved answer: the question's embed ref_id and the answer as the student sees it, or cleared with no text.
     function chatAnswerKeys() {
       return ['kind', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
               'refId', 'answerText', 'cleared'];

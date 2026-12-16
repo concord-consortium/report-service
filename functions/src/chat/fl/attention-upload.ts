@@ -3,7 +3,7 @@ import * as admin from "firebase-admin";
 
 import { ChatTurnError } from "../codes";
 import { eventId } from "./activity-buffer";
-import { ATTENTION_QUEUE, QueuedSignal, answerQueueId, queueInTransaction } from "./attention-queue";
+import { ATTENTION_QUEUE, QueuedSignal, queueInTransaction } from "./attention-queue";
 import { Signal } from "./attention-signals";
 import { FlClient, UploadAnswer } from "./client";
 import {
@@ -16,6 +16,8 @@ import { ActivitySession, classFlStateOf, flPath } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type DocumentSnapshot = admin.firestore.DocumentSnapshot;
+type FieldPath = admin.firestore.FieldPath;
+type QueryDocumentSnapshot = admin.firestore.QueryDocumentSnapshot;
 type Transaction = admin.firestore.Transaction;
 const { FieldValue } = admin.firestore;
 
@@ -218,8 +220,24 @@ function resent(s: BatchSignal, now: number): QueuedSignal {
 // ForeverLearning already holds a signal it drops as one of these.
 const ALREADY_STORED = ["duplicate_event", "seq_conflict"];
 
+// The record's acceptedLogs and droppedLogs once these logs are accepted and dropped. A log joins
+// acceptedLogs only when none of its signals still waits and none was ever dropped.
+function logFields(recordKey: string, record: ActivitySession, accepted: ReadonlySet<string>,
+                   dropped: ReadonlySet<string>, waiting: ReadonlySet<string>): [FieldPath, string[], FieldPath, string[]] {
+  const droppedLogs = [...(record.droppedLogs ?? []).filter(id => !dropped.has(id)), ...dropped];
+  const never = new Set([...droppedLogs, ...waiting]);
+  const acceptedLogs = [...(record.acceptedLogs ?? []).filter(id => !dropped.has(id) && !accepted.has(id)),
+    ...[...accepted].filter(id => !never.has(id))];
+  return [flPath("activities", recordKey, "acceptedLogs"), acceptedLogs.slice(-MAX_ACCEPTED_LOGS),
+    flPath("activities", recordKey, "droppedLogs"), droppedLogs.slice(-MAX_ACCEPTED_LOGS)];
+}
+
+const sourceLogs = (signals: { sources: string[] }[]) => new Set(signals.flatMap(s => s.sources.map(eventId)));
+
 function applyReceipt(tx: Transaction, classRef: DocumentReference, snap: DocumentSnapshot, batch: SavedBatch,
-                      body: any, newerWaiting: Set<string>, now: number): void {
+                      body: any, queued: QueryDocumentSnapshot[], now: number): void {
+  const newerWaiting = new Set(queued.map(d => d.get("signal")).filter((s: Signal) => s.type === "answer_saved")
+    .map((s: Signal) => String(s.fields.question_id)));
   const dropped = new Map<number, string>();
   for (const d of Array.isArray(body.dropped_events) ? body.dropped_events : []) {
     const index = batch.signals.findIndex((s, i) => s.signal.eventId === d?.event_id || i === d?.index);
@@ -247,11 +265,9 @@ function applyReceipt(tx: Transaction, classRef: DocumentReference, snap: Docume
         screened[questionId] = s.hash;
       }
     });
-    const logs = [...(record.acceptedLogs ?? []).filter(id => !refused.has(id) && !accepted.has(id)),
-      ...[...accepted].filter(id => !refused.has(id))].slice(-MAX_ACCEPTED_LOGS);
     tx.update(classRef, flPath("activities", recordKey, "uploaded"), uploaded,
       flPath("activities", recordKey, "screened"), screened,
-      flPath("activities", recordKey, "acceptedLogs"), logs,
+      ...logFields(recordKey, record, accepted, refused, sourceLogs(queued.map(d => ({ sources: d.get("sources") ?? [] })))),
       ...record.firstUploadAt === undefined ? [flPath("activities", recordKey, "firstUploadAt"), now] : []);
   }
   batch.signals.forEach((s, i) => {
@@ -323,17 +339,9 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
     refusal.value = false;
     const snap = await tx.get(classRef);
     if (isReceipt(answer)) {
-      const questions = batch.signals.filter(s => s.signal.type === "answer_saved")
-        .map(s => String(s.signal.fields.question_id));
-      const newerWaiting = new Set<string>();
-      for (const q of new Set(questions)) {
-        const doc = await tx.get(classRef.collection(ATTENTION_QUEUE).doc(answerQueueId(batch.sessionId, q)));
-        if (doc.exists) {
-          newerWaiting.add(q);
-        }
-      }
+      const queued = (await tx.get(classRef.collection(ATTENTION_QUEUE).where("sessionId", "==", batch.sessionId))).docs;
       tx.delete(batchRef);
-      applyReceipt(tx, classRef, snap, batch, answer.body, newerWaiting, now);
+      applyReceipt(tx, classRef, snap, batch, answer.body, queued, now);
       return;
     }
     const status = answer.status;
@@ -361,8 +369,16 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
     if (status === 400) {
       const index = eventIndex(answer.body?.field ?? answer.body?.error?.field);
       tx.delete(batchRef);
+      const named = index !== undefined && index < batch.signals.length;
+      const found = recordOf(snap, batch.sessionId);
+      if (found) {
+        const [recordKey, record] = found;
+        const [acceptedPath, acceptedLogs, droppedPath, droppedLogs] = logFields(recordKey, record, new Set(),
+          sourceLogs(named ? [batch.signals[index]] : batch.signals), new Set());
+        tx.update(classRef, acceptedPath, acceptedLogs, droppedPath, droppedLogs);
+      }
       const kept = batch.signals.filter((_, i) => i !== index);
-      if (index === undefined || index >= batch.signals.length || kept.length === 0) {
+      if (!named || kept.length === 0) {
         console.warn(`[fl] Attention batch ${batch.batchId} refused as invalid: ${code ?? ""}`);
         return;
       }

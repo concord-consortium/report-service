@@ -20,6 +20,7 @@ import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import {
   ChatTurn, ChatUnit, ClassWrite, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
+  isAskedKind,
 } from "./provider";
 import { DEFAULT_PROVIDER_ID, FOREVERLEARNING_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
@@ -72,7 +73,7 @@ export function extractUnit(
 ): ChatUnit {
   const first = pending[0];
   const kind = first.get("kind");
-  if (kind === "user" || kind === "interactive") {
+  if (isAskedKind(kind)) {
     return { kind, docs: [first] };
   }
   const runKind = kind === "answer" ? "answer" : "log";
@@ -89,12 +90,9 @@ export function extractUnit(
   return { kind: runKind, docs: run };
 }
 
-// A unit whose doc asks for a reply: it gets an assistant doc, and a retry resends it.
-const isAsked = (unit: ChatUnit) => unit.kind === "user" || unit.kind === "interactive";
-
 // A unit someone or something started, which counts toward its provider's maxTurnsPerDrain whatever its
 // outcome.
-const countsTowardCap = (unit: ChatUnit, event: EventTrigger | null) => isAsked(unit) || event !== null;
+const countsTowardCap = (unit: ChatUnit, event: EventTrigger | null) => isAskedKind(unit.kind) || event !== null;
 
 // A doc whose turn no student waits for in the chat: a failure gets an error reply (none for an event
 // turn), never a delivery, a notice or a skip. Only an event turn sends a request for a log.
@@ -664,7 +662,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         assistant = resolveAssistant(index, host, place.activityId);
       }
       // A retried message goes back through the provider that sent it, whatever its entry is now.
-      const resendTo = isAsked(unit) && session.resend?.messageId === last.id ? session.resend.provider : undefined;
+      const resendTo = isAskedKind(unit.kind) && session.resend?.messageId === last.id ? session.resend.provider : undefined;
       let entryId = assistant?.id ?? null;
       if (resendTo && (assistant?.provider ?? DEFAULT_PROVIDER_ID) !== resendTo) {
         entryId = providerEntryOf(session, resendTo) ?? null;
@@ -808,7 +806,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     try {
       const writeBatch = db.batch();
       const serverCol = parentRef.collection("server");
-      if ((isAsked(unit) || event) && turnResult.reply) {
+      if ((isAskedKind(unit.kind) || event) && turnResult.reply) {
         const replyRef = messagesCol.doc();
         const reply: Record<string, any> = {
           kind: "assistant",

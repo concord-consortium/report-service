@@ -7,7 +7,7 @@ import { findPage } from "./find-page";
 import {
   createOpenAIClient, createConversation, installDeveloperPrompt, createTutorResponse, TutorInputMessage,
 } from "./openai";
-import { ChatTurn, TurnResult, TutorProvider, noDeliveryRecovery } from "./provider";
+import { ChatTurn, TurnResult, TutorProvider, isAskedKind, noDeliveryRecovery } from "./provider";
 import { getSimPromptFragments } from "./sim-prompts";
 
 // Bound the serialized log envelope so arbitrary client `data` (up to the 1 MB Firestore doc cap) can't
@@ -105,7 +105,7 @@ export function createOpenAIProvider(args: {
   return {
     recover: noDeliveryRecovery,
     async processTurn(turn: ChatTurn): Promise<TurnResult> {
-      const asked = turn.unit.kind === "user" || turn.unit.kind === "interactive";
+      const asked = isAskedKind(turn.unit.kind);
       const askedData = asked ? turn.unit.docs[0].data() : undefined;
       const rawText = String(askedData?.text ?? "");
       const askedText = turn.unit.kind === "interactive" ? rawText.trim() : rawText;

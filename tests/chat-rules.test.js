@@ -552,7 +552,7 @@ describe("chat rules: learner path reads and backend-only docs", () => {
   });
 });
 
-describe("chat rules: interactive turns and event observations", () => {
+describe("chat rules: interactive turns, event observations and answer docs", () => {
   let learner;
   beforeAll(() => { learner = learnerTokenApp(); });
   afterAll(async () => { await Promise.all(firebase.apps().map((app) => app.delete())); });

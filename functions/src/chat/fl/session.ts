@@ -41,6 +41,8 @@ export interface ActivitySession {
   tutorRequests?: string[];
   // the event ids of logs (as `eventId` gives them) whose Attention signals ForeverLearning accepted
   acceptedLogs?: string[];
+  // the event ids of logs one of whose Attention signals was dropped, kept out of acceptedLogs
+  droppedLogs?: string[];
   // the hash of each answer text a receipt named screened, by question
   screened?: Record<string, string>;
 }
@@ -341,8 +343,8 @@ export async function unmarkTutorRequest(classRef: DocumentReference, recordKey:
 
 // Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back. An
 // end or discard is decided by the session's marks when it is sent. A completed close, or one refused
-// (a 4xx other than 408, 409 and 429), is deleted with its record; any other outcome keeps it, with its
-// operation id, for a later drain.
+// (a 4xx other than 408, 409 and 429), is deleted, with its record only when the record still names that
+// session; any other outcome keeps it, with its operation id, for a later drain.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
                                  budget: LeaseBudget = newLeaseBudget(),
                                  waits: (sessionId: string) => Promise<boolean> = async () => false): Promise<void> {
