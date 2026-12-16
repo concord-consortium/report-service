@@ -22,7 +22,9 @@ import {
   FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
-import { Interval, acceptInterval, betweenTurnActivity, newInterval } from "./interval";
+import {
+  ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, fitToBytes, forSession, sentBuffer,
+} from "./activity-buffer";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext, turnPlace } from "./packet";
 import { toReply } from "./reply";
@@ -42,28 +44,26 @@ interface FlConversationState {
   investigationId: string;
   // the last trace turn sent
   turn: number;
-  interval: Interval;
+  buffer: ActivityBuffer;
 }
 
-const stateOf = (state: Record<string, unknown>): FlConversationState =>
-  typeof state.investigationId === "string"
-    ? state as unknown as FlConversationState
-    : { investigationId: randomUUID(), turn: 0, interval: newInterval(randomUUID()) };
+const stateOf = (state: Record<string, unknown>): FlConversationState => {
+  const { interval, ...rest } = state;
+  return typeof state.investigationId === "string"
+    ? { ...rest as unknown as FlConversationState, buffer: bufferOf(state) }
+    : { ...rest as unknown as FlConversationState, investigationId: randomUUID(), turn: 0, buffer: bufferOf(state) };
+};
 
-// The state the sent body was built from: a resent body keeps the investigation, turn and interval
-// it was built with, whatever the conversation's state was when the resend ran.
+// The state the sent body was built from: a resent body keeps the investigation, turn and capture
+// epoch it was built with, whatever the conversation's state was when the resend ran.
 const sentState = (bodyJson: string, state: FlConversationState): FlConversationState => {
-  const context = JSON.parse(bodyJson).context ?? {};
-  const trace = context.envelope?.trace ?? {};
-  const between = context.between_turn_activity ?? {};
-  const revision = Number(between.to_revision);
+  const body = JSON.parse(bodyJson);
+  const trace = body.context?.envelope?.trace ?? {};
   return {
     ...state,
     investigationId: typeof trace.investigation_id === "string" ? trace.investigation_id : state.investigationId,
     turn: typeof trace.turn === "number" ? trace.turn : state.turn + 1,
-    interval: typeof between.capture_epoch === "string" && Number.isInteger(revision)
-      ? { captureEpoch: between.capture_epoch, acceptedRevision: revision }
-      : state.interval,
+    buffer: sentBuffer(state.buffer, body.session_id, body.context?.between_turn_activity),
   };
 };
 
@@ -141,12 +141,12 @@ export function createForeverLearningProvider({
       console.warn(`[chat] unreadable contextJson for ${interactiveId} in ${turn.conversation.parentPath}`);
     }
     const { prompt, trigger } = turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
-    const context = buildContext({
-      catalog, activity, page, doc, lessonId, stagingMap, place, trigger,
+    const trace = { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 };
+    const { context } = fitToBytes(forSession(state.buffer, sessionId), buffer => buildContext({
+      catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
       interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
-      trace: { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 },
-      between: betweenTurnActivity(state.interval),
-    });
+      between: betweenTurnActivity(buffer),
+    }));
     const validation = validateContext(context);
     if (!validation.ok) {
       console.error(`[fl] context for ${turn.unit.docs[0].id} is invalid: ${validation.errors.join("; ")}`);
@@ -163,10 +163,15 @@ export function createForeverLearningProvider({
         || !turn.learner || !classRef) {
       throw new PermanentUnitError("ForeverLearning answers only learners in its own activities", "INTERNAL_ERROR");
     }
-    if (turn.unit.kind === "log") {
-      return { reply: null, state: turn.state };
-    }
     const state = stateOf(turn.state);
+    if (turn.unit.kind === "log") {
+      const held = classFlStateOf(await classRef.get()).activities?.[recordKeyOf(turn.owner, turn.activityId)];
+      const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId) : state.buffer;
+      return {
+        reply: null,
+        state: { ...state, buffer: addLogs(buffer, turn.unit.docs.map(d => ({ id: d.id, data: d.data() }))) },
+      };
+    }
     const budget = newBudget();
     const userId = turn.learner.learnerId;
 
@@ -284,7 +289,7 @@ export function createForeverLearningProvider({
       reply,
       state: {
         ...sent, sessions: { ...sent.sessions, [reservation.recordKey ?? turnKey]: sessionId },
-        interval: acceptInterval(sent.interval, accepted),
+        buffer: acceptInterval(forSession(sent.buffer, sessionId), accepted),
       },
       replyRecord: record,
       serverDocs: { request: null },

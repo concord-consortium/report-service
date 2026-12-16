@@ -64,6 +64,21 @@ const routeOf = (method: string, url: string): Route | "unknown" => {
 
 const read = (rel: string) => fs.readFileSync(path.join(FIXTURES, rel), "utf8");
 
+// A recorded reply accepts the interval its request sent, as ForeverLearning does.
+const acceptSent = (sse: string, requestBody: string) => {
+  let between;
+  try {
+    between = JSON.parse(requestBody).context?.between_turn_activity;
+  } catch (e) {
+    return sse;
+  }
+  if (typeof between?.capture_epoch !== "string" || typeof between.to_revision !== "string") {
+    return sse;
+  }
+  const accepted = JSON.stringify(JSON.stringify({ capture_epoch: between.capture_epoch, to_revision: between.to_revision })).slice(1, -1);
+  return sse.replace(/\\"accepted_activity\\":\{[^}]*\}/g, () => `\\"accepted_activity\\":${accepted}`);
+};
+
 export interface FlStub {
   url: string;
   requests: RecordedRequest[];
@@ -122,7 +137,7 @@ export async function startFlStub(port = 0): Promise<FlStub> {
         res.writeHead(answer.status ?? 200, { "Content-Type": "application/json" }).end(body);
         return;
       }
-      const sse = "sseText" in answer ? answer.sseText : read(answer.sse ?? "replays/hosted-new-http-1.sse");
+      const sse = "sseText" in answer ? answer.sseText : acceptSent(read(answer.sse ?? "replays/hosted-new-http-1.sse"), recorded.body);
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       if ("cutAfter" in answer) {
         // Destroyed once the first event is flushed, so the client reads it before the connection drops.

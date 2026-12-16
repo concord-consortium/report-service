@@ -4,7 +4,7 @@ import { normalizeResourceUrl } from "../normalize";
 import { PermanentUnitError } from "../permanent-error";
 import { Activity, Page } from "../types";
 import { ApCatalog, CatalogPlace, catalogPlace } from "./catalog";
-import { betweenTurnActivity } from "./interval";
+import { betweenTurnActivity } from "./activity-buffer";
 import { StagingIdMap, catalogIds } from "./staging-map";
 import { taskPrompt } from "./task-prompt";
 

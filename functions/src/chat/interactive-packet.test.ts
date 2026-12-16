@@ -1,5 +1,5 @@
 import { catalogPlace } from "./fl/catalog";
-import { betweenTurnActivity, newInterval } from "./fl/interval";
+import { betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
 import { buildContext } from "./fl/packet";
 import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
 import { validateContext } from "./fl/validate";
@@ -159,7 +159,7 @@ describe("the context packet with an interactive's parts", () => {
       catalog: catalogFixture(), activity, page, lessonId: "https://authoring.concord.org/api/v1/activities/14384.json",
       doc: { activityId: 14384, pageId: 164319, pageVisitId: "pv-1", activityUrl: "https://authoring.concord.org/sequences/855", ...doc },
       trace: { clientRequestId: "req-1", investigationId: "inv-1", turn: 1 },
-      between: betweenTurnActivity(newInterval("epoch-1")),
+      between: betweenTurnActivity({ ...newBuffer(), captureEpoch: "epoch-1" }),
       trigger, interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
     });
   };

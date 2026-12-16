@@ -17,8 +17,10 @@ function result(valid: boolean, errors: Ajv.ErrorObject[] | null | undefined): V
   return { ok: valid, errors: (errors ?? []).map(e => `${e.dataPath || "/"} ${e.message}`) };
 }
 
+export const contextBytes = (packet: unknown) => Buffer.byteLength(JSON.stringify(packet), "utf8");
+
 export function validateContext(packet: unknown): Validation {
-  const bytes = Buffer.byteLength(JSON.stringify(packet), "utf8");
+  const bytes = contextBytes(packet);
   if (bytes > MAX_CONTEXT_BYTES) {
     return { ok: false, errors: [`context is ${bytes} bytes, over ${MAX_CONTEXT_BYTES}`] };
   }

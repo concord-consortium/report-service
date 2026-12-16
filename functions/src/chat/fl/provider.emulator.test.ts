@@ -125,24 +125,61 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(await replies(b.messagesCol)).toHaveLength(1);
   });
 
-  it("sends no logs and reports an empty, unobserved interval", async () => {
+  it("sends the logs buffered since the last turn as events, and none once they are accepted", async () => {
     const { offering } = student();
     const o = offering("105");
     const { deps } = depsFor();
-    await o.send("l1", 14384, 164319, "log");
-    await o.send("l2", 14384, 164319, "log");
-    await o.send("l3", 14384, 164319, "log");
-    const u1 = await o.send("u1");
+    for (const id of ["l1", "l2", "l3"]) {
+      await handleMessageCreate(await o.send(id, 14384, 164319, "log"), o.conversation, deps);
+    }
 
-    await handleMessageCreate(u1, o.conversation, deps);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
-    expect(bodyOf(chats()[0]).context.envelope.trace.turn).toBe(1);
-    expect(bodyOf(chats()[0]).context.between_turn_activity).toMatchObject({
-      events: [], from_revision: "0", to_revision: "0",
+    const first = bodyOf(chats()[0]).context.between_turn_activity;
+    expect(first).toMatchObject({
+      from_revision: "0", to_revision: "3",
       completeness: { collection_active: true, coalesced: 0, dropped: 0, unknown_periods: true },
     });
-    expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
+    expect(first.events.map((e: any) => [e.event_id, e.observation_cursor])).toEqual([["l1", "1"], ["l2", "2"], ["l3", "3"]]);
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    const second = bodyOf(chats()[1]).context.between_turn_activity;
+    expect(second).toMatchObject({ capture_epoch: first.capture_epoch, from_revision: "3", to_revision: "3", events: [] });
+    expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("u2");
+  });
+
+  it("folds buffered events until the context fits its byte limit", async () => {
+    const o = student().offering("108f");
+    const { deps } = depsFor();
+    const wide = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "€".repeat(64)]));
+    for (let i = 1; i <= 12; i++) {
+      await o.messagesCol.doc(`l${i}`).set({ ...o.docFor("log", 14384, 164319), data: wide });
+      await handleMessageCreate(await o.messagesCol.doc(`l${i}`).get(), o.conversation, deps);
+    }
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const between = bodyOf(chats()[0]).context.between_turn_activity;
+    expect(between.events.length).toBeLessThan(12);
+    expect(between).toMatchObject({ to_revision: "12", completeness: { coalesced: 12 - between.events.length } });
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("starts a new capture epoch for a log in another activity", async () => {
+    const o = student().offering("107");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("l1", 14384, 164319, "log"), o.conversation, deps);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await handleMessageCreate(await o.send("l2", 14385, 164327, "log"), o.conversation, deps);
+
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+    const [a, b] = chats().map(r => bodyOf(r).context.between_turn_activity);
+    expect(b.capture_epoch).not.toBe(a.capture_epoch);
+    expect(b).toMatchObject({ from_revision: "0", to_revision: "1" });
+    expect(b.events.map((e: any) => e.event_id)).toEqual(["l2"]);
   });
 
   it("serializes the class's ForeverLearning calls across offerings", async () => {

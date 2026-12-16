@@ -158,6 +158,25 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(1);
   });
 
+  it("keeps a refused turn's events for the retry, which resends the saved body", async () => {
+    const o = student().offering("219");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("l1", 14384, 164319, "log"), o.conversation, deps);
+    stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "retryable" });
+
+    await control(o, "retry", {}, deps);
+
+    const [refused, retried] = chats().map(r => bodyOf(r).context.between_turn_activity);
+    expect(refused.events.map((e: any) => e.event_id)).toEqual(["l1"]);
+    expect(retried).toEqual(refused);
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+    expect(bodyOf(chats()[2]).context.between_turn_activity)
+      .toMatchObject({ capture_epoch: refused.capture_epoch, from_revision: "1", events: [] });
+  });
+
   it("keeps the mark of a same-key resend that could not get the lease", async () => {
     const { classRef, offering } = student();
     const o = offering("218");

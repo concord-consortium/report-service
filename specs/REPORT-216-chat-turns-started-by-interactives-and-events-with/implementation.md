@@ -830,10 +830,12 @@ Tests:
 **Files affected**:
 - `functions/src/chat/fl/activity-buffer.ts` (new) and `activity-buffer.test.ts`: the buffer, replacing REPORT-214's `fl/interval.ts` and its test, which are deleted (their one caller is the provider).
 - `functions/src/chat/fl/provider.ts`: log units buffered; turns built from the buffer; a reply's accepted interval applied to it.
-- `functions/src/chat/fl/packet.ts`: `ContextInput.between` takes `betweenTurnActivity`'s type from the new module.
+- `functions/src/chat/fl/packet.ts` and `fl/reply.ts`: `betweenTurnActivity` and `AcceptedActivity` from the new module.
+- `functions/src/chat/fl/validate.ts`: `contextBytes`, the one measure `validateContext` and `fitToBytes` share.
+- `functions/src/chat/fl/stub.ts`: a recorded reply accepts the interval its request sent, as ForeverLearning does.
 - `functions/src/chat/interactive-context.ts` (the convention step): `flattenContext` reused for `details`.
-- Tests: `fl/provider.emulator.test.ts`, `fl/packet.test.ts`.
-
+- Tests: `fl/provider.emulator.test.ts`, `fl/recovery.emulator.test.ts`, `fl/packet.test.ts`, `interactive-packet.test.ts`.
+**Diff size as built**: about 600 lines added, most of them tests.
 **Estimated diff size**: ~300 lines (code ~110, tests ~190)
 
 ```ts
@@ -863,26 +865,33 @@ export interface ActivityBuffer {
   coalesced: number;
   entries: { event: BufferedEvent; fold: FoldKind }[];  // oldest first, at most MAX_EVENTS
   folded: { logId: string; run: boolean; revision: number }[];  // folds an accepted interval has not covered (R16)
-  foldOverflow: number;                                  // folds past MAX_FOLDED, each counted in dropped
+  foldOverflow: number;                                  // folds past MAX_FOLDED, counted in coalesced; an event turn also counts them in dropped
 }
 
 export function newBuffer(sessionId?: string): ActivityBuffer;
-// The buffer when it belongs to sessionId, else a new epoch for it.
+// The buffer when it belongs to sessionId or to no session yet; else a new epoch for it.
 export function forSession(buffer: ActivityBuffer, sessionId: string): ActivityBuffer;
 // One event per log doc, in order; beyond MAX_EVENTS, foldOne's choice folded into coalesced.
 export function addLogs(buffer: ActivityBuffer, docs: { id: string; data: DocumentData }[]): ActivityBuffer;
 export function betweenTurnActivity(buffer: ActivityBuffer, flags: Flags = NO_OBSERVATION);
 // The entry R15a folds next: the oldest setting change, else the oldest other log, else the oldest.
 export function foldOne(entries: { fold: FoldKind }[]): number;
-// Drops the events at or below an accepted to_revision of this epoch, and clears folded; anything else changes nothing.
+// Drops the events and folds at or below an accepted to_revision of this epoch; anything else changes nothing.
 export function acceptInterval(buffer: ActivityBuffer, accepted: AcceptedActivity | null | undefined): ActivityBuffer;
+export const MAX_FOLDED = 200;
+export const FEEDBACK_ACTIONS: string[];
+// The state's buffer; a saved REPORT-214 interval keeps its epoch and revision.
+export function bufferOf(state: { buffer?: ActivityBuffer; interval?: unknown }): ActivityBuffer;
+// The buffer a resent body's interval belongs to.
+export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: unknown): ActivityBuffer;
+export function fitToBytes<C extends object>(buffer: ActivityBuffer, build: (buffer: ActivityBuffer) => C): { context: C; buffer: ActivityBuffer };
 ```
 
 - An event from a log doc: `event_id` the doc id (`h-` and the first 40 hex digits of its SHA-256 when over 128 characters, R16), `observation_cursor` `String(nextCursor)`, `name` `action` cut to 80 code points (`InteractiveLog` when not a non-empty string), `actor` `"system"` when the log's `action` is in `FEEDBACK_ACTIONS` (`HazbotFeedbackShown`, `HazbotTourCompleted`, `HazbotTourDismissed`, exported from this module; the signals step's `feedback_shown` row imports it, so the two cannot drift) and `"student"` otherwise, `occurred_at` `createdAtDate(createdAt).toISOString()` (the helper from the step "Seam and drain: event turns"), `run_id` `runId` when a non-empty string of at most 128 characters, else `null`, and `details` `flattenContext({value, data})`'s snapshot, so F1 to F5 bound it to 12 scalars of at most 64 characters (a log with neither gives `{}`).
-- An entry's `fold` is `"run"` when the log's `observation.completedRun` is true or its `action` is in `RUN_ACTIONS`, else `"setting"` when its `action` is in `SETTING_ACTIONS`, else `"other"`; the signals step imports both lists, so the folding and R31's table cannot drift. Each fold removes `foldOne`'s entry, adds one to `coalesced` and appends `{logId: event_id, run: fold === "run", revision}` to `folded`, which keeps at most `MAX_FOLDED` (200) and counts the rest in `foldOverflow`; `acceptInterval` drops the folds at or below the accepted revision and clears `foldOverflow` only when none is left.
-- `fitToBytes(context)`: when `validateContext` (REPORT-214's `fl/validate.ts`) refuses a built context only for its size (24,576 bytes), the provider drops `unsaved_answers` items oldest first, then folds one more event by `foldOne`, and builds again, until it fits; an event folded this way is counted in `folded` like any other.
-- `betweenTurnActivity`: `capture_epoch`, `from_revision` `String(acceptedRevision)`, `to_revision` the last event's cursor (else `from_revision`), `events` (the entries' events), REPORT-214's `provenance` (`observed`), and `completeness` `{...flags, coalesced}`.
-- The conversation's state (`session.providerState.foreverlearning`) holds `buffer` in place of REPORT-214's `interval`. `stateOf` turns a saved `interval` into `{captureEpoch, acceptedRevision, nextCursor: acceptedRevision + 1, coalesced: 0, entries: [], folded: []}`, so a conversation REPORT-214 already started keeps its epoch. `sentState` keeps reading the trace from the saved body as REPORT-214 does, and the buffer from the state.
+- An entry's `fold` is `"run"` when the log's `observation.completedRun` is true or its `action` is in `RUN_ACTIONS`, else `"setting"` when its `action` is in `SETTING_ACTIONS`, else `"other"`; the signals step imports both lists, so the folding and R31's table cannot drift. Each fold removes `foldOne`'s entry, adds one to `coalesced` and appends `{logId: event_id, run: fold === "run", revision}` to `folded`, which keeps at most `MAX_FOLDED` (200) and counts the rest in `foldOverflow`; `acceptInterval` drops the folds at or below the accepted revision, sets `coalesced` to the folds still unaccepted, and clears `foldOverflow` only when none is left.
+- `fitToBytes(buffer, build)`: rebuilds the context through `build`, dropping `unsaved_answers` items oldest first, then folding one event by `foldOne`, until `contextBytes` is within 24,576 bytes, and returns the context with the buffer it was built from; the provider calls it in `buildBody`.
+- `betweenTurnActivity`: `capture_epoch`, `from_revision` `String(acceptedRevision)`, `to_revision` the last revision taken (`nextCursor - 1`), so an event folded away, even the newest, lies inside the interval and is counted in `coalesced`, and an accepted interval covers every buffered event, `events` (the entries' events), REPORT-214's `provenance` (`observed`), and `completeness` `{...flags, coalesced}`.
+- The conversation's state (`session.providerState.foreverlearning`) holds `buffer` in place of REPORT-214's `interval`. `bufferOf` turns a saved `interval` into `{captureEpoch, acceptedRevision, nextCursor: acceptedRevision + 1, coalesced: 0, entries: [], folded: []}`, so a conversation REPORT-214 already started keeps its epoch. `sentState` keeps reading the trace from the saved body as REPORT-214 does, and the buffer from the state, unless the body's `capture_epoch` differs from it (a first turn that failed never saved its state): `sentBuffer` then rebuilds the interval from the body, `acceptedRevision` its `from_revision` and `nextCursor` one past its `to_revision`, so the reply's accepted interval applies to the epoch the body was sent with; events the conversation buffered for the same session since then follow it, renumbered after its `to_revision`. A fold made by `fitToBytes` is not saved: it lies inside the sent interval, so the reply's acceptance covers it.
 - Log units: REPORT-214's early `return {reply: null, state: turn.state}` becomes `{reply: null, state: {...state, buffer: addLogs(forSession(state.buffer, sessionId), docs)}}`, where `sessionId` is the class doc's record for the unit's activity (the sessions step prepares it for a log doc; with none yet, the buffer keeps its session). Log units make no ForeverLearning call.
 - Turns: `buildBody` passes `between: betweenTurnActivity(forSession(state.buffer, openSession))`; the result's state takes `acceptInterval(buffer, accepted)` in place of REPORT-214's interval. The reservation saves the body, so a resend sends the events it was built with.
 - The buffer lives in the session doc beside REPORT-214's state; 12 events of at most 12 short details each stay far below Firestore's 1 MiB.

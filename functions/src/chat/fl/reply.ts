@@ -1,6 +1,6 @@
 import { Reply } from "../provider";
 import { DeliveryFailure } from "./errors";
-import { AcceptedActivity } from "./interval";
+import { AcceptedActivity } from "./activity-buffer";
 import { validateResponse } from "./validate";
 
 interface Target {
