@@ -41,7 +41,7 @@ import {
 } from "./attention-queue";
 import { Signal, activityOpened, signalsForDoc } from "./attention-signals";
 import {
-  AnswerFields, Restore, answerHash, answerSignal, atOrBefore, questionEmbeds, restoreRead, restoredSignals,
+  AnswerFields, Restore, answerHash, answerSignal, atOrBefore, entryTakesPage, questionEmbeds, restoreRead, restoredSignals,
 } from "./attention-answers";
 import { ReplyParts, toReply } from "./reply";
 import {
@@ -290,7 +290,7 @@ export function createForeverLearningProvider({
       if (data.kind !== "answer") {
         continue;
       }
-      if (pageIds && pageIds.length > 0 && !pageIds.includes(Number(data.pageId))) {
+      if (!entryTakesPage(pageIds, data.pageId)) {
         console.log(`[fl] answer ${d.id} is on page ${data.pageId}, which the entry leaves out`);
         continue;
       }
@@ -531,7 +531,9 @@ export function createForeverLearningProvider({
     let current: Reservation | undefined;
     // an event turn's chat got no HTTP answer, so a request id may never be known
     let unanswered = false;
-    // /recover answered an outcome that holds nothing on the session
+    // that chat's resend was refused before any stream began, so any id it named is not the turn's
+    let resendAtDoor = false;
+    // no later check could learn more of this turn's outcome
     let settled = false;
 
     // A chat that must end by `until` has its timeout cut to what is left once it holds the lease.
@@ -635,6 +637,8 @@ export function createForeverLearningProvider({
         try {
           return await resendSame(saved);
         } catch (again) {
+          resendAtDoor = again instanceof RequestInProgress
+            || ((again instanceof DeliveryFailure || again instanceof SessionRefused) && again.atDoor === true);
           if (again instanceof RequestInProgress) {
             throw unconfirmed(again.requestId);
           }
@@ -736,6 +740,7 @@ export function createForeverLearningProvider({
       for (let second = false; ; second = true) {
         current = saved;
         unanswered = false;
+        resendAtDoor = false;
         try {
           let got: ChatAnswer;
           try {
@@ -774,7 +779,8 @@ export function createForeverLearningProvider({
       const failure = e instanceof ChatTurnError && e.code === "SESSION_BUSY" ? await busy(ref, keepsKey) : e;
       const open = failure instanceof DeliveryFailure && failure.state === "unknown" && failure.requestId;
       if (event && current && !settled && (open || (unanswered && outcomeOpen(failure)))) {
-        await recordCheck(classRef, checkFromRequest(current.bodyJson, (failure as DeliveryFailure).requestId ?? null, current.sessionId,
+        const checkId = resendAtDoor ? null : (failure as DeliveryFailure).requestId ?? null;
+        await recordCheck(classRef, checkFromRequest(current.bodyJson, checkId, current.sessionId,
           started, current.key, turn.conversation.parentPath, current.recordKey)).catch(err => {
           console.warn(`[fl] event recovery ${turn.conversation.parentPath}: the check was not recorded: ${err?.message ?? err}`);
         });
@@ -973,10 +979,9 @@ export function createForeverLearningProvider({
     const recordKey = recordKeyOf(owner, activityId);
     const turnDoc = kind === "user" || kind === "interactive";
     const recent = Date.now() - (prepareFailedAt.get(recordKey) ?? -Infinity) < FL_PREPARE_RETRY_MS;
-    const pageIds = assistant?.pageIds;
     // An answer doc prepares a session only when its entry would take the answer.
-    const prepares = routed && (kind !== "answer" || (assistant?.uploadInteractiveState === true
-      && (!pageIds || pageIds.length === 0 || pageIds.includes(Number(doc.get("pageId"))))));
+    const prepares = routed && (kind !== "answer" || (attentionSwitches(assistant, memoryKeySet).state
+      && entryTakesPage(assistant?.pageIds, doc.get("pageId"))));
     try {
       const classRef = classOf(conversation, owner);
       const attentionAt = { assistant: assistant ?? null, source: conversation.source, owner, activityId };

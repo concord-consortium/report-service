@@ -39,7 +39,7 @@ export interface ActivitySession {
   uploaded?: Record<string, string>;
   // the Idempotency-Keys of tutor requests that still count, each added before its request is sent
   tutorRequests?: string[];
-  // the event ids (eventId of the log doc id) of logs whose Attention signals ForeverLearning accepted
+  // the event ids of logs (as `eventId` gives them) whose Attention signals ForeverLearning accepted
   acceptedLogs?: string[];
   // the hash of each answer text a receipt named screened, by question
   screened?: Record<string, string>;

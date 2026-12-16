@@ -29,7 +29,7 @@ import {
 
 // One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
 // kind filtered out in JS) can carry a later timestamp than still-queued older messages, so during a deep
-// backlog they ACCUMULATE ahead of the cursor (the cursor only ever points at a user/log doc) and can fill
+// backlog they ACCUMULATE ahead of the cursor (the cursor only ever points at a pending doc) and can fill
 // the whole limit(DRAIN_BATCH) window: an empty `pending` in a full window is therefore NOT proof the
 // queue is empty. The idle branch handles this with an explicit window-saturation guard (scan past a
 // full block instead of going idle), so correctness does not rest on any DRAIN_BATCH vs MAX_DRAIN_TURNS
@@ -40,11 +40,14 @@ const MAX_DRAIN_TURNS = 100;
 // Steps that call no provider (stepped-over docs, recovery controls, scans past non-pending docs) have
 // their own budget; reaching it hands the rest to a wake rather than failing the conversation.
 const MAX_DRAIN_SKIPS = 500;
-// cap logs coalesced into one billed turn so a client log burst can't blow up the OpenAI
-// request; the overflow drains as the next turn.
+// cap logs, and runs of answer docs, coalesced into one billed turn so a client burst can't blow up
+// the OpenAI request; the overflow drains as the next turn.
 const MAX_COALESCED_LOGS = 20;
 
 export const WAKE_COLLECTION = "chatWakes";
+
+// The kinds of message doc the drain takes in order.
+export const QUEUED_KINDS: readonly string[] = ["user", "log", "interactive", "answer", "recovery"];
 
 type MsgSnap = admin.firestore.QueryDocumentSnapshot;
 type ParentRef = admin.firestore.DocumentReference;
@@ -240,8 +243,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // lock is taken in order by the drain that holds it.
   const isPending = (d: MsgSnap) => {
     const k = d.get("kind");
-    return k === "user" || k === "log" || k === "interactive" || k === "answer"
-      || (k === "recovery" && d.get("processedAt") === undefined);
+    return QUEUED_KINDS.includes(k) && (k !== "recovery" || d.get("processedAt") === undefined);
   };
 
   // Load the persisted cursor so a cold start / re-trigger continues where the last invocation stopped.

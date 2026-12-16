@@ -9,6 +9,7 @@ import { WAKE_COLLECTION, createdAtDate, extractUnit, processAndDrain, acquireLo
 import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
+import { Tour } from "./directives";
 import { clearActivityCache } from "./fetch-activity";
 import { DeliveryFailure } from "./fl/errors";
 import { handleMessageCreate } from "./handle-create";
@@ -429,6 +430,8 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     }],
     resources: [{ key: `authoring.concord.org/activities/${activityId}`, assistantId: "entry-1" }],
   });
+  const wakesFor = async (uid: string) => (await db.collection(WAKE_COLLECTION).get()).docs
+    .filter(d => d.get("conversation.uid") === uid);
   const assistantDocs = async (messagesCol: any) =>
     (await messagesCol.where("kind", "==", "assistant").get()).docs.map((d: any) => d.data());
 
@@ -974,8 +977,6 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     };
     const unitsOf = (turns: ChatTurn[]) => turns.map(t => ({ ids: t.unit.docs.map(d => d.id), event: t.event?.docId ?? null }));
     const sessionOf = async (parentRef: any) => (await parentRef.collection("server").doc("session").get()).data();
-    const wakesFor = async (uid: string) => (await db.collection(WAKE_COLLECTION).get()).docs
-      .filter(d => d.get("conversation.uid") === uid);
 
     const seedABC = async (setup: any) => {
       await setup.messagesCol.doc("A").set(plainLog(setup.owner, BASE + 1));
@@ -1182,8 +1183,9 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
     it("settles a failed event turn with no state on its error without touching the provider's state", async () => {
       const setup = await learnerSetup("77");
+      // An earlier entry's state, which the turn starts without: writing its starting state would replace it.
       await setup.parentRef.collection("server").doc("session").set({
-        provider: "fake", assistantId: "entry-1", providerState: { fake: { kept: true } }, providerEntries: { fake: "entry-1" },
+        provider: "fake", assistantId: "entry-0", providerState: { fake: { kept: true } }, providerEntries: { fake: "entry-0" },
       });
       await setup.messagesCol.doc("B").set(eventLog(setup.owner, BASE + 1, "r1"));
       const fake = eventProvider(() => {
@@ -1193,7 +1195,9 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
 
       const session = await sessionOf(setup.parentRef);
+      expect(fake.turns[0].state).toEqual({});
       expect(session.providerState.fake).toEqual({ kept: true });
+      expect(session.providerEntries).toEqual({ fake: "entry-0" });
       expect(session.eventRuns).toEqual({ i1: "r1" });
     });
 
@@ -1346,13 +1350,12 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
   describe("interactive turns, answer units and quiet failures", () => {
     const interactive = (owner: any, at: number, over: Record<string, any> = {}) => ({
       ...learnerUser(owner, 5, 1, at), kind: "interactive", text: "why?", replyTo: "interactive",
-      interactiveId: "hazbot", ...over,
+      targetId: "help-button", interactive: { interactiveId: "hazbot", targets: [], basis: { stateEpoch: "e", stateCursor: "1" } },
+      ...over,
     });
     const answer = (owner: any, at: number, refId: string) => ({
       ...learnerLog(owner, 5, 1, at), kind: "answer", refId, cleared: false, answerText: "my answer",
     });
-    const wakesFor = async (uid: string) => (await db.collection(WAKE_COLLECTION).get()).docs
-      .filter(d => d.get("conversation.uid") === uid);
     const docsOfKind = async (messagesCol: any, kind: string) =>
       (await messagesCol.where("kind", "==", kind).get()).docs;
     const capped = (p: TutorProvider) => createProviderRegistry({ fake: () => ({ ...p, maxTurnsPerDrain: 1 }) });
@@ -1398,8 +1401,11 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     it("writes a reply's tours and errorCode on its assistant doc", async () => {
       const setup = await learnerSetup("77");
       await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
-      const tour = { interactiveId: "sim", directiveId: "d1", basis: null, order: 0, steps: [] };
-      const fake = fakeProvider(() => ({ reply: { userText: null, errorCode: "TEXT_REQUIRED", tours: [tour as any] }, state: {} }));
+      const tour: Tour = {
+        tourId: "d1", basis: { stateEpoch: "e", stateCursor: "1" }, order: 0,
+        steps: [{ interactiveId: "sim", targetId: "wind", text: "Look here", advance: "button", receiptStepId: "s1" }],
+      };
+      const fake = fakeProvider(() => ({ reply: { userText: null, errorCode: "TEXT_REQUIRED", tours: [tour] }, state: {} }));
 
       await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
 

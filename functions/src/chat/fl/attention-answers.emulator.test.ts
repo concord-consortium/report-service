@@ -281,16 +281,17 @@ describeEmu("saved answers in Attention [emulator]", () => {
     expect((await recordOf(s.classRef, o))?.restoredAt).toBeUndefined();
   });
 
-  it.each<[string, Record<string, unknown>, boolean]>([
-    ["saved answers off", { uploadInteractiveLogs: true }, true],
-    ["its page outside pageIds", { uploadInteractiveState: true, pageIds: [164319] }, true],
-    ["its entry taking it", { uploadInteractiveState: true }, false],
+  it.each<[string, Record<string, unknown>, boolean, boolean]>([
+    ["saved answers off", { uploadInteractiveLogs: true }, true, true],
+    ["its page outside pageIds", { uploadInteractiveState: true, pageIds: [164319] }, true, true],
+    ["no Memory key", { uploadInteractiveState: true }, false, true],
+    ["its entry taking it", { uploadInteractiveState: true }, true, false],
   ])("prepares a session for the current activity's answer doc only when its entry would take the answer: %s",
-    async (_, entry, none) => {
+    async (_, entry, memoryKeySet, none) => {
       const s = student();
       const o = s.offering("615");
       await o.parentRef.collection("server").doc("session").set({ activityCurrent: "14384" });
-      const { deps } = depsFor({ config: assistants(entry), memoryKeySet: true });
+      const { deps } = depsFor({ config: assistants(entry), memoryKeySet });
       await handleMessageCreate(await sendAnswer(o, OPEN_RESPONSE, "new"), o.conversation, deps);
 
       expect(stub.requests.filter(r => r.route === "prepare")).toHaveLength(none ? 0 : 1);

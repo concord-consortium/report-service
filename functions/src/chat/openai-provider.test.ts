@@ -185,7 +185,8 @@ describe("createOpenAIProvider", () => {
   });
 
   const interactiveDoc = (text?: string) => snap("i1", {
-    kind: "interactive", replyTo: "interactive", interactiveId: "hazbot", activityId: 1, pageId: 1000,
+    kind: "interactive", replyTo: "interactive", activityId: 1, pageId: 1000, targetId: "help-button",
+    interactive: { interactiveId: "hazbot", targets: [], basis: { stateEpoch: "e", stateCursor: "1" } },
     activityTitle: "Wildfire Explorer", activityIndex: 0, activityCount: 5,
     activityUrl: "https://authoring.concord.org/api/v1/activities/1.json",
     ...(text === undefined ? {} : { text }),

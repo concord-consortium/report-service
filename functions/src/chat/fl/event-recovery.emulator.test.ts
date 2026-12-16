@@ -378,7 +378,7 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       const s = student();
       const o = s.offering(offeringId);
       const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
-      stub.script("chat", { hang: true }, inProgressNoId);
+      stub.script("chat", { hang: true }, inProgress);
       await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
       const sent = chats()[0];
       stub.requests.length = 0;
@@ -425,16 +425,24 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(await checksOf(s.classRef)).toEqual({});
     });
 
-    it("is recorded when the resend after a lost chat is answered 429", async () => {
-      const s = student();
-      const o = s.offering("444");
-      const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
-      stub.script("chat", { hang: true }, { body: { error: true, code: "RATE_LIMITED", message: "slow down" }, status: 429 });
+    it.each<[string, Record<string, unknown>, number]>([
+      ["429", { error: true, code: "RATE_LIMITED", message: "slow down", request_id: "req_from_429" }, 429],
+      ["503", { error: true, code: "DEVELOPER_UNAVAILABLE", message: "unavailable", request_id: "req_from_503" }, 503],
+    ])("is recorded in resend form when the resend after a lost chat is answered %s naming a request id",
+      async (label, body, status) => {
+        const s = student();
+        const o = s.offering(`444-${label}`);
+        const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
+        stub.script("chat", { hang: true }, { body, status });
 
-      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
 
-      expect(await onlyCheck(s.classRef)).toMatchObject({ requestId: null, resend: { bodyJson: chats()[0].body } });
-    });
+        expect(chats()).toHaveLength(2);
+        expect(routes()).not.toContain("recover");
+        expect(await onlyCheck(s.classRef)).toMatchObject({
+          requestId: null, resend: { key: chats()[0].headers["idempotency-key"], bodyJson: chats()[0].body },
+        });
+      });
 
     it("is not made in a typed turn answered 409, which waits and resends as without a check", async () => {
       const { s, o, deps } = await lostUnanswered("443");

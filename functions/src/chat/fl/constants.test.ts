@@ -45,7 +45,7 @@ describe("the timeout chain", () => {
 });
 
 describe("the later checks of an unsettled event turn", () => {
-  it("makes the first about a minute after the turn, and never waits a whole minute", () => {
+  it("makes the first about a minute after the turn, and no wait a whole number of minutes", () => {
     expect(FL_EVENT_RECHECK_MS[0]).toBeLessThan(120_000);
     expect(FL_EVENT_RECHECK_MS.length).toBeGreaterThan(0);
     for (const wait of FL_EVENT_RECHECK_MS) {

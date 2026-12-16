@@ -153,11 +153,15 @@ export async function restoreRead({ db, source, owner, activity, pageIds, taskOf
 
 const QUESTION_TYPES = ["open_response", "multiple_choice", "image_question"];
 
+// Whether an entry that names `pageIds` covers the page: an entry naming none covers every page.
+export const entryTakesPage = (pageIds: number[] | undefined, pageId: unknown) =>
+  !pageIds || pageIds.length === 0 || pageIds.includes(Number(pageId));
+
 // The activity's questions of the three supported types on the pages the entry covers, by ref_id.
 export function questionEmbeds(activity: Activity, pageIds?: number[]) {
   const embeds = new Map<string, { pageId: string; authoredState: unknown }>();
   for (const page of getVisiblePages(activity)) {
-    if (pageIds && pageIds.length > 0 && !pageIds.includes(Number(page.id))) {
+    if (!entryTakesPage(pageIds, page.id)) {
       continue;
     }
     for (const section of getVisibleSections(page)) {

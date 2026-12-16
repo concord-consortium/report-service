@@ -8,6 +8,7 @@ import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { sessionRef } from "../session";
 import { clearCatalogCache } from "./catalog";
+import { eventChecksOf } from "./event-recovery";
 import {
   FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, flHarness, serveActivities,
 } from "./emulator-harness";
@@ -326,15 +327,16 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
 
     describe("a chat with no HTTP answer", () => {
       const lost = async (offeringId: string, ...resend: Parameters<FlStub["script"]>[1][]) => {
-        const o = student().offering(offeringId);
+        const { classRef, offering } = student();
+        const o = offering(offeringId);
         const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
         stub.script("chat", { hang: true }, ...resend);
         await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
-        return o;
+        return { o, classRef };
       };
 
       it("is sent once more, the same body under the same key, and its reply written", async () => {
-        const o = await lost("331");
+        const { o } = await lost("331");
 
         expect(chats()).toHaveLength(2);
         expect(chats()[1].body).toBe(chats()[0].body);
@@ -344,12 +346,21 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       });
 
       it.each<[string, Record<string, unknown>, number]>([
-        ["409 REQUEST_FAILED", refusal("REQUEST_FAILED"), 409],
-        ["409 REQUEST_IN_PROGRESS", refusal("REQUEST_IN_PROGRESS"), 409],
-        ["422 IDEMPOTENCY_KEY_REUSED", refusal("IDEMPOTENCY_KEY_REUSED"), 422],
+        ["409 REQUEST_FAILED", refusal("REQUEST_FAILED", "req_from_resend"), 409],
+        ["409 REQUEST_IN_PROGRESS", refusal("REQUEST_IN_PROGRESS", "req_from_resend"), 409],
+        ["422 IDEMPOTENCY_KEY_REUSED", refusal("IDEMPOTENCY_KEY_REUSED", "req_from_resend"), 422],
       ])("writes nothing and sends nothing more when the resend is answered %s", async (_label, body, status) => {
         const errors = jest.spyOn(console, "error");
-        const o = await lost(`332-${status}-${String(body.code)}`, { body, status });
+        const { o, classRef } = await lost(`332-${status}-${String(body.code)}`, { body, status });
+        const checks = Object.values(eventChecksOf(await classRef.get()));
+        if (body.code === "REQUEST_IN_PROGRESS") {
+          expect(checks).toHaveLength(1);
+          expect(checks[0]).toMatchObject({
+            requestId: null, resend: { key: keys()[0], bodyJson: chats()[0].body },
+          });
+        } else {
+          expect(checks).toEqual([]);
+        }
 
         expect(chats()).toHaveLength(2);
         expect(new Set(keys()).size).toBe(1);

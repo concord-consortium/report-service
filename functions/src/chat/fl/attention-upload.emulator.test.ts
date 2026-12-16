@@ -535,6 +535,28 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(Object.keys(record?.uploaded ?? {})).toEqual(["q1"]);
   });
 
+  it("takes a signal's newest 50 logs into its batch, and only those into acceptedLogs", async () => {
+    const { s, sessionId, o } = await started("731");
+    const sources = Array.from({ length: 60 }, (_, i) => `many-${i}`);
+    await db.runTransaction(async tx => {
+      queueInTransaction(tx, s.classRef, { activityId: "14384", sessionId, entryId: "wildfire-855" }, [{
+        signal: { eventId: "p-many", type: "page_opened", occurredAt: new Date(t).toISOString(), actor: "user",
+          fields: { page_id: "164310" } },
+        sources,
+      }]);
+    });
+    stub.script("attention", { body: {}, status: 408 });
+    await upload(s);
+
+    const [saved] = await batchesOf(s);
+    expect(saved.get("signals").map((b: any) => b.sources)).toEqual([sources.slice(10)]);
+
+    later();
+    await upload(s);
+
+    expect((await recordOf(s.classRef, o))?.acceptedLogs).toEqual(["l0", ...sources.slice(10)]);
+  });
+
   it("records a receipt's safety block, and logs a critical one as an error", async () => {
     const { s, sessionId, o } = await started("718");
     await queueAnswers(s, o, sessionId, ["worrying"]);

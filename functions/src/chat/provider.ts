@@ -24,7 +24,7 @@ export interface EventObservation {
 // An event turn: the unit's last log is the first completed log of its run.
 export interface EventTrigger {
   docId: string;
-  opportunityId: string;          // `opportunity-${docId}`, stable across resends
+  opportunityId: string;          // eventId(`opportunity-${docId}`), stable across resends
   interactiveId: string;          // the log's interactive_id, the key in the session doc's eventRuns
   runId: string;
   observation: EventObservation;

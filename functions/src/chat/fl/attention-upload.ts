@@ -26,6 +26,9 @@ const MAX_WRITTEN_ANSWERS = 8;
 const MAX_BATCH_BYTES = 131_072;
 const MAX_NEW_KEYS = 5;
 const MAX_ACCEPTED_LOGS = 300;
+// A signal stands for at most its newest 50 logs; the rest never join acceptedLogs, so an event turn
+// counts them as dropped.
+const MAX_SIGNAL_SOURCES = 50;
 const MAX_REFUSED_QUEUE = 1_000;
 
 // The student's upload stream, under the class doc's providerState.foreverlearning.attention.
@@ -107,7 +110,8 @@ function fill(docs: admin.firestore.QueryDocumentSnapshot[], streamEpoch: string
   let answers = 0;
   for (const d of sorted) {
     const signal: BatchSignal = {
-      signal: d.get("signal"), seq: firstSeq + taken.length, sources: d.get("sources") ?? [],
+      signal: d.get("signal"), seq: firstSeq + taken.length,
+      sources: ((d.get("sources") ?? []) as string[]).slice(-MAX_SIGNAL_SOURCES),
       hash: d.get("answerHash") ?? null, entryId: String(d.get("entryId")), activityId: String(d.get("activityId")),
     };
     const written = isWrittenAnswer(signal.signal) ? 1 : 0;
