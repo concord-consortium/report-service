@@ -205,6 +205,25 @@ describe("sentBuffer", () => {
     expect(acceptInterval(rebuilt, { capture_epoch: "epoch-sent", to_revision: "214" }).foldOverflow).toBe(5);
   });
 
+  it("carries none of an event turn's own logs past a body built from another epoch of the same session", () => {
+    const other = addLogs(newBuffer("s0"), logs(1));
+    const unit = [log(), log({ action: "SimulationEnded" })];
+    const observation = (cursor: string): BufferedEvent => ({
+      event_id: "opportunity", observation_cursor: cursor, name: "APOpportunityObserved", actor: "system",
+      occurred_at: AT.toISOString(), run_id: null, details: {},
+    });
+    const built = addLogs(forSession(other, "s1"), unit);
+    const sent = eventInterval(built, NO_OBSERVATION, new Set(), observation);
+    const again = addLogs(forSession(other, "s1"), unit);
+    const kept = { ...again, nextCursor: again.nextCursor + 1 };
+    expect(kept.captureEpoch).not.toBe(sent.capture_epoch);
+
+    const accepted = acceptInterval(sentBuffer(kept, "s1", sent, false),
+      { capture_epoch: sent.capture_epoch, to_revision: sent.to_revision });
+
+    expect(accepted).toMatchObject({ captureEpoch: sent.capture_epoch, acceptedRevision: 3, nextCursor: 4, entries: [] });
+  });
+
   it("rebuilds the interval of a body from another epoch", () => {
     const sent = { ...betweenTurnActivity(buffer), capture_epoch: "epoch-sent", from_revision: "4", to_revision: "6" };
     expect(sentBuffer(newBuffer(), "s9", sent)).toEqual({

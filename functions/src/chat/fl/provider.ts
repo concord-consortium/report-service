@@ -32,7 +32,7 @@ import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed, unread
 import { checkFromRequest, claimCheck, eventChecksOf, outcomeOpen, recordCheck, runCheck } from "./event-recovery";
 import {
   ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, eventInterval, fitToBytes, forSession,
-  sentBuffer,
+  newBuffer, sentBuffer,
 } from "./activity-buffer";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext, placeIds, turnPlace } from "./packet";
@@ -78,17 +78,28 @@ const stateOf = (state: Record<string, unknown>): FlConversationState => {
 const logDocsOf = (turn: ChatTurn) => turn.unit.docs.map(d => ({ id: d.id, data: d.data() }));
 
 // The state the sent body was built from: a resent body keeps the investigation, turn and capture
-// epoch it was built with, whatever the conversation's state was when the resend ran.
-const sentState = (bodyJson: string, state: FlConversationState): FlConversationState => {
+// epoch it was built with, whatever the conversation's state was when the resend ran. `carry` is as
+// sentBuffer's.
+const sentState = (bodyJson: string, state: FlConversationState, carry: boolean): FlConversationState => {
   const body = JSON.parse(bodyJson);
   const trace = body.context?.envelope?.trace ?? {};
   return {
     ...state,
     investigationId: typeof trace.investigation_id === "string" ? trace.investigation_id : state.investigationId,
     turn: typeof trace.turn === "number" ? trace.turn : state.turn + 1,
-    buffer: sentBuffer(state.buffer, body.session_id, body.context?.between_turn_activity),
+    buffer: sentBuffer(state.buffer, body.session_id, body.context?.between_turn_activity, carry),
   };
 };
+
+// What a turn continues from, and whether it moved off its activity's closed session.
+interface TurnAfter {
+  dropSession: boolean;
+  kept: FlConversationState;
+}
+
+// An event turn's buffer after its unit's logs: the observation takes the next revision, never kept in
+// the buffer, so later logs take revisions above it.
+const pastObservation = (buffer: ActivityBuffer): ActivityBuffer => ({ ...buffer, nextCursor: buffer.nextCursor + 1 });
 
 // The one action each delivery state offers. A blocked delivery is never resent, so the student
 // continues past it.
@@ -476,9 +487,9 @@ export function createForeverLearningProvider({
     return new DeliveryFailure(keepsKey ? "unknown" : "retryable", "SESSION_BUSY", saved?.requestId);
   };
 
-  // A new request body for the turn: the page walk, the pinned catalog and the packet, validated. An event
-  // turn's comes from its triggering log, and its interval is the session's buffer with the unit's logs,
-  // ending with the observation.
+  // A new request body for the turn: the page walk, the pinned catalog and the packet, validated, with the
+  // buffer it starts from. An event turn's comes from its triggering log, and its interval is the
+  // session's buffer with the unit's logs, ending with the observation.
   const buildBody = async (turn: ChatTurn, state: FlConversationState, userId: string, sessionId: string,
                            classRef: DocumentReference, budget: LeaseBudget, until?: number) => {
     const event = turn.event;
@@ -513,7 +524,8 @@ export function createForeverLearningProvider({
       ? eventInterval(buffer, completenessFlags(doc), acceptedLogs, cursor => opportunityObservedEvent(event, cursor))
       : betweenTurnActivity(buffer);
     const session = forSession(state.buffer, sessionId);
-    const { context } = fitToBytes(event ? addLogs(session, logDocsOf(turn)) : session, buffer => buildContext({
+    const start = event ? addLogs(session, logDocsOf(turn)) : session;
+    const { context } = fitToBytes(start, buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
       interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
       between: between(buffer), unsavedAnswers: unsaved,
@@ -525,7 +537,7 @@ export function createForeverLearningProvider({
     }
     // The prompt is sent unchecked: one ForeverLearning refuses, such as a blank one, comes back as
     // DEVELOPER_INVALID_REQUEST, which is failed, so the student can continue past it.
-    return JSON.stringify({ session_id: sessionId, prompt, context });
+    return { bodyJson: JSON.stringify({ session_id: sessionId, prompt, context }), buffer: start };
   };
 
   // A failure that carries the state a quiet settle saves.
@@ -539,10 +551,16 @@ export function createForeverLearningProvider({
     ...state, sessions: Object.fromEntries(Object.entries(state.sessions ?? {}).filter(([k]) => k !== recordKey)),
   });
 
-  // Sends a turn's request: `built` is the state its body is built from, `kept` the state it continues
-  // from. A quiet unit whose activity's session closed moves to an open one, and says so in `moved`.
+  // The state a turn that is not answered leaves: what it continues from, without its activity's
+  // session when it moved off a closed one.
+  const keptState = (after: TurnAfter, recordKey: string) =>
+    after.dropSession ? withoutSession(after.kept, recordKey) : after.kept;
+
+  // Sends a turn's request: `built` is the state its body is built from, `after.kept` the state it
+  // continues from, which an event turn's new body replaces with the buffer that body started from. A
+  // quiet unit whose activity's session closed moves to an open one, and says so in `after`.
   const sendTurn = async (turn: ChatTurn, classRef: DocumentReference, built: FlConversationState,
-                          kept: FlConversationState, moved: { dropSession: boolean }): Promise<TurnResult> => {
+                          after: TurnAfter): Promise<TurnResult> => {
     const userId = (turn.learner as { learnerId: string }).learnerId;
     const event = turn.event;
     const quiet = isQuietTurn(turn.unit, event);
@@ -574,7 +592,7 @@ export function createForeverLearningProvider({
     const chat = (saved: Reservation, leaseBudget: LeaseBudget, until?: number) =>
       withClassLease(classRef, "lease", FL_CHAT_TIMEOUT_MS, leaseBudget, async () => {
         await turn.markPending(saved.requestId,
-          event ? (moved.dropSession ? withoutSession(kept, turnKey) : kept) as unknown as Record<string, unknown> : undefined);
+          event ? keptState(after, turnKey) as unknown as Record<string, unknown> : undefined);
         const timeoutMs = until === undefined ? undefined : Math.max(1, until - Date.now());
         return client.chat(userId, saved.key, saved.bodyJson, onRequestId, { timeoutMs });
       });
@@ -756,13 +774,17 @@ export function createForeverLearningProvider({
         if (!quiet) {
           throw new DeliveryFailure("closed", "SESSION_CLOSED");
         }
-        moved.dropSession = true;
+        after.dropSession = true;
       }
-      const openSession = (moved.dropSession ? undefined : mine)
+      const openSession = (after.dropSession ? undefined : mine)
         ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload });
       const body = await buildBody(turn, built, userId, openSession, classRef, budget, event ? limit : undefined);
-      return reserve(ref, sourceIds,
-        () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
+      const reserved = await reserve(ref, sourceIds,
+        () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }), classRef);
+      if (event && reserved.bodyJson === body.bodyJson) {
+        after.kept = { ...after.kept, buffer: pastObservation(body.buffer) };
+      }
+      return reserved;
     };
 
     // An event turn's receipt other than suppressed leaves its outcome unknown under the receipt's request id.
@@ -773,13 +795,25 @@ export function createForeverLearningProvider({
       return got;
     };
 
+    // The session an event turn is sent on: its saved request's, else the activity's open session, which
+    // a quiet unit moves to; a new session has no check.
+    const sendsOn = async (classSnap: admin.firestore.DocumentSnapshot) => {
+      const saved = await ref.get();
+      if (saved.exists) {
+        return saved.get("sessionId") as string | undefined;
+      }
+      const classState = classFlStateOf(classSnap);
+      const held = classState.activities?.[turnKey];
+      return isOpen(held, classState, Date.now(), { current: true, retentionDays }) ? held.sessionId : undefined;
+    };
+
     // A quiet unit refused at the door on a session its status check found closed is sent once more, as
     // a new request on a new session for its activity, inside the turn's limit.
     const send = async () => {
       const classSnap = await classRef.get();
-      const mine = built.sessions?.[turnKey] ?? classFlStateOf(classSnap).activities?.[turnKey]?.sessionId;
+      const mine = event ? await sendsOn(classSnap) : undefined;
       let until = event ? limit : undefined;
-      if (event && mine && eventChecksOf(classSnap)[mine]) {
+      if (mine && eventChecksOf(classSnap)[mine]) {
         const claimed = await claimCheck(classRef, mine, Date.now());
         const outcome = claimed ? await runCheck(client, classRef, userId, claimed, limit) : "stay";
         if (outcome !== "done") {
@@ -810,7 +844,7 @@ export function createForeverLearningProvider({
           if (second || !quiet || !closedAtDoor) {
             throw e;
           }
-          moved.dropSession = true;
+          after.dropSession = true;
           if (limit - Date.now() <= 0) {
             throw e;
           }
@@ -818,9 +852,12 @@ export function createForeverLearningProvider({
           leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
           const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
             { current: true, retentionDays, firstUpload });
-          const bodyJson = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, event ? limit : undefined);
+          const body = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, event ? limit : undefined);
           saved = await replaceReservation(ref, sourceIds,
-            { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson }, classRef);
+            { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }, classRef);
+          if (event) {
+            after.kept = { ...after.kept, buffer: pastObservation(body.buffer) };
+          }
           until = limit;
         }
       }
@@ -848,7 +885,7 @@ export function createForeverLearningProvider({
     const { reservation, answer } = sendResult;
     const { sessionId } = reservation;
     const recordKey = reservation.recordKey ?? turnKey;
-    const sent = sentState(reservation.bodyJson, kept);
+    const sent = sentState(reservation.bodyJson, after.kept, !event);
     const sessions = { ...sent.sessions, [recordKey]: sessionId };
 
     if (isOpportunity(answer)) {
@@ -922,27 +959,28 @@ export function createForeverLearningProvider({
     }
     const state = stateOf(turn.state);
     const turnKey = recordKeyOf(turn.owner, turn.activityId);
-    const moved = { dropSession: false };
     if (turn.unit.kind !== "log") {
+      const askedAfter = { dropSession: false, kept: state };
       try {
-        return await sendTurn(turn, classRef, state, state, moved);
+        return await sendTurn(turn, classRef, state, askedAfter);
       } catch (e) {
-        throw moved.dropSession ? withTurnState(e, withoutSession(state, turnKey)) : e;
+        throw askedAfter.dropSession ? withTurnState(e, keptState(askedAfter, turnKey)) : e;
       }
     }
+    // Logs of an activity with no session yet go in a buffer of no session, which the activity's first
+    // session takes, never in another activity's session's buffer.
     const held = classFlStateOf(await classRef.get()).activities?.[turnKey];
-    const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId) : state.buffer;
+    const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId)
+      : state.buffer.sessionId === undefined ? state.buffer : newBuffer();
     const withLogs = addLogs(buffer, logDocsOf(turn));
     if (!turn.event) {
       return { reply: null, state: { ...state, buffer: withLogs } };
     }
-    // The observation takes the revision after the unit's logs, never kept in the buffer, so later logs
-    // take revisions above it.
-    const kept = { ...state, buffer: { ...withLogs, nextCursor: withLogs.nextCursor + 1 } };
+    const after = { dropSession: false, kept: { ...state, buffer: pastObservation(withLogs) } };
     try {
-      return await sendTurn(turn, classRef, { ...state, buffer }, kept, moved);
+      return await sendTurn(turn, classRef, { ...state, buffer }, after);
     } catch (e) {
-      throw withTurnState(e, moved.dropSession ? withoutSession(kept, turnKey) : kept);
+      throw withTurnState(e, keptState(after, turnKey));
     }
   };
 

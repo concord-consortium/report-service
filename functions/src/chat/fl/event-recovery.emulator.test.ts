@@ -153,6 +153,25 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     expect((await onlyCheck(s.classRef)).checks).toBe(1);
   });
 
+  it("sends an event turn on the activity's new session while the closed session's check stays", async () => {
+    const { s, o, deps, check } = await unsettled("408");
+    stub.script("chat", { sse: "replays/hosted-end-http-0.sse" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const records = async () => Object.values((await s.classRef.get()).get("providerState.foreverlearning.activities") ?? {});
+    expect((await records()).find((r: any) => r.sessionId === check.sessionId)).toMatchObject({ closed: true });
+    stub.requests.length = 0;
+    stub.script("recover", { body: { error: true }, status: 503 });
+
+    await handleMessageCreate(await o.sendEventLog("e2", { runId: "run-2" }), o.conversation, deps);
+
+    expect(routes()).toContain("prepare");
+    expect(routes()).not.toContain("recover");
+    expect(chats()).toHaveLength(1);
+    expect(bodyOf(chats()[0]).session_id).not.toBe(check.sessionId);
+    expect((await replies(o.messagesCol)).map(r => r.get("sourceMessageId"))).toEqual(["u1", "e2"]);
+    expect((await onlyCheck(s.classRef)).sessionId).toBe(check.sessionId);
+  });
+
   it("sends the next event turn once the check before it settles", async () => {
     const { s, o, deps } = await unsettled("406");
     stub.script("recover", { recover: "retired" });

@@ -9,11 +9,13 @@ import { handleMessageCreate } from "../handle-create";
 import { TutorProvider, createProviderRegistry } from "../provider";
 import { sessionRef } from "../session";
 import { clearCatalogCache } from "./catalog";
-import { FL_EVENT_TURN_DEADLINE_MS } from "./constants";
+import { FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS } from "./constants";
 import { eventChecksOf } from "./event-recovery";
 import {
   FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, flHarness, serveActivities,
 } from "./emulator-harness";
+import * as lease from "./lease";
+import { reservationRef } from "./reservation";
 import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { Answer, FlStub, startFlStub } from "./stub";
 import { validateContext } from "./validate";
@@ -45,6 +47,7 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
     await stub.close();
     clearActivityCache();
     clearCatalogCache();
+    jest.restoreAllMocks();
   });
 
   const { depsFor, student, chats, bodyOf, replies, recordOf } = flHarness(() => db, () => stub, "fl-event-uid");
@@ -207,6 +210,67 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       expect(next.from_revision).toBe(event.to_revision);
       expect(next.events).toEqual([]);
     });
+
+  it("carries a log on an activity whose session could not be prepared into that activity's first event turn", async () => {
+    const o = student().offering("310");
+    const { deps } = depsFor(events);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const onB = { activityId: 14385, pageId: 164327, pageVisitId: "pv-164327" };
+    stub.script("prepare", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+
+    await handleMessageCreate(await o.sendLog("l1", onB), o.conversation, deps);
+    await handleMessageCreate(await o.sendLog("l2", onB), o.conversation, deps);
+    await handleMessageCreate(await o.sendEventLog("e1", onB), o.conversation, deps);
+
+    expect(routes().filter(r => r === "prepare")).toHaveLength(3);
+    expect(chats()).toHaveLength(2);
+    expect(bodyOf(chats()[1]).context.between_turn_activity.events.map((e: any) => e.event_id))
+      .toEqual(["l1", "l2", "e1", "opportunity-e1"]);
+  });
+
+  // The first event turn on activity 14385's session, whose drain dies after saving its request and
+  // before sending it: the next drain resends the saved body, and the next typed turn sends none of the
+  // unit's logs again.
+  it("sends no event logs again once a resent first event turn on a session is accepted", async () => {
+    const o = student().offering("311");
+    const { deps } = depsFor(events);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const onB = { activityId: 14385, pageId: 164327, pageVisitId: "pv-164327" };
+    let dying = false;
+    let died = false;
+    const withClassLease = lease.withClassLease;
+    jest.spyOn(lease, "withClassLease").mockImplementation((async (...args: Parameters<typeof withClassLease>) => {
+      if (!died && args[2] === FL_CHAT_TIMEOUT_MS) {
+        dying = true;
+        throw new Error("the drain dies");
+      }
+      return withClassLease(...args);
+    }) as typeof withClassLease);
+    const commit = admin.firestore.WriteBatch.prototype.commit;
+    jest.spyOn(admin.firestore.WriteBatch.prototype, "commit").mockImplementation(async function (this: any) {
+      if (dying && !died) {
+        died = true;
+        throw new Error("the drain dies");
+      }
+      return commit.call(this);
+    });
+    await expect(handleMessageCreate(await o.sendEventLog("e1", onB), o.conversation, deps)).rejects.toThrow();
+    expect(died).toBe(true);
+    expect(chats()).toHaveLength(1);
+    const saved = (await reservationRef(o.parentRef).get()).get("bodyJson");
+    await o.parentRef.set({ lockedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60 * 1000) }, { merge: true });
+
+    await handleMessageCreate(await o.messagesCol.doc("e1").get(), o.conversation, deps);
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+    expect(chats()).toHaveLength(3);
+    expect(chats()[1].body).toBe(saved);
+    const [event, next] = chats().slice(1).map(r => bodyOf(r).context.between_turn_activity);
+    expect(event.events.map((e: any) => e.event_id)).toEqual(["e1", "opportunity-e1"]);
+    expect(next.capture_epoch).toBe(event.capture_epoch);
+    expect(next.from_revision).toBe(event.to_revision);
+    expect(next.events).toEqual([]);
+  });
 
   it("sends nothing for a completed run where the entry does not take event turns", async () => {
     const o = student().offering("308");
@@ -639,6 +703,72 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       await handleMessageCreate(await o.sendInteractive("i2"), o.conversation, deps);
       expect(routes()).toContain("prepare");
       expect((await recordOf(classRef, o))?.sessionId).toBe(bodyOf(chats()[0]).session_id);
+    });
+
+    // A log and a completed run's log drained as one unit, refused at the door on a closed session and
+    // moved to a new one, whose resend is refused too: the turn fails, or its drain dies once the
+    // resend is sent.
+    it.each<[string, boolean]>([["fails", false], ["dies with the resend pending", true]])(
+      "keeps a moved event turn's logs for the next typed turn on the new session when the turn %s",
+      async (_label, dies) => {
+      const { classRef, offering } = student();
+      const o = offering(`358-${dies}`);
+      const { deps } = depsFor(events);
+      await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+      const old = (await recordOf(classRef, o))?.sessionId;
+      stub.requests.length = 0;
+      stub.script("chat", { json: "probes/refusal-403.json", status: 403 },
+        { body: refusal("DEVELOPER_WORKSPACE_NOT_READY"), status: 503 });
+      stub.script("status", { json: "probes/status-closed.json" });
+      let died = false;
+      if (dies) {
+        const commit = admin.firestore.WriteBatch.prototype.commit;
+        jest.spyOn(admin.firestore.WriteBatch.prototype, "commit").mockImplementation(async function (this: any) {
+          if (!died && chats().length === 2 && chats()[1].end !== undefined) {
+            died = true;
+            throw new Error("the drain dies");
+          }
+          return commit.call(this);
+        });
+      }
+      await o.sendLog("l1");
+
+      const drained = handleMessageCreate(await o.sendEventLog("i1"), o.conversation, deps);
+      if (dies) {
+        await expect(drained).rejects.toThrow();
+        expect(died).toBe(true);
+        expect((await o.parentRef.get()).get("delivery.code")).toBe("REQUEST_PENDING");
+        await o.parentRef.set({ lockedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60 * 1000) }, { merge: true });
+      } else {
+        await drained;
+      }
+
+      expect(chats()).toHaveLength(2);
+      const moved = bodyOf(chats()[1]).session_id;
+      expect(moved).not.toBe(old);
+      stub.requests.length = 0;
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+      const body = bodyOf(chats()[0]);
+      expect(body.session_id).toBe(moved);
+      expect(body.context.between_turn_activity.events.map((e: any) => e.event_id)).toEqual(["l1", "i1"]);
+    });
+
+    it("keeps a failed event turn's logs for the next typed turn on the session the turn itself prepared", async () => {
+      const { o, deps, old } = await closedSetup("359", false);
+      stub.script("prepare", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+      stub.script("chat", { body: refusal("DEVELOPER_WORKSPACE_NOT_READY"), status: 503 });
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+      expect(routes().filter(r => r === "prepare")).toHaveLength(2);
+      expect(chats()).toHaveLength(1);
+      const moved = bodyOf(chats()[0]).session_id;
+      expect(moved).not.toBe(old);
+      stub.requests.length = 0;
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+      const body = bodyOf(chats()[0]);
+      expect(body.session_id).toBe(moved);
+      expect(body.context.between_turn_activity.events.map((e: any) => e.event_id)).toEqual(["e1"]);
     });
 
     describe("an unused session past its expiry", () => {

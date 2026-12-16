@@ -184,9 +184,11 @@ export function addLogs(buffer: ActivityBuffer, docs: { id: string; data: Record
 }
 
 // The buffer a sent body's interval belongs to: the conversation's own when the epochs match, else one
-// rebuilt from the body, whose events the body already carries. Events the conversation buffered for the
-// same session since the body was built follow the body's interval, renumbered after it.
-export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: any): ActivityBuffer {
+// rebuilt from the body, whose events the body already carries. With `carry`, events the conversation
+// buffered for the same session since the body was built follow the body's interval, renumbered after
+// it. An event turn's buffer in another epoch than its body's holds only the turn's own logs, which the
+// body carries, so an event turn carries nothing.
+export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: any, carry = true): ActivityBuffer {
   if (typeof between?.capture_epoch !== "string" || between.capture_epoch === buffer.captureEpoch
       || !/^\d+$/.test(between.from_revision) || !/^\d+$/.test(between.to_revision)) {
     return buffer;
@@ -197,7 +199,7 @@ export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: 
     captureEpoch: between.capture_epoch, acceptedRevision: Number(between.from_revision),
     nextCursor: to + 1, coalesced: 0, entries: [], folded: [],
   };
-  if (typeof sessionId !== "string" || buffer.sessionId !== sessionId) {
+  if (!carry || typeof sessionId !== "string" || buffer.sessionId !== sessionId) {
     return rebuilt;
   }
   const shift = to - buffer.acceptedRevision;
