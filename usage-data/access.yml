@@ -1,0 +1,33 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Read access to the monthly usage data archive in cc-alldata/usage-data/.
+  Members are added to the usage-data group in IAM, not here.
+
+Resources:
+  UsageDataGroup:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: usage-data
+
+  ReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: AllowReadCcAlldataUsageData
+      Groups:
+        - !Ref UsageDataGroup
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ListUsageData
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: arn:aws:s3:::cc-alldata
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - usage-data
+                  - usage-data/*
+          - Sid: ReadUsageData
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: arn:aws:s3:::cc-alldata/usage-data/*
