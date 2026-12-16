@@ -16,7 +16,7 @@ export type Answer =
   | { cutAfter: "metadata"; sse?: string; delayMs?: number }
   | { hang: true };
 
-export type Route = "prepare" | "chat" | "catalog" | "status" | "delivery";
+export type Route = "prepare" | "chat" | "catalog" | "status" | "delivery" | "end" | "discard";
 
 export interface RecordedRequest {
   route: Route | "unknown";
@@ -34,6 +34,8 @@ const DEFAULTS: Record<Route, Answer> = {
   catalog: { json: "probes/catalog.json" },
   status: { json: "probes/status-active.json" },
   delivery: { json: "probes/delivery-reserved.json" },
+  end: { json: "synthetic/close-completed.json" },
+  discard: { json: "synthetic/close-completed.json" },
 };
 
 const routeOf = (method: string, url: string): Route | "unknown" => {
@@ -52,6 +54,10 @@ const routeOf = (method: string, url: string): Route | "unknown" => {
   }
   if (method === "POST" && /^\/v1\/activity-player\/sessions\/[^/]+\/delivery$/.test(p)) {
     return "delivery";
+  }
+  const close = /^\/v1\/sessions\/[^/]+\/(end|discard)$/.exec(p);
+  if (method === "POST" && close) {
+    return close[1] as "end" | "discard";
   }
   return "unknown";
 };

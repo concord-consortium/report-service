@@ -13,6 +13,7 @@ import {
   BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
 } from "./emulator-harness";
 import { bodyHash } from "./reservation";
+import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { STAGING_MAP_PATH } from "./staging-map";
 import { FlStub, startFlStub } from "./stub";
@@ -48,7 +49,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     clearCatalogCache();
   });
 
-  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-uid");
+  const { depsFor, student, chats, bodyOf, replies, recordOf } = flHarness(() => db, () => stub, "fl-uid");
 
   it("answers a typed message on a sequence page with one prepare and one chat", async () => {
     const { classRef, offering } = student();
@@ -106,7 +107,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
-  it("prepares one class session for two offerings that start at once", async () => {
+  it("prepares a session for each of two offerings of one activity that start at once", async () => {
     const { classRef, offering } = student();
     const a = offering("103");
     const b = offering("104");
@@ -116,11 +117,10 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await Promise.all([handleMessageCreate(ua, a.conversation, deps), handleMessageCreate(ub, b.conversation, deps)]);
 
     const prepareKeys = new Set(stub.requests.filter(r => r.route === "prepare").map(r => r.headers["idempotency-key"]));
-    expect(prepareKeys.size).toBe(1);
-    expect(chats()).toHaveLength(2);
-    const sessions = new Set(chats().map(r => bodyOf(r).session_id));
-    expect(sessions.size).toBe(1);
-    expect((await classRef.get()).get("providerState.foreverlearning.sessionId")).toBe([...sessions][0]);
+    expect(prepareKeys.size).toBe(2);
+    expect(chats().map(r => bodyOf(r).session_id).sort())
+      .toEqual([(await recordOf(classRef, a))?.sessionId, (await recordOf(classRef, b))?.sessionId].sort());
+    expect(new Set(chats().map(r => bodyOf(r).session_id)).size).toBe(2);
     expect(await replies(a.messagesCol)).toHaveLength(1);
     expect(await replies(b.messagesCol)).toHaveLength(1);
   });
@@ -145,7 +145,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
   });
 
-  it("serializes the class session's calls across offerings", async () => {
+  it("serializes the class's ForeverLearning calls across offerings", async () => {
     const { offering } = student();
     const a = offering("106");
     const b = offering("107");
@@ -165,7 +165,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect(await replies(a.messagesCol)).toHaveLength(2);
     expect(await replies(b.messagesCol)).toHaveLength(1);
-    expect(stub.requests.map(r => r.route)).toEqual(["chat", "chat"]);
+    expect(stub.requests.map(r => r.route).sort()).toEqual(["catalog", "chat", "chat", "prepare"]);
     const spans = stub.requests.map(r => [r.start, r.end as number]).sort((x, y) => x[0] - y[0]);
     for (let i = 1; i < spans.length; i++) {
       expect(spans[i][0]).toBeGreaterThanOrEqual(spans[i - 1][1]);
@@ -177,12 +177,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     const o = offering("108");
     const { deps } = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) });
     await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    const answeredKey = chats()[0].headers["idempotency-key"];
     stub.requests.length = 0;
     await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
 
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect(chats()).toHaveLength(0);
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([answeredKey]);
     const parent = (await o.parentRef.get()).data() as any;
     expect(parent.delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY", messageId: "u1" });
     expect(parent.lastProcessedMessageId).toBe("u0");
@@ -220,21 +222,25 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
   });
 
-  it("closes the class session a session_ended reply ends, for its other conversations", async () => {
+  it("closes the activity's session a session_ended reply ends, and leaves another offering's open", async () => {
     const { classRef, offering } = student();
     const a = offering("108c");
     const b = offering("108d");
     const { deps } = depsFor();
     await handleMessageCreate(await b.send("u0"), b.conversation, deps);
+    await handleMessageCreate(await a.send("u0"), a.conversation, deps);
     stub.script("chat", { sse: "replays/hosted-end-http-0.sse" });
     await handleMessageCreate(await a.send("u1"), a.conversation, deps);
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, a))?.closed).toBe(true);
+    expect((await recordOf(classRef, b))?.closed).toBeUndefined();
     stub.requests.length = 0;
 
-    await handleMessageCreate(await b.send("u1"), b.conversation, deps);
-
+    await handleMessageCreate(await a.send("u2"), a.conversation, deps);
     expect(stub.requests).toHaveLength(0);
-    expect((await b.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
+    expect((await a.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
+
+    await handleMessageCreate(await b.send("u1"), b.conversation, deps);
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
   });
 
   it("answers two queued pages in order, one chat per invocation", async () => {
@@ -279,15 +285,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(true);
   });
 
-  it("closes a refused session the status check reports closed, for every conversation that used it", async () => {
+  it("closes a refused session the status check reports closed, and only that activity's", async () => {
     const { classRef, offering } = student();
     const a = offering("111");
     const b = offering("112");
-    const c = offering("113");
     const { deps } = depsFor();
     await handleMessageCreate(await a.send("u0"), a.conversation, deps);
     await handleMessageCreate(await b.send("u0"), b.conversation, deps);
-    const firstSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
+    const answeredKey = chats()[0].headers["idempotency-key"];
     stub.requests.length = 0;
     stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
     stub.script("status", { json: "probes/status-closed.json" });
@@ -295,19 +300,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await a.send("u1"), a.conversation, deps);
 
     expect((await a.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, a))?.closed).toBe(true);
+    expect((await recordOf(classRef, a))?.tutorRequests).toEqual([answeredKey]);
 
     stub.requests.length = 0;
     await handleMessageCreate(await b.send("u1"), b.conversation, deps);
-    expect(stub.requests).toHaveLength(0);
-    expect((await b.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
-
-    await handleMessageCreate(await c.send("u1"), c.conversation, deps);
-    expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
-    const secondSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
-    expect(secondSession).not.toBe(firstSession);
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
-    expect(await replies(c.messagesCol)).toHaveLength(1);
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
+    expect((await recordOf(classRef, b))?.closed).toBeUndefined();
+    expect(await replies(b.messagesCol)).toHaveLength(2);
   });
 
   it.each([
@@ -329,7 +329,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state, code });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
+    expect((await recordOf(classRef, o))?.closed).toBeUndefined();
   });
 
   it("records a refusal as unknown when its status check cannot get the class lease", async () => {
@@ -366,7 +366,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
   });
 
   it("checks the session's status for a refusal that comes as a stream error event", async () => {
@@ -384,7 +384,22 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat", "status"]);
     expect((await o.parentRef.get()).get("delivery"))
       .toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED", requestId: "req_refused" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
+  });
+
+  it.each(["DEVELOPER_INVALID_REQUEST", "REQUEST_FAILED"])("keeps counting a request whose stream began before a %s error", async code => {
+    const { classRef, offering } = student();
+    const o = offering(`124-${code}`);
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: [
+      `data: ${JSON.stringify({ type: "metadata", request_id: "req_started" })}`,
+      `data: ${JSON.stringify({ type: "error", code })}`,
+    ].join("\n\n") + "\n\n" });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ code });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([chats()[0].headers["idempotency-key"]]);
   });
 
   it("steps over a turn whose context packet is invalid as CONTEXT_INVALID, with no chat", async () => {
@@ -594,12 +609,12 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
     });
 
-    it("answers an interactive-surface turn on a closed class session SESSION_CLOSED, and records a typed one's delivery", async () => {
+    it("answers an interactive-surface turn on a closed session SESSION_CLOSED, and records a typed one's delivery", async () => {
       const { classRef, offering } = student();
       const o = offering("205");
       const { deps } = depsFor();
       await handleMessageCreate(await o.send("u0"), o.conversation, deps);
-      await classRef.set({ providerState: { foreverlearning: { closed: true } } }, { merge: true });
+      await markActivitySessionClosed(classRef, recordKeyOf(o.owner, 14384), (await recordOf(classRef, o))?.sessionId as string);
       stub.requests.length = 0;
 
       await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
@@ -614,6 +629,61 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       expect((await o.parentRef.get()).get("delivery")).toMatchObject({ messageId: "u1", state: "closed", code: "SESSION_CLOSED" });
       expect((await o.messagesCol.where("kind", "==", "delivery").get()).size).toBe(1);
     });
+  });
+
+  it("stops counting a request refused at the door as failed", async () => {
+    const { classRef, offering } = student();
+    const o = offering("123");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "probes/refusal-400-context.json", status: 400 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "failed", code: "DEVELOPER_INVALID_REQUEST" });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([]);
+  });
+
+  it("sends a chat answered 409 in progress once more, the same body under the same key, after its wait", async () => {
+    const o = student().offering("120");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-developer-request-in-progress.json", status: 409 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const [first, again] = chats();
+    expect(chats()).toHaveLength(2);
+    expect(again.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect(again.body).toBe(first.body);
+    expect(again.start - (first.end as number)).toBeGreaterThanOrEqual(900);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+  });
+
+  it("records a chat answered 409 in progress twice as unconfirmed", async () => {
+    const o = student().offering("121");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-in-progress.json", status: 409 },
+      { json: "synthetic/refusal-409-request-in-progress.json", status: 409 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+  });
+
+  it("sends a typed turn in another activity on that activity's session, leaving the first one's record", async () => {
+    const { classRef, offering } = student();
+    const o = offering("122");
+    const { deps } = depsFor();
+    stub.script("end", { json: "synthetic/close-pending.json" });
+    await handleMessageCreate(await o.send("u1", 14384, 164319), o.conversation, deps);
+    const first = await recordOf(classRef, o, 14384);
+
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+    expect(bodyOf(chats()[1]).session_id).toBe((await recordOf(classRef, o, 14385))?.sessionId);
+    expect(bodyOf(chats()[1]).session_id).not.toBe(first?.sessionId);
+    expect((await recordOf(classRef, o, 14384))?.sessionId).toBe(first?.sessionId);
   });
 
   it("starts a new investigation when the conversation moves from another provider", async () => {

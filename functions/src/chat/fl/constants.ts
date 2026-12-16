@@ -20,6 +20,14 @@ export const FL_TURN_BUDGET_MS = FETCH_TIMEOUT_MS + 2 * FL_REQUEST_TIMEOUT_MS + 
 // wait. A lease outlives its holder's call by the margin.
 export const FL_LEASE_WAIT_MS = AP_REPLY_TIMEOUT_MS - FL_CHAT_TIMEOUT_MS - 3_000;
 export const FL_LEASE_MARGIN_MS = 5_000;
+// The wait before a chat answered 409 in progress is sent again.
+export const FL_IN_PROGRESS_RETRY_MS = 1_000;
+// How long logs and answers wait before preparing again a session that failed to prepare, so a queue
+// of logs cannot spend the invocation waiting on the lease.
+export const FL_PREPARE_RETRY_MS = 30_000;
+// How long ForeverLearning keeps uploaded signals; a session's stored answers are relied on for nine
+// tenths of it.
+export const FL_ATTENTION_RETENTION_DAYS_DEFAULT = 30;
 export const CHAT_FUNCTION_TIMEOUT_S = 120;
 // How far into a receipt's invocation a relay that died may still be started: one takes at most a
 // reservation's calls, its close and one held final's calls.

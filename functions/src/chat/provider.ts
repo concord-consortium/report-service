@@ -136,6 +136,31 @@ export interface TutorProvider {
   onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs">>;
   // called by the drain, under the lock
   recover(req: RecoveryRequest): Promise<RecoveryResult>;
+  // called for each learner doc of a unit, in order, before the unit's provider call, on a conversation
+  // routed to this provider or whose session doc has an activityCurrent
+  switchActivity?(input: ActivityDoc): Promise<void>;
+  // called before an asked turn's provider call
+  beforeTurn?(turn: ChatTurn): Promise<void>;
+  // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
+  // or at the delivery fence, and before a hand-off (turnPending)
+  atIdle?(input: IdleInput): Promise<void>;
+}
+
+export interface ActivityDoc {
+  conversation: Conversation;
+  owner: Record<string, any>;
+  doc: QueryDocumentSnapshot;
+  learnerId: string;
+  // false when the provider only tracks the conversation's activity: it records the move and prepares
+  // nothing
+  routed: boolean;
+}
+
+export interface IdleInput {
+  conversation: Conversation;
+  owner: Record<string, any>;
+  // a counted turn is still queued for a later invocation
+  turnPending: boolean;
 }
 
 // Builds each provider on first use only: a function holds only the secrets it declares, so a

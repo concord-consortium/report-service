@@ -3,7 +3,7 @@ import * as path from "path";
 
 import { ChatTurnError } from "../codes";
 import { FlRequestError, createFlClient, isRefusal } from "./client";
-import { DeliveryFailure, SessionRefused } from "./errors";
+import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
 
 const fixtures = path.join(__dirname, "__fixtures__");
 const read = (rel: string) => fs.readFileSync(path.join(fixtures, rel), "utf8");
@@ -169,13 +169,27 @@ describe("chat", () => {
 
   it.each([
     ["synthetic/refusal-409-request-failed.json", 409, "retryable", "REQUEST_FAILED"],
-    ["synthetic/refusal-409-request-in-progress.json", 409, "unknown", "REQUEST_IN_PROGRESS"],
     ["synthetic/refusal-422-idempotency-key-reused.json", 422, "blocked", "IDEMPOTENCY_KEY_REUSED"],
     ["synthetic/refusal-429-capacity-limit.json", 429, "retryable", "DEVELOPER_CAPACITY_LIMIT"],
     ["synthetic/refusal-503-unavailable.json", 503, "unknown", "DEVELOPER_UNAVAILABLE"],
   ] as Array<[string, number, string, string]>)("maps the refusal %s", async (file, status, state, code) => {
     const { client } = setup(() => json(read(file), status));
     expect(await caught(chat(client))).toMatchObject({ state, code, requestId: `req_synthetic_${code.toLowerCase()}` });
+  });
+
+  it.each([
+    ["synthetic/refusal-409-request-in-progress.json", "REQUEST_IN_PROGRESS"],
+    ["synthetic/refusal-409-developer-request-in-progress.json", "DEVELOPER_REQUEST_IN_PROGRESS"],
+  ])("answers the in-progress refusal %s as RequestInProgress, before the refusal table", async (file, code) => {
+    const { client } = setup(() => json(read(file), 409));
+    const e = await caught(chat(client));
+    expect(e).toBeInstanceOf(RequestInProgress);
+    expect(e).toMatchObject({ code });
+  });
+
+  it("marks a refusal at the door", async () => {
+    const door = setup(() => json(read("synthetic/refusal-429-capacity-limit.json"), 429));
+    expect(await caught(chat(door.client))).toMatchObject({ atDoor: true });
   });
 
   it("maps the 400 context refusal to failed and logs its field and issue", async () => {
@@ -199,10 +213,45 @@ describe("the other requests", () => {
   it("prepares a session with an idempotency key", async () => {
     const { client, calls } = setup(() => json(read("replays/hosted-new-http-0.response.json")));
     expect(await client.prepare("ap-learner", "prep-1", { posture: "guided" }))
-      .toEqual({ sessionId: "fdb6bc14-0af3-4659-acfd-f3ee5530e3a3" });
+      .toEqual({ sessionId: "fdb6bc14-0af3-4659-acfd-f3ee5530e3a3", status: "prepared",
+        contentRelease: "ap-learn-contract-sanity-20261203", expiresAt: undefined });
     expect(calls[0].url).toBe("https://fl.test/v1/quest/sessions");
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ setup: { posture: "guided" } });
     expect(headersOf(calls[0])["Idempotency-Key"]).toBe("prep-1");
+  });
+
+  it("reads a prepared session's expiry", async () => {
+    const answer = { ...JSON.parse(read("replays/hosted-new-http-0.response.json")), expires_at: "2027-01-15T00:00:00Z" };
+    const { client } = setup(() => json(JSON.stringify(answer)));
+    expect((await client.prepare("ap-learner", "prep-1", {})).expiresAt).toBe("2027-01-15T00:00:00Z");
+  });
+
+  it.each(["end", "discard"] as const)("sends %s with its operation id and no idempotency key", async op => {
+    const { client, calls } = setup(() => json(read("synthetic/close-pending.json")));
+    expect(await client[op]("ap-learner", "s 1", "op-1")).toBe("pending");
+    expect(calls[0].url).toBe(`https://fl.test/v1/sessions/s%201/${op}`);
+    expect(calls[0].init.method).toBe("POST");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ operation_id: "op-1" });
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+    expect(headersOf(calls[0])["X-User-Id"]).toBe("ap-learner");
+  });
+
+  it.each([
+    ["synthetic/close-completed.json", "completed", 200],
+    ["probes/refusal-403.json", "refused", 403],
+    ["synthetic/refusal-409-request-in-progress.json", "in_progress", 409],
+  ] as Array<[string, string, number]>)("answers a close of %s as %s", async (file, result, status) => {
+    const { client } = setup(() => json(read(file), status));
+    expect(await client.discard("ap-learner", "s1", "op-1")).toBe(result);
+  });
+
+  it.each([
+    ["a 5xx", () => json(read("synthetic/refusal-503-unavailable.json"), 503)],
+    ["no answer", () => { throw new TypeError("fetch failed"); }],
+    ["an answer with no status", () => json("{}")],
+  ] as Array<[string, () => Response]>)("throws for a close answered with %s, so it is sent again", async (_label, answer) => {
+    const { client } = setup(answer);
+    expect(await caught(client.end("ap-learner", "s1", "op-1"))).toBeInstanceOf(FlRequestError);
   });
 
   it("reads the pinned catalog without an idempotency key", async () => {

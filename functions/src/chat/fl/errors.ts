@@ -5,6 +5,8 @@ export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "cl
 export class DeliveryFailure extends Error {
   // the provider state a quiet settle saves
   turnState?: Record<string, unknown>;
+  // set on a chat refused before any stream began
+  atDoor?: boolean;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
     super(`ForeverLearning delivery ${state} (${code})`);
@@ -12,6 +14,18 @@ export class DeliveryFailure extends Error {
     Object.setPrototypeOf(this, DeliveryFailure.prototype);
   }
 }
+
+// A chat answered 409 because another request in its session is unsettled: the same body under the
+// same key may be sent again once.
+export class RequestInProgress extends Error {
+  constructor(public readonly code: string, public readonly requestId?: string) {
+    super(`ForeverLearning chat in progress (${code})`);
+    this.name = "RequestInProgress";
+    Object.setPrototypeOf(this, RequestInProgress.prototype);
+  }
+}
+
+export const IN_PROGRESS_CODES = new Set(["DEVELOPER_REQUEST_IN_PROGRESS", "REQUEST_IN_PROGRESS"]);
 
 // DEVELOPER_OPERATION_REFUSED, as a 403 or an `error` event: closed or blocked by the status check's
 // answer, unknown when it gets none. ForeverLearning answers a closed session and an unknown session
@@ -43,6 +57,12 @@ export function refusalFailure(status: number, code: string | undefined, request
   if (code === "DEVELOPER_OPERATION_REFUSED") {
     return new SessionRefused(requestId);
   }
+  const failure = doorFailure(status, code, requestId);
+  failure.atDoor = true;
+  return failure;
+}
+
+function doorFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure {
   if (code && FAILED.has(code)) {
     return new DeliveryFailure("failed", code, requestId);
   }

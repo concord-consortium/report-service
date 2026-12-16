@@ -1,0 +1,445 @@
+// Runs under `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
+import * as admin from "firebase-admin";
+
+import { WAKE_COLLECTION } from "../drain";
+import { clearActivityCache } from "../fetch-activity";
+import { handleMessageCreate, handleWake } from "../handle-create";
+import { clearCatalogCache } from "./catalog";
+import { activitySwitch } from "./activity-switch";
+import { createFlClient } from "./client";
+import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { newLeaseBudget } from "./lease";
+import { classFlStateOf } from "./session";
+import { FlStub, startFlStub } from "./stub";
+
+const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
+const describeEmu = HAS_EMULATOR ? describe : describe.skip;
+
+jest.setTimeout(30000);
+
+const A = 14384;
+const B = 14385;
+const PAGE: Record<number, number> = { [A]: 164319, [B]: 164327 };
+const DAY = 86_400_000;
+
+describeEmu("moving between activities [emulator]", () => {
+  let db: admin.firestore.Firestore;
+  let stub: FlStub;
+  let restoreFetch: () => void;
+
+  beforeAll(() => {
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: "report-service-dev" });
+    }
+    db = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    stub = await startFlStub();
+    restoreFetch = serveActivities();
+  });
+
+  afterEach(async () => {
+    restoreFetch();
+    await stub.close();
+    clearActivityCache();
+    clearCatalogCache();
+  });
+
+  const { depsFor, student, chats, recordOf } = flHarness(() => db, () => stub, "fl-switch-uid");
+  type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
+
+  const routes = () => stub.requests.map(r => r.route);
+  const closesOf = async (classRef: admin.firestore.DocumentReference) => classFlStateOf(await classRef.get()).closes ?? {};
+  const currentOf = async (o: Offering) =>
+    (await o.parentRef.collection("server").doc("session").get()).get("activityCurrent");
+  const log = (o: Offering, deps: any, id: string, activityId: number) =>
+    o.send(id, activityId, PAGE[activityId], "log").then(snap => handleMessageCreate(snap, o.conversation, deps));
+  const user = (o: Offering, deps: any, id: string, activityId: number) =>
+    o.send(id, activityId, PAGE[activityId], "user").then(snap => handleMessageCreate(snap, o.conversation, deps));
+
+  it("prepares an activity's session for its first log and makes it the conversation's current activity", async () => {
+    const { classRef, offering } = student();
+    const o = offering("301");
+    const { deps } = depsFor();
+
+    await log(o, deps, "l1", A);
+
+    expect(routes()).toEqual(["prepare"]);
+    expect((await recordOf(classRef, o, A))?.sessionId).toEqual(expect.any(String));
+    expect(await currentOf(o)).toBe(String(A));
+  });
+
+  it("prepares nothing for a reload, a second log in the current activity", async () => {
+    const o = student().offering("302");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.requests.length = 0;
+
+    await log(o, deps, "l2", A);
+
+    expect(routes()).toEqual([]);
+  });
+
+  it("discards an unused session when the student moves on, at the drain's end, and prepares the next", async () => {
+    const { classRef, offering } = student();
+    const o = offering("303");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    const first = (await recordOf(classRef, o, A))?.sessionId;
+    stub.requests.length = 0;
+
+    await log(o, deps, "l2", B);
+
+    expect(routes()).toEqual(["prepare", "discard"]);
+    expect(stub.requests[1].path).toBe(`/v1/sessions/${first}/discard`);
+    expect(JSON.parse(stub.requests[1].body)).toEqual({ operation_id: expect.any(String) });
+    expect(await recordOf(classRef, o, A)).toBeUndefined();
+    expect((await recordOf(classRef, o, B))?.sessionId).toEqual(expect.any(String));
+    expect(await closesOf(classRef)).toEqual({});
+    expect(await currentOf(o)).toBe(String(B));
+  });
+
+  it("ends a session with a tutor request when the student moves on, after the turn's commit", async () => {
+    const { classRef, offering } = student();
+    const o = offering("304");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+    const first = (await recordOf(classRef, o, A))?.sessionId;
+    expect((await recordOf(classRef, o, A))?.tutorRequests).toEqual([chats()[0].headers["idempotency-key"]]);
+    stub.requests.length = 0;
+
+    await user(o, deps, "u2", B);
+
+    expect(routes()).toEqual(["prepare", "catalog", "chat", "end"]);
+    expect(stub.requests[3].path).toBe(`/v1/sessions/${first}/end`);
+  });
+
+  it("discards the oldest unused session for a log at the preparation limit, then prepares", async () => {
+    const { classRef, offering } = student();
+    const o = offering("325");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    await o.parentRef.collection("server").doc("session").update({ activityCurrent: admin.firestore.FieldValue.delete() });
+    stub.requests.length = 0;
+    stub.script("prepare", { json: "synthetic/refusal-429-preparation-limit.json", status: 429 });
+
+    await log(o, deps, "l2", B);
+
+    expect(routes()).toEqual(["prepare", "discard", "prepare"]);
+    expect(await recordOf(classRef, o, A)).toBeUndefined();
+    expect((await recordOf(classRef, o, B))?.sessionId).toEqual(expect.any(String));
+  });
+
+  it("prepares a session for an answer in the current activity, and nothing for one in another", async () => {
+    const { classRef, offering } = student();
+    const o = offering("326");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities", `326:${A}`),
+      admin.firestore.FieldValue.delete());
+    stub.requests.length = 0;
+    const answer = async (id: string, activityId: number) => {
+      await o.messagesCol.doc(id).set({ ...o.docFor("log", activityId, PAGE[activityId]), kind: "answer", questionId: "q1" });
+      await handleMessageCreate(await o.messagesCol.doc(id).get(), o.conversation, deps);
+    };
+
+    await answer("a1", B);
+    expect(routes()).toEqual([]);
+    await answer("a2", A);
+    expect(routes()).toEqual(["prepare"]);
+    expect(await currentOf(o)).toBe(String(A));
+  });
+
+  it("does not try a failed preparation again for a log within the retry interval", async () => {
+    const { classRef, offering } = student();
+    const o = offering("319");
+    const { deps } = depsFor();
+    stub.script("prepare", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+
+    await log(o, deps, "l1", A);
+    await log(o, deps, "l2", A);
+
+    expect(routes()).toEqual(["prepare"]);
+    expect(await recordOf(classRef, o, A)).toMatchObject({ prepareKey: expect.any(String) });
+    expect((await recordOf(classRef, o, A))?.sessionId).toBeUndefined();
+  });
+
+  it("leaves the closes to the wake when the drain hands a waiting turn on", async () => {
+    const o = student().offering("317");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+    stub.requests.length = 0;
+    const batch = db.batch();
+    batch.set(o.messagesCol.doc("u2"), o.docFor("user", B, PAGE[B]));
+    batch.set(o.messagesCol.doc("u3"), o.docFor("user", B, PAGE[B]));
+    await batch.commit();
+
+    await handleMessageCreate(await o.messagesCol.doc("u2").get(), o.conversation, deps);
+    expect(routes()).toEqual(["prepare", "catalog", "chat"]);
+
+    const wakes = (await db.collection(WAKE_COLLECTION).get()).docs.filter(d => d.get("conversation.offeringId") === "317");
+    await handleWake(wakes[0], deps);
+    expect(routes()).toEqual(["prepare", "catalog", "chat", "chat", "end"]);
+  });
+
+  it("sends the closes of a drain that ends on a recorded delivery", async () => {
+    const o = student().offering("318");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.requests.length = 0;
+    stub.script("chat", { json: "probes/refusal-400-context.json", status: 400 });
+
+    await user(o, deps, "u1", B);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "failed" });
+    expect(routes()).toEqual(["prepare", "catalog", "chat", "discard"]);
+  });
+
+  it("sends a close before the turn when the turn doc leaves enough of AP's wait", async () => {
+    const o = student().offering("305");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.requests.length = 0;
+
+    await o.messagesCol.doc("u1").set({ ...o.docFor("user", B, PAGE[B]), createdAt: admin.firestore.Timestamp.now() });
+    await handleMessageCreate(await o.messagesCol.doc("u1").get(), o.conversation, deps);
+
+    expect(routes()).toEqual(["discard", "prepare", "catalog", "chat"]);
+  });
+
+  it("prepares a new session on a return within one drain, and closes the first one and the one left", async () => {
+    const { classRef, offering } = student();
+    const o = offering("306");
+    const { deps } = depsFor();
+    const batch = db.batch();
+    batch.set(o.messagesCol.doc("l1"), o.docFor("log", A, PAGE[A]));
+    batch.set(o.messagesCol.doc("l2"), o.docFor("log", B, PAGE[B]));
+    batch.set(o.messagesCol.doc("l3"), o.docFor("log", A, PAGE[A]));
+    await batch.commit();
+
+    await handleMessageCreate(await o.messagesCol.doc("l1").get(), o.conversation, deps);
+
+    const prepared = new Set(stub.requests.filter(r => r.route === "prepare").map(r => r.headers["idempotency-key"]));
+    expect(prepared.size).toBe(3);
+    const discarded = stub.requests.filter(r => r.route === "discard").map(r => r.path);
+    expect(discarded).toHaveLength(2);
+    const newA = (await recordOf(classRef, o, A))?.sessionId as string;
+    expect(discarded.some(p => p.includes(newA))).toBe(false);
+    expect(await recordOf(classRef, o, B)).toBeUndefined();
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
+  it("keeps a pending close with its operation id for the next drain, and drops a refused one", async () => {
+    const { classRef, offering } = student();
+    const o = offering("307");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.script("discard", { json: "synthetic/close-pending.json" });
+
+    await log(o, deps, "l2", B);
+    const kept = await closesOf(classRef);
+    expect(Object.values(kept)).toHaveLength(1);
+
+    stub.script("discard", { json: "probes/refusal-403.json", status: 403 });
+    await log(o, deps, "l3", B);
+
+    const sent = stub.requests.filter(r => r.route === "discard").map(r => JSON.parse(r.body).operation_id);
+    expect(sent).toEqual([Object.values(kept)[0].operationId, Object.values(kept)[0].operationId]);
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
+  it("ends a session whose request's outcome is unknown, and discards one whose only request was refused", async () => {
+    const { classRef, offering } = student();
+    const unknown = offering("308");
+    const refused = offering("309");
+    const { deps } = depsFor({ chatTimeoutMs: 300 });
+    stub.script("chat", { hang: true }, { json: "synthetic/refusal-429-capacity-limit.json", status: 429 });
+    await user(unknown, deps, "u1", A);
+    await user(refused, deps, "u1", A);
+    expect((await recordOf(classRef, unknown, A))?.tutorRequests).toHaveLength(1);
+    expect((await recordOf(classRef, refused, A))?.tutorRequests).toEqual([]);
+    for (const o of [unknown, refused]) {
+      await o.parentRef.update({ delivery: admin.firestore.FieldValue.delete() });
+      await o.parentRef.collection("server").doc("request").delete();
+      await o.messagesCol.doc("u1").delete();
+    }
+    stub.requests.length = 0;
+
+    await log(unknown, deps, "l2", B);
+    await log(refused, deps, "l2", B);
+
+    expect(routes().filter(r => r === "end" || r === "discard")).toEqual(["end", "discard"]);
+  });
+
+  it("keeps a current session past its stored answers' limit and prepares nothing for a new doc there", async () => {
+    const { classRef, offering } = student();
+    const o = offering("310");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    const record = await recordOf(classRef, o, A);
+    await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities", `310:${A}`, "preparedAt"),
+      Date.now() - 28 * DAY);
+    stub.requests.length = 0;
+
+    await log(o, deps, "l2", A);
+
+    expect(routes()).toEqual([]);
+    expect((await recordOf(classRef, o, A))?.sessionId).toBe(record?.sessionId);
+  });
+
+  it("opens a new session for a turn on a return to an activity whose session was ended, with no closed delivery", async () => {
+    const { classRef, offering } = student();
+    const o = offering("311");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", B);
+    const ended = (await recordOf(classRef, o, B))?.sessionId as string;
+    await log(o, deps, "l1", A);
+    expect(stub.requests.some(r => r.route === "end" && r.path.includes(ended))).toBe(true);
+    stub.requests.length = 0;
+
+    await user(o, deps, "u2", B);
+
+    const fresh = (await recordOf(classRef, o, B))?.sessionId;
+    expect(fresh).not.toBe(ended);
+    expect(chats().map(r => JSON.parse(r.body).session_id)).toEqual([fresh]);
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+  });
+
+  it("keeps each conversation's own current activity, so two offerings of a class record no close", async () => {
+    const { classRef, offering } = student();
+    const a = offering("312");
+    const b = offering("313");
+    const { deps } = depsFor();
+
+    await log(a, deps, "l1", A);
+    await log(b, deps, "l1", B);
+    await log(a, deps, "l2", A);
+
+    expect(await currentOf(a)).toBe(String(A));
+    expect(await currentOf(b)).toBe(String(B));
+    expect(routes()).toEqual(["prepare", "prepare"]);
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
+  it("records the move and prepares nothing for a log in an activity ForeverLearning does not serve", async () => {
+    const { classRef, offering } = student();
+    const o = offering("315");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.requests.length = 0;
+
+    await o.messagesCol.doc("l2").set({
+      ...o.docFor("log", 999, 1), activityUrl: "https://authoring.concord.org/activities/999",
+    });
+    await handleMessageCreate(await o.messagesCol.doc("l2").get(), o.conversation, deps);
+
+    expect(routes()).toEqual(["discard"]);
+    expect(await currentOf(o)).toBe("999");
+    expect(Object.keys(classFlStateOf(await classRef.get()).activities ?? {})).toEqual([]);
+  });
+
+  it("moves the current activity for a log on a page the entry does not enable, preparing nothing", async () => {
+    const { classRef, offering } = student();
+    const o = offering("316");
+    const { deps } = depsFor({ config: assistants({ pageIds: [PAGE[A]] }) });
+    await log(o, deps, "l1", A);
+    stub.requests.length = 0;
+
+    await log(o, deps, "l2", B);
+
+    expect(routes()).toEqual(["discard"]);
+    expect(await currentOf(o)).toBe(String(B));
+    expect(await recordOf(classRef, o, B)).toBeUndefined();
+  });
+
+  describe("activitySwitch", () => {
+    const switchFor = (o: Offering, classRef: admin.firestore.DocumentReference, kind: string, activityId: number,
+                       routed = true) =>
+      activitySwitch({
+        classRef, sessionDocRef: o.parentRef.collection("server").doc("session"), owner: o.owner, kind,
+        activityId: String(activityId), userId: "ap-1", budget: newLeaseBudget(), retentionDays: 30, routed,
+        client: createFlClient({ baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test" }),
+      });
+    const seeded = async (offeringId: string, current?: number, activities: Record<string, unknown> = {}) => {
+      const { classRef, offering } = student();
+      const o = offering(offeringId);
+      await classRef.set({ learnerId: "ap-1", providerState: { foreverlearning: { activities } } });
+      if (current !== undefined) {
+        await o.parentRef.collection("server").doc("session").set({ activityCurrent: String(current) });
+      }
+      return { o, classRef };
+    };
+
+    it("records no close and prepares nothing for an answer in an activity that is not current", async () => {
+      const { o, classRef } = await seeded("320", A, { [`320:${A}`]: { sessionId: "a", preparedAt: Date.now() } });
+
+      await switchFor(o, classRef, "answer", B);
+
+      expect(routes()).toEqual([]);
+      expect(await closesOf(classRef)).toEqual({});
+      expect(await currentOf(o)).toBe(String(A));
+    });
+
+    it("prepares nothing and sets no current activity for an answer on a conversation with no current one", async () => {
+      const { o, classRef } = await seeded("321");
+
+      await switchFor(o, classRef, "answer", A);
+
+      expect(routes()).toEqual([]);
+      expect(await currentOf(o)).toBeUndefined();
+    });
+
+    it("prepares the session for an answer in the current activity", async () => {
+      const { o, classRef } = await seeded("322", A);
+
+      await switchFor(o, classRef, "answer", A);
+
+      expect(routes()).toEqual(["prepare"]);
+      expect((await recordOf(classRef, o, A))?.sessionId).toEqual(expect.any(String));
+    });
+
+    it("prepares nothing for a log routed elsewhere, while still recording the move", async () => {
+      const { o, classRef } = await seeded("323", A, { [`323:${A}`]: { sessionId: "a", preparedAt: Date.now() } });
+
+      await switchFor(o, classRef, "log", B, false);
+
+      expect(routes()).toEqual([]);
+      expect(Object.keys(await closesOf(classRef))).toEqual(["a"]);
+      expect(await currentOf(o)).toBe(String(B));
+    });
+
+    it("replaces a session past its stored answers' limit when its activity was not current, closing it", async () => {
+      const { o, classRef } = await seeded("324", undefined,
+        { [`324:${A}`]: { sessionId: "stale", preparedAt: Date.now() - 28 * DAY, tutorRequests: ["k"] } });
+      await o.parentRef.collection("server").doc("session")
+        .set({ providerState: { foreverlearning: { sessions: { [`324:${A}`]: "stale" } } } });
+
+      await switchFor(o, classRef, "log", A);
+
+      expect(routes()).toEqual(["prepare"]);
+      expect((await recordOf(classRef, o, A))?.sessionId).not.toBe("stale");
+      expect((await closesOf(classRef)).stale).toMatchObject({ recordKey: `324:${A}`, kind: "end" });
+      expect((await o.parentRef.collection("server").doc("session").get()).get("providerState.foreverlearning.sessions"))
+        .toEqual({});
+    });
+  });
+
+  it("closes the last ForeverLearning session when the conversation moves to another provider", async () => {
+    const { classRef, offering } = student();
+    const o = offering("314");
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    const first = (await recordOf(classRef, o, A))?.sessionId;
+    stub.requests.length = 0;
+
+    await o.messagesCol.doc("u1").set({
+      ...o.docFor("user", 999, 1), activityUrl: "https://authoring.concord.org/activities/999",
+    });
+    await handleMessageCreate(await o.messagesCol.doc("u1").get(), o.conversation, deps);
+
+    expect(routes()).toEqual(["discard"]);
+    expect(stub.requests[0].path).toBe(`/v1/sessions/${first}/discard`);
+    expect(await currentOf(o)).toBe("999");
+  });
+});

@@ -10,7 +10,7 @@ const describeEmu = HAS_EMULATOR ? describe : describe.skip;
 
 jest.setTimeout(20000);
 
-describeEmu("the class session lease [emulator]", () => {
+describeEmu("the class lease [emulator]", () => {
   let db: admin.firestore.Firestore;
   let n = 0;
 
@@ -40,8 +40,8 @@ describeEmu("the class session lease [emulator]", () => {
     };
 
     const results = await Promise.all([
-      withClassLease(ref, 1000, newLeaseBudget(), call),
-      withClassLease(ref, 1000, newLeaseBudget(), call),
+      withClassLease(ref, "lease", 1000, newLeaseBudget(), call),
+      withClassLease(ref, "lease", 1000, newLeaseBudget(), call),
     ]);
 
     expect(results).toEqual(["done", "done"]);
@@ -52,11 +52,19 @@ describeEmu("the class session lease [emulator]", () => {
     expect((await ref.get()).get("providerState.foreverlearning.sessionId")).toBe("s1");
   });
 
+  it("keeps a lease under another field apart, so one does not wait for the other", async () => {
+    const ref = await seededClass({ holder: "other", expiresAt: Date.now() + 60_000 });
+
+    expect(await withClassLease(ref, "uploadLease", 1000, newLeaseBudget(), async () => "called")).toBe("called");
+    expect((await ref.get()).get("providerState.foreverlearning.lease.holder")).toBe("other");
+    expect((await ref.get()).get("providerState.foreverlearning.uploadLease")).toBeUndefined();
+  });
+
   it("takes over a lease past its expiry at once", async () => {
     const ref = await seededClass({ holder: "dead", expiresAt: Date.now() - 1000 });
     const started = Date.now();
     let during: any;
-    await withClassLease(ref, 1000, newLeaseBudget(), async () => {
+    await withClassLease(ref, "lease", 1000, newLeaseBudget(), async () => {
       during = await leaseOf(ref);
     });
     expect(Date.now() - started).toBeLessThan(500);
@@ -67,7 +75,7 @@ describeEmu("the class session lease [emulator]", () => {
     const ref = await seededClass();
     const call = jest.fn(async () => "never");
 
-    await expect(withClassLease(ref, 1000, { deadline: Date.now() - 1 }, call)).rejects.toMatchObject({ code: "SESSION_BUSY" });
+    await expect(withClassLease(ref, "lease", 1000, { deadline: Date.now() - 1 }, call)).rejects.toMatchObject({ code: "SESSION_BUSY" });
 
     expect(call).not.toHaveBeenCalled();
     expect(await leaseOf(ref)).toBeUndefined();
@@ -76,7 +84,7 @@ describeEmu("the class session lease [emulator]", () => {
   it("gives one more try at a free lease after the deadline", async () => {
     const ref = await seededClass();
 
-    expect(await withClassLease(ref, 1000, oneMoreTry({ deadline: Date.now() - 1 }), async () => "called")).toBe("called");
+    expect(await withClassLease(ref, "lease", 1000, oneMoreTry({ deadline: Date.now() - 1 }), async () => "called")).toBe("called");
   });
 
   it("gives up with SESSION_BUSY by the budget's deadline without calling", async () => {
@@ -85,7 +93,7 @@ describeEmu("the class session lease [emulator]", () => {
     const started = Date.now();
     let error: unknown;
     try {
-      await withClassLease(ref, 1000, { deadline: Date.now() + 700 }, call);
+      await withClassLease(ref, "lease", 1000, { deadline: Date.now() + 700 }, call);
     } catch (e) {
       error = e;
     }
@@ -98,7 +106,7 @@ describeEmu("the class session lease [emulator]", () => {
 
   it("releases the lease when the call throws", async () => {
     const ref = await seededClass();
-    await expect(withClassLease(ref, 1000, newLeaseBudget(), async () => {
+    await expect(withClassLease(ref, "lease", 1000, newLeaseBudget(), async () => {
       throw new Error("boom");
     })).rejects.toThrow("boom");
     expect(await leaseOf(ref)).toBeUndefined();
@@ -113,10 +121,10 @@ describeEmu("the class session lease [emulator]", () => {
     });
     let second: Promise<void> | undefined;
 
-    await withClassLease(ref, 1000, newLeaseBudget(), async () => {
+    await withClassLease(ref, "lease", 1000, newLeaseBudget(), async () => {
       await ref.update("providerState.foreverlearning.lease.expiresAt", Date.now() - 1);
       await new Promise<void>(taken => {
-        second = withClassLease(ref, 60_000, newLeaseBudget(), async () => {
+        second = withClassLease(ref, "lease", 60_000, newLeaseBudget(), async () => {
           secondHolder = (await leaseOf(ref)).holder;
           taken();
           await secondMayFinish;

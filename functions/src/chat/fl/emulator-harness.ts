@@ -12,6 +12,7 @@ import { ChatTurn, TutorProvider, createProviderRegistry, noDeliveryRecovery } f
 import { createFlClient } from "./client";
 import { LeaseBudget } from "./lease";
 import { createForeverLearningProvider } from "./provider";
+import { classFlStateOf, recordKeyOf } from "./session";
 import { createReceiptRelay } from "./receipts";
 import { createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
 import { FlStub } from "./stub";
@@ -166,10 +167,14 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
     return { uid, classRef, offering };
   };
 
+  const recordOf = async (classRef: admin.firestore.DocumentReference, o: { owner: Record<string, any> },
+                          activityId = 14384) =>
+    classFlStateOf(await classRef.get()).activities?.[recordKeyOf(o.owner, activityId)];
+
   const chats = () => stub().requests.filter(r => r.route === "chat");
   const bodyOf = (r: { body: string }) => JSON.parse(r.body);
   const replies = async (messagesCol: admin.firestore.CollectionReference) =>
     (await messagesCol.where("kind", "==", "assistant").orderBy("createdAt").get()).docs;
 
-  return { depsFor, student, chats, bodyOf, replies };
+  return { depsFor, student, chats, bodyOf, replies, recordOf };
 }

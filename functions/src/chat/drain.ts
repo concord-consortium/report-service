@@ -20,7 +20,7 @@ import { PermanentUnitError } from "./permanent-error";
 import {
   ChatTurn, ChatUnit, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
 } from "./provider";
-import { DEFAULT_PROVIDER_ID } from "./provider-ids";
+import { DEFAULT_PROVIDER_ID, FOREVERLEARNING_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
 import {
   SessionDoc, addServerDocWrites, addSessionWrite, providerEntryOf, providerStateFor, readSession, sessionRef,
@@ -347,6 +347,39 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     return learner;
   };
 
+  // The provider tracking the conversation's activity: the routed one when it tracks activities, else
+  // the one already tracking in this drain, else ForeverLearning while the conversation has a current
+  // activity, so a move to another provider, or to a page no provider takes, still closes the last
+  // ForeverLearning session.
+  let tracker: TutorProvider | null = null;
+  const switchActivity = async (routed: TutorProvider | null, docs: MsgSnap[]) => {
+    const switcher = routed?.switchActivity ? routed
+      : tracker ?? (session.activityCurrent !== undefined ? ctx.providers.get(FOREVERLEARNING_PROVIDER_ID) : null);
+    if (!learnerPath || !switcher?.switchActivity) {
+      return;
+    }
+    const { doc: learnerDoc } = await loadLearner();
+    tracker = switcher;
+    for (const doc of docs) {
+      await asProviderError(() => switcher.switchActivity!({
+        conversation, owner, doc, learnerId: learnerDoc.learnerId, routed: switcher === routed,
+      }));
+    }
+    // The switch writes the session doc, and the turn's state must start from what it wrote.
+    session = await readSession(sessionDocRef);
+  };
+
+  // Work a provider tracking the conversation's activity does before the drain gives up its lock.
+  const idleWork = async (turnPending: boolean) => {
+    const idleTracker = tracker
+      ?? (learnerPath && session.activityCurrent !== undefined ? ctx.providers.get(FOREVERLEARNING_PROVIDER_ID) : null);
+    if (idleTracker?.atIdle) {
+      await idleTracker.atIdle({ conversation, owner, turnPending }).catch(e => {
+        console.warn(`[chat] idle work on ${parentRef.path} failed: ${e?.message ?? e}`);
+      });
+    }
+  };
+
   // A transient provider error propagates and leaves the control unconsumed, so the next trigger retries
   // it; a permanent one consumes it as stale_or_invalid.
   const recover = async (control: MsgSnap): Promise<RecoveryDisposition> => {
@@ -429,6 +462,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   }
   // A recorded delivery failure holds every later message until it is resolved.
   if (await deliveryFence(ctx, parentHeld, session) === "held") {
+    await idleWork(false);
     return;
   }
 
@@ -450,10 +484,12 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   for (;;) {
     // A long drain hands the rest to a fresh invocation; the persisted cursor keeps the order.
     if (providerTurns >= MAX_DRAIN_TURNS) {
+      await idleWork(true);
       await handOff(ctx);
       return;
     }
     if (steps - providerTurns >= MAX_DRAIN_SKIPS) {
+      await idleWork(true);
       await handOff(ctx);
       return;
     }
@@ -476,6 +512,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       // serialize/retry, so a message that arrives while its own trigger backs off on "generating" is never
       // orphaned. The txn is self-contained (read + conditional write, then commit) — never held open
       // across an external write.
+      await idleWork(false);
       const wentIdle = await db.runTransaction(async (tx) => {
         const check = await tx.get(afterCursorQuery(lastSnap));
         if (check.docs.length === DRAIN_BATCH) {
@@ -571,6 +608,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         assistant = sentWith(entryId, resendTo);
       }
       if (!resendTo && unit.kind !== "answer" && assistant?.pageIds && !assistant.pageIds.map(String).includes(place.pageKey)) {
+        await switchActivity(null, unit.docs);
         if (unit.kind === "log") {
           await stepOver(last);
           continue;
@@ -582,6 +620,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       const providerId = assistant?.provider ?? DEFAULT_PROVIDER_ID;
       const provider = ctx.providers.get(providerId);
       if (!provider) {
+        if (unit.kind !== "answer") {
+          await switchActivity(null, unit.docs);
+        }
         if (runUnit) {
           await stepOver(last);
           continue;
@@ -589,16 +630,19 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
       }
       if (unit.kind === "answer" && !provider.onAnswers) {
+        await switchActivity(provider, unit.docs);
         await stepOver(last);
         continue;
       }
       const cap = provider.maxTurnsPerDrain;
       if (countsTowardCap(unit, event) && cap !== undefined && (turns.get(providerId) ?? 0) >= cap) {
+        await idleWork(true);
         await handOff(ctx);
         return;
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;
+      await switchActivity(provider, unit.docs);
       const parentNow = (await parentRef.get()).data() ?? {};
       calledProviderId = providerId;
       providerTurns++;
@@ -630,6 +674,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           pendingRecorded = { requestId };
         },
       };
+      if (isAsked(unit) && provider.beforeTurn) {
+        await provider.beforeTurn(turn);
+      }
       const result: TurnResult = unit.kind === "answer" && provider.onAnswers
         ? { reply: null, ...await asProviderError(() => provider.onAnswers!(turn)) }
         : await asProviderError(() => provider.processTurn(turn));
@@ -649,12 +696,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       // A failed delivery is recorded for the student to recover, never stepped over or retried here.
       if (e instanceof DeliveryFailure) {
         await recordFailure(ctx, unit, e, calledProviderId);
+        await idleWork(false);
         throw new RecordedDelivery(e);
       }
       if (pendingRecorded) {
         console.error(`[chat] ${parentRef.path}: turn ${last.id} failed after it was sent`, e);
         const failure = await unconfirmedPending(ctx, pendingRecorded.requestId);
         await recordFailure(ctx, unit, failure, calledProviderId);
+        await idleWork(false);
         throw new RecordedDelivery(failure);
       }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
@@ -772,6 +821,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           continue;
         }
         await recordFailure(ctx, unit, failure, calledProviderId);
+        await idleWork(false);
         throw new RecordedDelivery(failure);
       }
     }

@@ -25,6 +25,8 @@ export interface SessionDoc {
   resend?: Resend;
   // the run each interactive's last event turn was for, by interactive_id
   eventRuns?: Record<string, string>;
+  // the activity the conversation last saw, kept outside providerState so a change of entry keeps it
+  activityCurrent?: string;
 }
 
 export interface Resend {

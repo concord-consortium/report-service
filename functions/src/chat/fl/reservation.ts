@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 
 import { DeliveryFailure } from "./errors";
+import { updateTutorMarks } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 
@@ -12,6 +13,8 @@ export interface Reservation {
   // the unit's doc ids, in order
   sourceIds: string[];
   sessionId: string;
+  // the class doc's record the session belongs to
+  recordKey?: string;
   // the Idempotency-Key
   key: string;
   // the exact request body, exempt from indexing
@@ -37,9 +40,10 @@ const sameIds = (a: unknown, b: string[]) =>
 
 // The saved reservation for this unit, or a new one from build(), in a transaction. A saved
 // reservation for other docs, or whose body no longer matches its hash, is damaged: blocked, never
-// resent.
-export async function reserve(ref: DocumentReference, sourceIds: string[],
-                              build: () => ReservationInput): Promise<Reservation> {
+// resent. A new reservation's key is marked as a tutor request on its session's record in the class
+// doc in the same transaction, so no request is sent before its mark.
+export async function reserve(ref: DocumentReference, sourceIds: string[], build: () => ReservationInput,
+                              classRef?: DocumentReference): Promise<Reservation> {
   return ref.firestore.runTransaction(async tx => {
     const saved = (await tx.get(ref)).data() as Reservation | undefined;
     if (saved) {
@@ -50,6 +54,10 @@ export async function reserve(ref: DocumentReference, sourceIds: string[],
       return saved;
     }
     const input = build();
+    const classSnap = classRef && input.recordKey ? await tx.get(classRef) : undefined;
+    if (classRef && classSnap && input.recordKey) {
+      updateTutorMarks(tx, classRef, classSnap, input.recordKey, input.sessionId, { add: input.key });
+    }
     const defined = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as ReservationInput;
     const reservation: Reservation = { ...defined, version: 1, sourceIds, bodyHash: bodyHash(input.bodyJson) };
     tx.create(ref, reservation);
@@ -80,13 +88,17 @@ export async function noteRequestId(ref: DocumentReference, requestId: string): 
 }
 
 // A new key for a resend that must not reuse the old one. The reservation then resends under that
-// key, still marked as a recovery.
-export async function renewKey(ref: DocumentReference): Promise<Reservation> {
+// key, still marked as a recovery, and the new key replaces the old one among its session's marks.
+export async function renewKey(ref: DocumentReference, classRef?: DocumentReference): Promise<Reservation> {
   const key = randomUUID();
   return ref.firestore.runTransaction(async tx => {
     const saved = (await tx.get(ref)).data() as Reservation | undefined;
     if (!saved) {
       throw damaged();
+    }
+    if (classRef && saved.recordKey) {
+      updateTutorMarks(tx, classRef, await tx.get(classRef), saved.recordKey, saved.sessionId,
+        { add: key, remove: saved.key });
     }
     tx.update(ref, { key, resend: "same_key", requestId: admin.firestore.FieldValue.delete() });
     const { requestId, ...rest } = saved;

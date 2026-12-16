@@ -8,7 +8,7 @@ import { handleMessageCreate, handleWake } from "../handle-create";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { clearCatalogCache } from "./catalog";
 import { flHarness, serveActivities } from "./emulator-harness";
-import { markClassSessionClosed } from "./session";
+import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -48,7 +48,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     clearCatalogCache();
   });
 
-  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-recovery-uid");
+  const { depsFor, student, chats, bodyOf, replies, recordOf } = flHarness(() => db, () => stub, "fl-recovery-uid");
 
   type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
 
@@ -97,7 +97,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
   });
 
-  it("resends a lost request under its own key after its class session closed", async () => {
+  it("resends a lost request under its own key after its activity's session closed", async () => {
     const { classRef, offering } = student();
     const o = offering("216");
     const { deps } = depsFor();
@@ -106,7 +106,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
       { sse: "replays/hosted-replay-http-1.sse" });
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
     expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
-    await markClassSessionClosed(classRef, (await classRef.get()).get("providerState.foreverlearning.sessionId"));
+    await markActivitySessionClosed(classRef, recordKeyOf(o.owner, 14384), (await recordOf(classRef, o))?.sessionId as string);
 
     expect(await control(o, "retry", {}, deps)).toMatchObject({ disposition: "accepted" });
 
@@ -158,6 +158,22 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(1);
   });
 
+  it("keeps the mark of a same-key resend that could not get the lease", async () => {
+    const { classRef, offering } = student();
+    const o = offering("218");
+    const { deps } = depsFor({ chatTimeoutMs: 200, newBudget: () => ({ deadline: Date.now() + 1_000 }) });
+    stub.script("chat", { hang: true });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const key = chats()[0].headers["idempotency-key"];
+    await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
+
+    await control(o, "retry", {}, deps);
+
+    expect(chats()).toHaveLength(1);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "unknown", code: "SESSION_BUSY" });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([key]);
+  });
+
   it("blocks a retry of an unknown outcome whose saved request is gone, sending nothing new", async () => {
     const o = student().offering("217");
     const { deps } = depsFor({ chatTimeoutMs: 200 });
@@ -173,10 +189,11 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await replies(o.messagesCol)).toHaveLength(0);
   });
 
-  it("stays unknown, with a new notice, when the resend is still in progress", async () => {
+  it("stays unknown, with a new notice, when the resend is still in progress after its one wait", async () => {
     const o = student().offering("203");
     const { deps } = depsFor();
     stub.script("chat", { cutAfter: "metadata", sse: "replays/hosted-first-lost-after-pin-http-1.sse" },
+      { json: "synthetic/refusal-409-request-in-progress.json", status: 409 },
       { json: "synthetic/refusal-409-request-in-progress.json", status: 409 });
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
     const first = (await parentOf(o)).delivery;
@@ -184,7 +201,10 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     await control(o, "retry", {}, deps);
 
     const parent = await parentOf(o);
-    expect(parent.delivery).toMatchObject({ state: "unknown", code: "REQUEST_IN_PROGRESS" });
+    expect(parent.delivery).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+    const [, resent, again] = chats();
+    expect(again.headers["idempotency-key"]).toBe(resent.headers["idempotency-key"]);
+    expect(again.body).toBe(resent.body);
     expect(parent.delivery.id).not.toBe(first.id);
     expect((await notices(o)).map(n => [n.id, n.resolved]).sort())
       .toEqual([[`delivery-${first.id}`, false], [`delivery-${parent.delivery.id}`, false]].sort());
@@ -219,17 +239,20 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(parent.delivery.requestId).toBeUndefined();
   });
 
-  it("resends a refused request's body under a new key", async () => {
-    const o = student().offering("204");
+  it("resends a refused request's body under a new key, which replaces the old one's mark", async () => {
+    const { classRef, offering } = student();
+    const o = offering("204");
     const { deps } = depsFor();
     stub.script("chat", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
     const failed = (await parentOf(o)).delivery;
     expect(failed).toMatchObject({ state: "retryable", code: "REQUEST_FAILED" });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([]);
 
     await control(o, "retry", {}, deps);
 
     const [first, second] = chats();
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([second.headers["idempotency-key"]]);
     expect(second.body).toBe(first.body);
     expect(second.headers["idempotency-key"]).not.toBe(first.headers["idempotency-key"]);
     expect(await replies(o.messagesCol)).toHaveLength(1);
@@ -292,6 +315,28 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(parent.errorCode).toBeUndefined();
   });
 
+  it("drops the held activity's session on new_session, so the held turn goes out on a new one", async () => {
+    const { classRef, offering } = student();
+    const o = offering("207");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    const old = (await recordOf(classRef, o))?.sessionId as string;
+    const sessionDoc = o.parentRef.collection("server").doc("session");
+    await sessionDoc.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "sessions", "207:999"), "other-activity");
+    await markActivitySessionClosed(classRef, recordKeyOf(o.owner, 14384), old);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
+
+    await control(o, "new_session", { activityId: 14384, pageId: 164319 }, deps);
+
+    const sent = bodyOf(chats()[chats().length - 1]).session_id;
+    expect(chats()).toHaveLength(2);
+    expect(sent).not.toBe(old);
+    expect(sent).toBe((await recordOf(classRef, o))?.sessionId);
+    expect((await sessionDoc.get()).get("providerState.foreverlearning.sessions"))
+      .toEqual({ [recordKeyOf(o.owner, 14384)]: sent, "207:999": "other-activity" });
+  });
+
   it("starts a new session for a closed one and drains the queue on it", async () => {
     const { classRef, offering } = student();
     const o = offering("206");
@@ -300,7 +345,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     stub.script("status", { json: "probes/status-closed.json" });
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
     expect((await parentOf(o)).delivery).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    const closedSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
+    const closedSession = (await recordOf(classRef, o))?.sessionId;
     await handleMessageCreate(await o.send("u2"), o.conversation, deps);
 
     await control(o, "new_session", { activityId: 14385, pageId: 164327 }, deps);
@@ -434,7 +479,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     const [first, resent] = chats();
     expect(resent.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
     expect((await parentOf(o)).delivery).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
   });
 
   it("keeps each failed retry's notice and marks only the last one recovered", async () => {

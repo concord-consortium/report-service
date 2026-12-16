@@ -880,6 +880,80 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(await acquireLock(parentRef, { run_key: "x" }, () => false)).toBe(false);
     expect((await parentRef.get()).data()).toEqual({ run_key: "anon-run-0123456789", status: "idle" });
   });
+  describe("activity hooks", () => {
+    const tracking = (over: Record<string, any> = {}) => {
+      const fake = fakeProvider();
+      const switched: Array<{ id: string; routed: boolean }> = [];
+      const idle: boolean[] = [];
+      const provider = {
+        ...fake.provider,
+        switchActivity: async (input: any) => {
+          switched.push({ id: input.doc.id, routed: input.routed });
+        },
+        atIdle: async (input: any) => {
+          idle.push(input.turnPending);
+        },
+        ...over,
+      };
+      return { ...fake, provider, switched, idle, registry: createProviderRegistry({ fake: () => provider }) };
+    };
+
+    it("tracks each doc a unit runs, and the docs it steps over for their page, as not routed", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("l1").set(learnerLog(setup.owner, 5, 1, BASE + 1));
+      await setup.messagesCol.doc("l2").set(learnerLog(setup.owner, 5, 2, BASE + 2));
+      const hooks = tracking();
+
+      await processAndDrain(learnerCtx(setup, hooks.registry, entryDoc("fake", 5, [1])));
+
+      expect(hooks.switched).toEqual([{ id: "l1", routed: true }, { id: "l2", routed: false }]);
+      expect(hooks.idle).toEqual([false]);
+    });
+
+    it("tells atIdle a turn is pending when the drain hands a capped turn to a wake", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      await setup.messagesCol.doc("u2").set(learnerUser(setup.owner, 5, 1, BASE + 2));
+      const hooks = tracking({ maxTurnsPerDrain: 1 });
+
+      await processAndDrain(learnerCtx(setup, hooks.registry, entryDoc("fake", 5)));
+
+      expect(hooks.turns).toHaveLength(1);
+      expect(hooks.idle).toEqual([true]);
+    });
+
+    it("runs atIdle when the delivery fence holds the queue", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      await setup.parentRef.set({
+        delivery: { id: "d-1", messageId: "u1", state: "failed", code: "DEVELOPER_INVALID_REQUEST" },
+      }, { merge: true });
+      await setup.parentRef.collection("server").doc("session").set({ activityCurrent: "5" });
+      const hooks = tracking();
+      const fl = createProviderRegistry({ fake: () => hooks.provider, foreverlearning: () => hooks.provider });
+
+      await processAndDrain(learnerCtx(setup, fl, entryDoc("fake", 5)));
+
+      expect(hooks.turns).toHaveLength(0);
+      expect(hooks.idle).toEqual([false]);
+    });
+
+    it("runs atIdle when the drain ends on a recorded delivery", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      const hooks = tracking({
+        processTurn: async () => {
+          throw new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST");
+        },
+      });
+
+      await processAndDrain(learnerCtx(setup, hooks.registry, entryDoc("fake", 5))).catch(() => undefined);
+
+      expect((await setup.parentRef.get()).get("delivery")).toMatchObject({ state: "failed" });
+      expect(hooks.idle).toEqual([false]);
+    });
+  });
+
   describe("event turns", () => {
     const completed = { current: true, completedRun: true, runActive: false, learnerRequestActive: false,
       typing: false, guidanceActive: false };
