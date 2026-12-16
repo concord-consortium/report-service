@@ -193,6 +193,21 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect((await recordOf(classRef, o))?.tutorRequests).toEqual([key]);
   });
 
+  it("keeps the mark of a same-key resend refused at the door, since its first send may have landed", async () => {
+    const { classRef, offering } = student();
+    const o = offering("220");
+    const { deps } = depsFor({ chatTimeoutMs: 200 });
+    stub.script("chat", { hang: true },
+      { body: { error: true, code: "RATE_LIMITED", message: "slow down" }, status: 429 });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const key = chats()[0].headers["idempotency-key"];
+
+    await control(o, "retry", {}, deps);
+
+    expect(chats().map(r => r.headers["idempotency-key"])).toEqual([key, key]);
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([key]);
+  });
+
   it("blocks a retry of an unknown outcome whose saved request is gone, sending nothing new", async () => {
     const o = student().offering("217");
     const { deps } = depsFor({ chatTimeoutMs: 200 });

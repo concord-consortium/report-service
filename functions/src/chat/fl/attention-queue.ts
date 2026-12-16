@@ -66,7 +66,7 @@ function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sour
   };
 }
 
-export const queuePath = (sessionId: string, signal: Signal) => `${ATTENTION_QUEUE}/${queueId(sessionId, signal)}`;
+const queuePath = (sessionId: string, signal: Signal) => `${ATTENTION_QUEUE}/${queueId(sessionId, signal)}`;
 
 export function queueWrites(place: QueuePlace, queued: QueuedSignal[]): ClassWrite[] {
   return queued.map(q => ({

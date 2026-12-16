@@ -529,10 +529,13 @@ describeEmu("Attention uploads [emulator]", () => {
   it("sends a waiting answer while its entry's state switch is on", async () => {
     const { s, sessionId, o } = await started("727");
     await queueAnswers(s, o, sessionId, ["x"]);
+    const stateOnly = depsFor({ ...bothOn, config: assistants({ uploadInteractiveState: true }) }).deps;
 
-    await upload(s);
+    await handleMessageCreate(await o.sendLog("l1", wind(2)), o.conversation, stateOnly);
 
+    expect(uploads()).toHaveLength(2);
     expect(types(1)).toEqual(["answer_saved"]);
+    expect(await queueOf(s)).toHaveLength(0);
   });
 
   it("makes no upload, and leaves the queue, when no entry has a switch on", async () => {

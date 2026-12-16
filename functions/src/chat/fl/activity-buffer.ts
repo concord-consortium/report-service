@@ -103,14 +103,14 @@ export const eventId = (docId: string) => docId.length <= MAX_EVENT_ID
 
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-export function foldKindOf(data: Record<string, any>): FoldKind {
+function foldKindOf(data: Record<string, any>): FoldKind {
   if (data.observation?.completedRun === true || RUN_ACTIONS.includes(data.action)) {
     return "run";
   }
   return SETTING_ACTIONS.includes(data.action) ? "setting" : "other";
 }
 
-export function eventOfLog(id: string, data: Record<string, any>, cursor: number): BufferedEvent {
+function eventOfLog(id: string, data: Record<string, any>, cursor: number): BufferedEvent {
   return {
     event_id: eventId(id),
     observation_cursor: String(cursor),
@@ -134,7 +134,7 @@ export function foldOne(entries: { fold: FoldKind }[]): number {
 }
 
 // Folds one entry into coalesced, naming it among the folds.
-export function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
+function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
   if (buffer.entries.length === 0) {
     return buffer;
   }
@@ -214,7 +214,7 @@ export function betweenTurnActivity(buffer: ActivityBuffer, flags: Flags = NO_OB
 
 // The folds ForeverLearning did not get another way: each run's own event, each other log not accepted
 // as an upload, and the folds past MAX_FOLDED.
-export function unreceived(buffer: ActivityBuffer, acceptedLogs: ReadonlySet<string>): number {
+function unreceived(buffer: ActivityBuffer, acceptedLogs: ReadonlySet<string>): number {
   return buffer.folded.filter(f => f.run || !acceptedLogs.has(f.logId)).length + (buffer.foldOverflow ?? 0);
 }
 

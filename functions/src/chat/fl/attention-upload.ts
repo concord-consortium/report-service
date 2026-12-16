@@ -78,7 +78,7 @@ export interface UploadInput {
 
 export type UploadOutcome = "sent" | "nothing" | "spaced" | "skipped" | "busy";
 
-export const uploadStateOf = (snap: DocumentSnapshot): UploadState => classFlStateOf(snap).attention ?? {};
+const uploadStateOf = (snap: DocumentSnapshot): UploadState => classFlStateOf(snap).attention ?? {};
 
 const isWrittenAnswer = (s: Signal) => s.type === "answer_saved" && typeof s.fields.answer === "string";
 

@@ -28,7 +28,7 @@ export interface EventCheck {
   key?: string;
   // the conversation's path; atIdle runs the checks its conversation made
   conversation: string;
-  // ms, the event turn's start
+  // ms, the event turn's start, or its log's createdAt for a turn a dead drain lost
   turnAt: number;
   binding: { page_visit_id: string; interactive_id: string | null; basis: null };
   // checks made so far
@@ -40,8 +40,9 @@ export interface EventCheck {
   claimedUntil?: number;
 }
 
-// suppressed: ForeverLearning answered the request with a suppressed opportunity, which is no tutor request
-export type CheckResult = { outcome: "done"; suppressed?: boolean } | { outcome: "stay" }
+// suppressed: ForeverLearning answered the request with a suppressed opportunity, which is no tutor request.
+// A stay naming a request id moves a resend-form check to /recover under that id.
+export type CheckResult = { outcome: "done"; suppressed?: boolean } | { outcome: "stay"; requestId?: string }
   | { outcome: "release"; requestId: string };
 
 const checksPath = (...segments: string[]) =>
@@ -82,6 +83,12 @@ const same = (stored: EventCheck | undefined, c: EventCheck) => !!stored && (c.r
   ? stored.requestId === c.requestId
   : stored.requestId === null && stored.resend?.key === c.resend?.key);
 
+// The check in its /recover form under `requestId`.
+const byId = <T extends EventCheck>(c: T, requestId: string): Omit<T, "resend"> => {
+  const { resend, ...rest } = c;
+  return { ...rest, requestId };
+};
+
 // Records the check for its session, replacing any earlier one there.
 export async function recordCheck(classRef: DocumentReference, c: EventCheck): Promise<void> {
   await classRef.update(checksPath(c.sessionId), c);
@@ -103,10 +110,11 @@ export async function claimCheck(classRef: DocumentReference, sessionId: string,
   });
 }
 
-export type Settlement = "done" | "stay" | "unclaim" | { committed: string; dueNow?: boolean };
+export type Settlement = "done" | "stay" | "unclaim" | { stay: string } | { committed: string; dueNow?: boolean };
 
 // Saves a check's result while the stored check is still `c`: done deletes it, stay moves it to its next
-// wait, unclaim only lets it go, and committed keeps it, named by its request id, for the receipts.
+// wait (in its /recover form under the id a stay names), unclaim only lets it go, and committed keeps it,
+// named by its request id, for the receipts.
 export async function settleCheck(classRef: DocumentReference, c: EventCheck, result: Settlement,
                                   now = Date.now()): Promise<void> {
   await classRef.firestore.runTransaction(async tx => {
@@ -115,16 +123,19 @@ export async function settleCheck(classRef: DocumentReference, c: EventCheck, re
       return;
     }
     const { claimedUntil, ...unclaimed } = stored;
+    const later = { checks: stored.checks + 1, dueAt: now + recheckWait(stored.checks + 1) };
     if (result === "done") {
       tx.update(classRef, checksPath(c.sessionId), admin.firestore.FieldValue.delete());
     } else if (result === "stay") {
-      tx.update(classRef, checksPath(c.sessionId), { ...unclaimed, checks: stored.checks + 1, dueAt: now + recheckWait(stored.checks + 1) });
+      tx.update(classRef, checksPath(c.sessionId), { ...unclaimed, ...later });
     } else if (result === "unclaim") {
       tx.update(classRef, checksPath(c.sessionId), unclaimed);
+    } else if ("stay" in result) {
+      tx.update(classRef, checksPath(c.sessionId), { ...byId(unclaimed, result.stay), ...later });
     } else {
-      const { resend, ...rest } = result.dueNow ? unclaimed : stored;
       tx.update(classRef, checksPath(c.sessionId), {
-        ...rest, requestId: result.committed, committed: true, ...(result.dueNow ? { dueAt: now } : {}),
+        ...byId(result.dueNow ? unclaimed : stored, result.committed), committed: true,
+        ...(result.dueNow ? { dueAt: now } : {}),
       });
     }
   });
@@ -146,6 +157,21 @@ export type Leased = <T>(call: (timeoutMs: number) => Promise<T>) => Promise<T>;
 export const classLease = (classRef: DocumentReference, timeoutMs: number): Leased => call => {
   const end = Date.now() + timeoutMs;
   return withClassLease(classRef, "lease", timeoutMs, { deadline: end }, () => call(Math.max(1, end - Date.now())));
+};
+
+// A resend's receipt names its request: a committed one is released, one still open is checked again by
+// its id, and any other ends the check.
+const receiptOutcome = (status: string, requestId: string): CheckResult => {
+  if (status === "suppressed") {
+    return { outcome: "done", suppressed: true };
+  }
+  if (status === "committed") {
+    return { outcome: "release", requestId };
+  }
+  if (status === "in_progress" || status === "recoverable" || status === "claimed") {
+    return { outcome: "stay", requestId };
+  }
+  return { outcome: "done" };
 };
 
 // One check, its call made under `leased`.
@@ -173,8 +199,9 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
     const answer = await leased(timeoutMs => client.chat(learnerId, resend.key, resend.bodyJson, async () => undefined,
       { timeoutMs }));
     if (isOpportunity(answer)) {
-      logCheck(c, answer.opportunity.request_id, `receipt ${answer.opportunity.status}`);
-      return answer.opportunity.status === "suppressed" ? { outcome: "done", suppressed: true } : { outcome: "done" };
+      const receipt = answer.opportunity;
+      logCheck(c, receipt.request_id, `receipt ${receipt.status}`);
+      return receiptOutcome(receipt.status, receipt.request_id);
     }
     logCheck(c, answer.requestId, "stored reply");
     return (answer.packet as { disposition?: unknown })?.disposition === "no_reply"
@@ -256,13 +283,16 @@ export async function runCheck(client: FlClient, classRef: DocumentReference, le
     if (result.outcome === "done" && result.suppressed && c.recordKey && c.key) {
       await unmarkTutorRequest(classRef, c.recordKey, c.sessionId, c.key);
     }
+    if (result.outcome === "stay" && result.requestId) {
+      await settleCheck(classRef, c, { stay: result.requestId });
+      return "stay";
+    }
     if (result.outcome !== "release") {
       await settleCheck(classRef, c, result.outcome);
       return result.outcome;
     }
     await settleCheck(classRef, c, { committed: result.requestId, dueNow: !opts.receipts });
-    const { resend, ...rest } = c;
-    c = { ...rest, requestId: result.requestId, committed: true };
+    c = { ...byId(c, result.requestId), committed: true };
     if (!opts.receipts) {
       return "committed";
     }

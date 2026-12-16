@@ -113,7 +113,7 @@ export function turnTrigger(kind: "user" | "interactive", doc: any) {
   };
 }
 
-// A log's completeness as ForeverLearning names it, or the default for a turn with no observation.
+// A log's completeness as ForeverLearning names it, or the default when the log carries none.
 export function completenessFlags(doc: any): Flags {
   const c = doc.completeness;
   return c ? { collection_active: c.collectionActive, unknown_periods: c.unknownPeriods, dropped: c.dropped } : NO_OBSERVATION;

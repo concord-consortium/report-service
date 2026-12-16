@@ -9,6 +9,7 @@ import { assistants, displayEditedSse, editedSse, flHarness, serveActivities } f
 import { EventCheck, classLease, eventChecksOf } from "./event-recovery";
 import { reservationRef } from "./reservation";
 import { FlStub, startFlStub } from "./stub";
+import suppressedReceipt from "./__fixtures__/probes/opportunity-receipt-suppressed.json";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
 const describeEmu = HAS_EMULATOR ? describe : describe.skip;
@@ -437,6 +438,46 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(await checksOf(s.classRef)).toEqual({});
     });
 
+    it("moves to /recover under the receipt's request id when the resend's receipt is still in progress", async () => {
+      const { s, o, deps, check } = await lostUnanswered("447");
+      await age(s.classRef, check);
+      stub.script("chat", { body: { ...suppressedReceipt, status: "in_progress" } });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(1);
+      const after = await onlyCheck(s.classRef);
+      expect(after).toMatchObject({ requestId: suppressedReceipt.request_id, key: check.key, checks: 1 });
+      expect(after.resend).toBeUndefined();
+      expect(after.claimedUntil).toBeUndefined();
+      expect(after.dueAt - Date.now()).toBeGreaterThan(190_000);
+      expect(await marksOf(s.classRef, after)).toEqual([check.key]);
+      stub.requests.length = 0;
+
+      await age(s.classRef, after);
+      await handleMessageCreate(await o.sendLog("l2"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(0);
+      expect(calls("recover").map(r => JSON.parse(r.body))).toEqual([{ request_id: suppressedReceipt.request_id }]);
+      expect(calls("delivery").map(r => JSON.parse(r.body).status)).toEqual(["reserved", "stale"]);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("reserves and reports stale the request a committed receipt from the resend names", async () => {
+      const { s, o, deps, check } = await lostUnanswered("448");
+      await age(s.classRef, check);
+      stub.script("chat", { body: { ...suppressedReceipt, status: "committed" } });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(routes()).not.toContain("recover");
+      expect(calls("delivery").map(r => JSON.parse(r.body))).toEqual(["reserved", "stale"].map(status => ({
+        request_id: suppressedReceipt.request_id, component: "message", step_id: "", status, binding: check.binding,
+      })));
+      expect(await checksOf(s.classRef)).toEqual({});
+      expect(await marksOf(s.classRef, check)).toEqual([check.key]);
+    });
+
     it.each<[string, Record<string, unknown>, number]>([
       ["429", { error: true, code: "RATE_LIMITED", message: "slow down", request_id: "req_from_429" }, 429],
       ["503", { error: true, code: "DEVELOPER_UNAVAILABLE", message: "unavailable", request_id: "req_from_503" }, 503],
@@ -451,9 +492,11 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
 
         expect(chats()).toHaveLength(2);
         expect(routes()).not.toContain("recover");
-        expect(await onlyCheck(s.classRef)).toMatchObject({
+        const check = await onlyCheck(s.classRef);
+        expect(check).toMatchObject({
           requestId: null, resend: { key: chats()[0].headers["idempotency-key"], bodyJson: chats()[0].body },
         });
+        expect(await marksOf(s.classRef, check)).toEqual([chats()[0].headers["idempotency-key"]]);
       });
 
     it("is not made in a typed turn answered 409, which waits and resends as without a check", async () => {

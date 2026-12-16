@@ -446,10 +446,12 @@ export function createForeverLearningProvider({
       e.requestId);
   };
 
-  // A refusal at the door, a refused session and a turn that never had the lease (outside a same-key
-  // resend, whose first send may have landed) were never accepted.
-  const neverAccepted = (e: unknown) => e instanceof DeliveryFailure && (e.code === "DEVELOPER_OPERATION_REFUSED"
-      || (e.atDoor === true && (e.state === "retryable" || e.state === "failed"))
+  // A refused session and a turn that never had the lease (outside a same-key resend) were never
+  // accepted. So was a request refused at the door, unless it resent a key whose first send may have
+  // landed: the door's refusal says nothing of that send.
+  const neverAccepted = (e: unknown, sameKeyResend: boolean) => e instanceof DeliveryFailure
+      && (e.code === "DEVELOPER_OPERATION_REFUSED"
+      || (!sameKeyResend && e.atDoor === true && (e.state === "retryable" || e.state === "failed"))
       || (e.code === "SESSION_BUSY" && e.state === "retryable"));
 
   // A turn that could not get the class lease in time sent nothing under its saved request's key. A
@@ -816,7 +818,7 @@ export function createForeverLearningProvider({
         });
       }
       // A request ForeverLearning never accepted stops counting toward its session's end.
-      if (current?.recordKey && neverAccepted(failure)) {
+      if (current?.recordKey && neverAccepted(failure, unanswered || keepsKey)) {
         await unmarkTutorRequest(classRef, current.recordKey, current.sessionId, current.key);
       }
       throw failure;

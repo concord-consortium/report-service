@@ -19,19 +19,19 @@ describe("parseContext", () => {
 });
 
 describe("flattenContext", () => {
-  it("keeps a __proto__ key as an ordinary key (F1)", () => {
+  it("keeps a __proto__ key as an ordinary key", () => {
     const { snapshot } = flattenContext(parseContext('{"__proto__": 1, "a": 2}'));
     expect(Object.keys(snapshot)).toEqual(["__proto__", "a"]);
     expect(Object.getOwnPropertyDescriptor(snapshot, "__proto__")?.value).toBe(1);
     expect(Object.getPrototypeOf(snapshot)).toBe(Object.prototype);
   });
 
-  it("indexes arrays inside arrays (F1)", () => {
+  it("indexes arrays inside arrays", () => {
     const { snapshot } = flattenContext(parseContext('{"a": [[1, 2], [3]]}'));
     expect(snapshot).toEqual({ "a.0.0": 1, "a.0.1": 2, "a.1.0": 3 });
   });
 
-  it("flattens a Hazbot-style context and leaves its feedback items out (F1, F4)", () => {
+  it("flattens a Hazbot-style context and leaves its feedback items out", () => {
     const context = { hazbot: { ruleSetId: "23", categoryId: 1 }, [FEEDBACK_ITEMS_KEY]: ["Try a lower wind speed."] };
     const result = flattenContext(context);
     expect(result.snapshot).toEqual({ "hazbot.categoryId": 1, "hazbot.ruleSetId": "23" });
@@ -39,13 +39,13 @@ describe("flattenContext", () => {
     expect(result.dropped).toBe(0);
   });
 
-  it("gives indexed paths for a list of maps (F1)", () => {
+  it("gives indexed paths for a list of maps", () => {
     const { snapshot } = flattenContext({ zones: [{ vegetation: "grass" }, { vegetation: "shrub" }] });
     expect(snapshot["zones.1.vegetation"]).toBe("shrub");
     expect(snapshot["zones.0.vegetation"]).toBe("grass");
   });
 
-  it("normalizes leaf values (F1, F2)", () => {
+  it("normalizes leaf values", () => {
     const emoji = "🔥".repeat(70);
     const { snapshot } = flattenContext({
       empty: "", long: "x".repeat(65), emoji, flag: true, none: null, nan: NaN, inf: Infinity, map: {}, list: [], date: new Date(0),
@@ -62,13 +62,13 @@ describe("flattenContext", () => {
     expect(Object.keys(snapshot).sort()).toEqual(["emoji", "empty", "flag", "inf", "long", "nan", "none"]);
   });
 
-  it("skips and counts a path over 64 characters (F3)", () => {
+  it("skips and counts a path over 64 characters", () => {
     const result = flattenContext({ ["p".repeat(65)]: 1, ["q".repeat(64)]: 2, ["🔥".repeat(40)]: 3 });
     expect(result.snapshot).toEqual({ ["q".repeat(64)]: 2, ["🔥".repeat(40)]: 3 });
     expect(result.dropped).toBe(1);
   });
 
-  it("keeps the shallowest values first, then by path (F4)", () => {
+  it("keeps the shallowest values first, then by path", () => {
     const deep: Record<string, number> = {};
     for (let i = 0; i < 13; i++) {
       deep[`v${String(i).padStart(2, "0")}`] = i;
@@ -82,19 +82,19 @@ describe("flattenContext", () => {
     expect(result.dropped).toBe(2);
   });
 
-  it("does not depend on the order keys arrive in (F5)", () => {
+  it("does not depend on the order keys arrive in", () => {
     const a = flattenContext({ a: { b: 1, a: 2 }, c: 3 }).snapshot;
     const b = flattenContext({ c: 3, a: { a: 2, b: 1 } }).snapshot;
     expect(a).toEqual(b);
     expect(Object.keys(a)).toEqual(Object.keys(b));
   });
 
-  it("keeps the shallower of two leaves with the same path (F1)", () => {
+  it("keeps the shallower of two leaves with the same path", () => {
     const result = flattenContext({ "f.g": 1, f: { g: 2 } });
     expect(result.snapshot).toEqual({ "f.g": 1 });
   });
 
-  it("picks the same winner when two paths at one depth join to the same key (F4, F5)", () => {
+  it("picks the same winner when two paths at one depth join to the same key", () => {
     const a = flattenContext({ "a.b": { c: 1 }, a: { "b.c": 2 } }).snapshot;
     const b = flattenContext({ a: { "b.c": 2 }, "a.b": { c: 1 } }).snapshot;
     expect(a).toEqual(b);
@@ -102,7 +102,7 @@ describe("flattenContext", () => {
     expect(a["a.b.c"]).toBe(2);
   });
 
-  it("keeps a 64-character path made of 65 empty keys (F3)", () => {
+  it("keeps a 64-character path made of 65 empty keys", () => {
     let context: unknown = 1;
     for (let i = 0; i < 65; i++) {
       context = { "": context };
@@ -110,12 +110,12 @@ describe("flattenContext", () => {
     expect(flattenContext(context)).toEqual({ snapshot: { [".".repeat(64)]: 1 }, dropped: 0 });
   });
 
-  it("counts a leaf nested 8,000 arrays deep as dropped without overflowing the stack (F3)", () => {
+  it("counts a leaf nested 8,000 arrays deep as dropped without overflowing the stack", () => {
     const context = parseContext('{"a":' + "[".repeat(8000) + "1" + "]".repeat(8000) + "}");
     expect(flattenContext(context)).toEqual({ snapshot: {}, dropped: 1 });
   });
 
-  it("never includes the feedback items (F7)", () => {
+  it("never includes the feedback items", () => {
     expect(flattenContext({ [FEEDBACK_ITEMS_KEY]: ["a", "b"], x: 1 })).toEqual({ snapshot: { x: 1 }, dropped: 0 });
   });
 
@@ -130,7 +130,7 @@ describe("cutText", () => {
   });
 });
 
-describe("feedbackItems (F7)", () => {
+describe("feedbackItems", () => {
   it("turns strings into items in the interactive's order", () => {
     expect(feedbackItems({ [FEEDBACK_ITEMS_KEY]: ["first", "second"] })).toEqual([
       { source: "interactive", text: "first", run_id: null, rule_id: null },

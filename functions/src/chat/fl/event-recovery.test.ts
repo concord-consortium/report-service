@@ -1,8 +1,9 @@
 import { betweenTurnActivity, newBuffer } from "./activity-buffer";
 import { ChatAnswer, FlClient, FlRequestError } from "./client";
 import { DeliveryFailure, RequestInProgress, refusalFailure, unconfirmed } from "./errors";
-import { EventCheck, Leased, check, checkFromRequest, recheckWait, release } from "./event-recovery";
+import { CheckResult, EventCheck, Leased, check, checkFromRequest, recheckWait, release } from "./event-recovery";
 import { buildContext } from "./packet";
+import receiptSchema from "./schemas/ap.opportunity-receipt.v1.schema.json";
 import { catalogFixture, loadActivity, pageOf } from "./test-activity";
 
 const activity = loadActivity(14384);
@@ -148,11 +149,24 @@ describe("check in its resend form", () => {
     expect(recover).not.toHaveBeenCalled();
   });
 
-  it("names only a suppressed receipt suppressed", async () => {
+  const receipts: Array<[string, CheckResult]> = [
+    ["suppressed", { outcome: "done", suppressed: true }],
+    ["committed", { outcome: "release", requestId: "req_7" }],
+    ["in_progress", { outcome: "stay", requestId: "req_7" }],
+    ["recoverable", { outcome: "stay", requestId: "req_7" }],
+    ["claimed", { outcome: "stay", requestId: "req_7" }],
+    ["retired", { outcome: "done" }],
+    ["failed", { outcome: "done" }],
+    ["unavailable", { outcome: "done" }],
+  ];
+
+  it("covers every receipt status the schema lists", () => {
+    expect(receipts.map(([status]) => status).sort()).toEqual([...receiptSchema.properties.status.enum].sort());
+  });
+
+  it.each(receipts)("answers a %s receipt under the receipt's request id", async (status, result) => {
     expect(await run(resending(async () =>
-      ({ opportunity: { request_id: "req_7", status: "suppressed" } as any })).client)).toEqual({ outcome: "done", suppressed: true });
-    expect(await run(resending(async () =>
-      ({ opportunity: { request_id: "req_7", status: "retired" } as any })).client)).toEqual({ outcome: "done" });
+      ({ opportunity: { request_id: "req_7", status } as any })).client)).toEqual(result);
   });
 
   it("ends on a stored no_reply", async () => {

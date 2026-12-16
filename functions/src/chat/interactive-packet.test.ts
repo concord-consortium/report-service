@@ -3,7 +3,10 @@ import { NO_OBSERVATION, betweenTurnActivity, newBuffer } from "./fl/activity-bu
 import { buildContext } from "./fl/packet";
 import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
 import { validateContext } from "./fl/validate";
-import { FEEDBACK_ITEMS_KEY } from "./interactive-context";
+import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
+import {
+  FEEDBACK_ITEMS_KEY, MAX_FEEDBACK_ITEMS, MAX_FEEDBACK_TEXT, MAX_SNAPSHOT_STRING, MAX_SNAPSHOT_VALUES,
+} from "./interactive-context";
 import {
   MAX_ADVERTISED_TARGETS, MAX_MODEL_URL, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
   turnTrigger,
@@ -17,6 +20,9 @@ const catalogPage = catalogPlace(catalogFixture(), "14384", "164319").page;
 const WILDFIRE = "106719-MwInteractive";
 const MODEL_URL = (catalogFixture().registry.activities.find(a => a.activity_id === "14384") as any)
   .pages.find((p: any) => p.page_id === "164319").model_urls[0];
+
+const interactiveSchema = (contextSchema.properties.interactive_context.anyOf[0] as any).properties;
+const feedbackSchema = contextSchema.properties.feedback_context as any;
 
 const basis = { stateEpoch: "epoch-1", stateCursor: "3" };
 const map = (over: Record<string, unknown> = {}) => ({
@@ -43,6 +49,26 @@ const withEmbed = (refId: string, change: (e: any) => void): Page => {
   }
   return copy;
 };
+
+// The context packet of a turn on the page with `parts`, sending `trigger`.
+const contextWith = (parts: ReturnType<typeof interactiveParts>, doc: Record<string, any> = {},
+                     trigger?: ReturnType<typeof turnTrigger>["trigger"]) => buildContext({
+  catalog: catalogFixture(), activity, page, lessonId: "https://authoring.concord.org/api/v1/activities/14384.json",
+  doc: { activityId: 14384, pageId: 164319, pageVisitId: "pv-1", activityUrl: "https://authoring.concord.org/sequences/855", ...doc },
+  trace: { clientRequestId: "req-1", investigationId: "inv-1", turn: 1 },
+  between: betweenTurnActivity({ ...newBuffer(), captureEpoch: "epoch-1" }),
+  trigger, interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
+});
+
+describe("the interactive context limits", () => {
+  it("match ap.context.v1", () => {
+    expect(MAX_SNAPSHOT_VALUES).toBe(interactiveSchema.snapshot.maxProperties);
+    expect(MAX_SNAPSHOT_STRING)
+      .toBe(interactiveSchema.snapshot.additionalProperties.anyOf.find((v: any) => v.type === "string").maxLength);
+    expect(MAX_FEEDBACK_ITEMS).toBe(feedbackSchema.maxItems);
+    expect(MAX_FEEDBACK_TEXT).toBe(feedbackSchema.items.properties.text.maxLength);
+  });
+});
 
 describe("embedUrl", () => {
   it("returns an MwInteractive's url, which is the catalog's model_url", () => {
@@ -89,15 +115,18 @@ describe("interactiveParts", () => {
   });
 
   it("takes its target and model URL limits from the context schema", () => {
-    expect(Number.isInteger(MAX_ADVERTISED_TARGETS) && MAX_ADVERTISED_TARGETS > 0).toBe(true);
-    expect(Number.isInteger(MAX_MODEL_URL) && MAX_MODEL_URL > 0).toBe(true);
+    expect(MAX_ADVERTISED_TARGETS).toBe(interactiveSchema.capabilities.properties.target_ids.maxItems);
+    expect(MAX_MODEL_URL).toBe(interactiveSchema.model_url.maxLength);
   });
 
-  it("caps the advertised targets", () => {
+  it("caps the advertised targets at the schema's limit, in a packet that validates", () => {
+    const maxItems = interactiveSchema.capabilities.properties.target_ids.maxItems;
+    expect(maxItems).toBe(16);
     const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
     const wide = { ...catalogPage, target_ids: ids };
     const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide);
-    expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, MAX_ADVERTISED_TARGETS));
+    expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, maxItems));
+    expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
   });
 
   it("gives no operations when nothing is advertised or the catalog page lists no targets", () => {
@@ -161,17 +190,8 @@ describe("turnTrigger", () => {
 });
 
 describe("the context packet with an interactive's parts", () => {
-  const packetFor = (kind: "user" | "interactive", doc: Record<string, any>) => {
-    const parts = interactiveParts(doc.interactive, page, catalogPage);
-    const { trigger } = turnTrigger(kind, doc);
-    return buildContext({
-      catalog: catalogFixture(), activity, page, lessonId: "https://authoring.concord.org/api/v1/activities/14384.json",
-      doc: { activityId: 14384, pageId: 164319, pageVisitId: "pv-1", activityUrl: "https://authoring.concord.org/sequences/855", ...doc },
-      trace: { clientRequestId: "req-1", investigationId: "inv-1", turn: 1 },
-      between: betweenTurnActivity({ ...newBuffer(), captureEpoch: "epoch-1" }),
-      trigger, interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
-    });
-  };
+  const packetFor = (kind: "user" | "interactive", doc: Record<string, any>) =>
+    contextWith(interactiveParts(doc.interactive, page, catalogPage), doc, turnTrigger(kind, doc).trigger);
 
   it.each<[string, "user" | "interactive", Record<string, any>, string | undefined]>([
     ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }, undefined],
