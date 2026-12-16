@@ -23,6 +23,8 @@ jest.setTimeout(30000);
 const B = "https://authoring.concord.org";
 const FIXTURES = path.join(__dirname, "__fixtures__");
 const PREPARED = JSON.parse(fs.readFileSync(path.join(FIXTURES, "replays/hosted-new-http-0.response.json"), "utf8"));
+const EXAMPLE_04 = JSON.parse(fs.readFileSync(
+  path.join(FIXTURES, "attention/ap-example-attention-04-press-help-tutor-request.json"), "utf8"));
 const EXAMPLE_05 = JSON.parse(fs.readFileSync(
   path.join(FIXTURES, "attention/ap-example-attention-05-press-help-after-edit-tutor-request.json"), "utf8"));
 
@@ -109,6 +111,8 @@ describeEmu("Attention before a tutor request [emulator]", () => {
     expect(uploads()[1].end).toBeLessThanOrEqual(chats()[0].start);
     expect(lastChat().context.unsaved_answers).toBeUndefined();
     expect(lastChat().prompt).toBe("Why does wind matter?");
+    expect(Object.keys(lastChat()).sort()).toEqual([...Object.keys(EXAMPLE_04.tutor_request), "session_id"].sort());
+    expect(Object.keys(lastChat().context).sort()).toEqual(Object.keys(EXAMPLE_04.tutor_request.context).sort());
   });
 
   it("sends the chat after 3 seconds with the answer whose receipt is held, and none once a receipt covers it", async () => {

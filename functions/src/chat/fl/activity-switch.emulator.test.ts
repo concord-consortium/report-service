@@ -1,5 +1,7 @@
 // Runs under `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
 import * as admin from "firebase-admin";
+import * as fs from "fs";
+import * as path from "path";
 
 import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
@@ -7,7 +9,7 @@ import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
 import { SwitchInput, activitySwitch } from "./activity-switch";
 import { createFlClient } from "./client";
-import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { FIXTURES, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { newLeaseBudget } from "./lease";
 import { classFlStateOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
@@ -21,6 +23,8 @@ const A = 14384;
 const B = 14385;
 const PAGE: Record<number, number> = { [A]: 164319, [B]: 164327 };
 const DAY = 86_400_000;
+const EXAMPLE_00 = JSON.parse(fs.readFileSync(
+  path.join(FIXTURES, "attention/ap-example-attention-00-session-lifecycle.json"), "utf8"));
 
 describeEmu("moving between activities [emulator]", () => {
   let db: admin.firestore.Firestore;
@@ -50,6 +54,23 @@ describeEmu("moving between activities [emulator]", () => {
   type Offering = ReturnType<ReturnType<typeof student>["offering"]>;
 
   const routes = () => stub.requests.map(r => r.route);
+  // A close sent for `sessionId` has the method, path, header names and body keys of example 00's call
+  // of its kind, the example's session id in place of the real one.
+  const expectCloseLikeExample = (kind: "end" | "discard", sessionId: string) => {
+    const sent = stub.requests.filter(r => r.route === kind);
+    expect(sent).toHaveLength(1);
+    const calls = kind === "end" ? EXAMPLE_00.calls : EXAMPLE_00.unused_session.calls;
+    const example = calls.find((c: any) => c.request?.path.endsWith(`/${kind}`)).request;
+    const exampleSession = /^\/v1\/sessions\/([^/]+)\//.exec(example.path)![1];
+    expect(sent[0].method).toBe(example.method);
+    expect(sent[0].path).toBe(example.path.replace(exampleSession, sessionId));
+    for (const name of Object.keys(example.headers)) {
+      expect(sent[0].headers[name.toLowerCase()]).toEqual(expect.any(String));
+    }
+    const body = JSON.parse(sent[0].body);
+    expect(Object.keys(body)).toEqual(Object.keys(example.body));
+    expect(body.operation_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  };
   const closesOf = async (classRef: admin.firestore.DocumentReference) => classFlStateOf(await classRef.get()).closes ?? {};
   const currentOf = async (o: Offering) =>
     (await o.parentRef.collection("server").doc("session").get()).get("activityCurrent");
@@ -166,9 +187,11 @@ describeEmu("moving between activities [emulator]", () => {
   });
 
   it("leaves the closes to the wake when the drain hands a waiting turn on", async () => {
-    const o = student().offering("317");
+    const { classRef, offering } = student();
+    const o = offering("317");
     const { deps } = depsFor();
     await user(o, deps, "u1", A);
+    const sessionA = (await recordOf(classRef, o, A))?.sessionId as string;
     stub.requests.length = 0;
     const batch = db.batch();
     batch.set(o.messagesCol.doc("u2"), o.docFor("user", B, PAGE[B]));
@@ -181,6 +204,7 @@ describeEmu("moving between activities [emulator]", () => {
     const wakes = (await db.collection(WAKE_COLLECTION).get()).docs.filter(d => d.get("conversation.offeringId") === "317");
     await handleWake(wakes[0], deps);
     expect(routes()).toEqual(["prepare", "catalog", "chat", "chat", "end"]);
+    expectCloseLikeExample("end", sessionA);
   });
 
   it("sends the closes of a drain that ends on a recorded delivery", async () => {
@@ -196,16 +220,19 @@ describeEmu("moving between activities [emulator]", () => {
     expect(routes()).toEqual(["prepare", "catalog", "chat", "discard"]);
   });
 
-  it("sends a close before the turn when the turn doc leaves enough of AP's wait", async () => {
-    const o = student().offering("305");
+  it("sends a close after the turn, never before it", async () => {
+    const { classRef, offering } = student();
+    const o = offering("305");
     const { deps } = depsFor();
     await log(o, deps, "l1", A);
+    const sessionA = (await recordOf(classRef, o, A))?.sessionId as string;
     stub.requests.length = 0;
 
     await o.messagesCol.doc("u1").set({ ...o.docFor("user", B, PAGE[B]), createdAt: admin.firestore.Timestamp.now() });
     await handleMessageCreate(await o.messagesCol.doc("u1").get(), o.conversation, deps);
 
-    expect(routes()).toEqual(["discard", "prepare", "catalog", "chat"]);
+    expect(routes()).toEqual(["prepare", "catalog", "chat", "discard"]);
+    expectCloseLikeExample("discard", sessionA);
   });
 
   it("prepares a new session on a return within one drain, and closes the first one and the one left", async () => {
@@ -225,6 +252,7 @@ describeEmu("moving between activities [emulator]", () => {
     const discarded = stub.requests.filter(r => r.route === "discard").map(r => r.path);
     expect(discarded).toHaveLength(2);
     const newA = (await recordOf(classRef, o, A))?.sessionId as string;
+    expect(newA).toEqual(expect.any(String));
     expect(discarded.some(p => p.includes(newA))).toBe(false);
     expect(await recordOf(classRef, o, B)).toBeUndefined();
     expect(await closesOf(classRef)).toEqual({});

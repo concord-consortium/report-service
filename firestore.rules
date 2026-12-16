@@ -385,7 +385,7 @@ service cloud.firestore {
         || (d.kind == 'interactive'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatInteractiveKeys()))
                && chatActivityUrlOk(d.activityUrl)
-               && (!('text' in d) || d.text is string)
+               && (!('text' in d) || chatTextOk(d.text))
                && d.replyTo in ['interactive', 'chat']
                && chatIdOk(d.targetId)
                && chatInteractiveMapOk(d.interactive))

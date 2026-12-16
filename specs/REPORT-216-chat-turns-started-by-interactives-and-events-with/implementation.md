@@ -1283,7 +1283,7 @@ Tests (stub): an `answer` doc written before a `user` doc is uploaded before the
 
 **Summary**: the branch compared with every requirement, and gaps closed.
 
-- **Gaps closed.** A refused `/recover`, or a refused resend after `recoverable`, ends the turn as R17's failure with no later check (R17a). A later check answered `suppressed`, by `/recover` or by its resend's receipt, unmarks the request, so `EventCheck` carries the record key and `Idempotency-Key` (R25). `reserveTurn` treats an unused session past its `expires_at` as closed (R24). `beforeTurn`'s uncoded errors are `PROVIDER_ERROR` (R9a). A close refused with a 4xx other than a 409 is dropped rather than kept for every drain. A receipt stores only the safety block's `level`, `source` and `crisis_resources` (R36).
+- **Gaps closed.** A refused `/recover`, or a refused resend after `recoverable`, ends the turn as R17's failure with no later check (R17a). A later check answered `suppressed`, by `/recover` or by its resend's receipt, unmarks the request, so `EventCheck` carries the record key and `Idempotency-Key` (R25). `reserveTurn` treats an unused session past its `expires_at` as closed (R24). `beforeTurn`'s uncoded errors are `PROVIDER_ERROR` (R9a). A close refused with a 4xx other than a 409 is dropped rather than kept for every drain. A receipt stores only the safety block's `level`, `source` and `crisis_resources` (R36). From the final review: an `interactive` doc's text is capped at 4,000 characters (R1); an event turn whose committed reply fails `ap.response.v1` records a later check (R17c); a quiet turn answered but not saved keeps its logs' Attention signals.
 - **As built.** Departures from the requirements, accepted:
   - With no entry's switch on, signals queued under a switched-off entry are never sent and go by their `expireAt` (at most 26 hours) rather than at once, since no batch is built (R37).
   - A batch is built from the oldest queue doc's session; when every signal of that session is expired or switched off they are deleted, and the next drain uploads the next session's.
@@ -1298,6 +1298,8 @@ Tests (stub): an `answer` doc written before a `user` doc is uploaded before the
   - F6's dropped count includes leaves F1 drops as duplicate paths.
   - `WindUpdated` makes `wind_direction` from `data.direction` as well as `angle`.
   - The `model_url` cap counts UTF-16 code units.
+  - Closes are never sent before a turn: the turn's longest run (a whole lease wait, then a whole chat, 72 seconds) leaves no room in the Activity Player's 75-second wait, so closes go after the turn commits and the provider has no `beforeTurn` hook (R25).
+  - An `interactive_id` of the form `__name__`, which Firestore refuses as a field name, starts no event run and is never recorded in `eventRuns`, as an empty one is.
 
 ## Open Questions
 

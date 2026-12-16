@@ -1039,6 +1039,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       ["a completed run with an empty runId", { runId: "" }],
       ["a completed run with no interactive_id", { interactive_id: undefined }],
       ["a completed run with a numeric interactive_id", { interactive_id: 7 }],
+      ["a completed run with a reserved interactive_id", { interactive_id: "__i1__" }],
     ])("does not cut at %s, and settles idle", async (_label, over) => {
       const setup = await learnerSetup("77");
       await setup.messagesCol.doc("A").set(plainLog(setup.owner, BASE + 1));
@@ -1231,6 +1232,49 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
 
       expect(lost).toEqual([expect.objectContaining({ requestId: "req_7", turnAt: BASE + 1, settled: false })]);
+      expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
+    });
+
+    it("settles a dead drain's pending log with a reserved interactive_id without recording its run", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("B").set(eventLog(owner, BASE + 1, "r1", "__i1__"));
+      await messagesCol.doc("C").set(plainLog(owner, BASE + 2));
+      await parentRef.set({
+        delivery: { id: "d-old", messageId: "B", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+      }, { merge: true });
+      const fake = eventProvider(() => ({ reply: null, state: {} }));
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["C"], event: null }]);
+      expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "C" });
+      expect((await sessionOf(parentRef))?.eventRuns).toBeUndefined();
+    });
+
+    it("saves the signals of an event turn's unit when its reply cannot be saved", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner, conversation } = setup;
+      await messagesCol.doc("A").set(plainLog(owner, BASE + 1));
+      await messagesCol.doc("B").set(eventLog(owner, BASE + 2, "r1"));
+      const lostUnits: string[][] = [];
+      const fake = eventProvider(() => ({ reply: { userText: "lost" }, state: {}, replyRecord: { unsaveable: undefined } }), {
+        lostWrites: async (input: any) => {
+          lostUnits.push(input.docs.map((d: any) => d.id));
+          return [{ path: "signals/lost", data: { sources: input.docs.map((d: any) => d.id) } }];
+        },
+      });
+      const process = fake.provider.processTurn;
+      fake.provider.processTurn = async turn => {
+        await turn.markPending("req_9");
+        return process(turn);
+      };
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(lostUnits).toEqual([["A", "B"]]);
+      const classPath = `sources/${conversation.source}/chats/${conversation.uid}/classes/${owner.context_id}`;
+      expect((await db.doc(`${classPath}/signals/lost`).get()).data()).toEqual({ sources: ["A", "B"] });
       expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
     });
 
@@ -1516,25 +1560,6 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(parent.status).toBe("idle");
       expect(parent.error).toBeUndefined();
       expect(parent.errorCode).toBeUndefined();
-    });
-
-    it("settles an uncoded throw before an interactive-surface turn quietly as PROVIDER_ERROR", async () => {
-      const setup = await learnerSetup("77");
-      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
-      const fake = fakeProvider();
-      fake.provider.beforeTurn = async () => {
-        throw new Error("boom");
-      };
-
-      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
-
-      expect(fake.turns).toHaveLength(0);
-      expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
-        userText: null, errorCode: "PROVIDER_ERROR", sourceMessageId: "i1",
-      })]);
-      const parent = (await setup.parentRef.get()).data() as any;
-      expect(parent.lastProcessedMessageId).toBe("i1");
-      expect(parent.status).toBe("idle");
     });
 
     it("settles an interactive-surface turn whose delivery is unconfirmed quietly, not holding the queue", async () => {

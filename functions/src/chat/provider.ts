@@ -152,8 +152,6 @@ export interface TutorProvider {
   // called for each learner doc of a unit, in order, before the unit's provider call, on a conversation
   // routed to this provider or whose session doc has an activityCurrent
   switchActivity?(input: ActivityDoc): Promise<void>;
-  // called before an asked turn's provider call
-  beforeTurn?(turn: ChatTurn): Promise<void>;
   // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
   // or at the delivery fence, and before a hand-off (turnPending)
   atIdle?(input: IdleInput): Promise<void>;

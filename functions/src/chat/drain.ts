@@ -101,13 +101,17 @@ const isQuiet = (unit: ChatUnit) => unit.kind === "interactive" && isQuietDoc(un
 
 const nonEmptyString = (v: unknown): v is string => typeof v === "string" && v !== "";
 
-// The first completed log of a run on an interactive, which starts an event turn. An empty
-// interactive_id could not be an eventRuns key, so such a log never starts one.
+// An interactive_id that can be an eventRuns key: Firestore refuses an empty field name and reserves
+// names of the form __name__.
+const eventRunKeyOk = (v: unknown): v is string => nonEmptyString(v) && !/^__.*__$/.test(v);
+
+// The first completed log of a run on an interactive, which starts an event turn. A log whose
+// interactive_id could not be an eventRuns key never starts one.
 export function startsEvent(doc: MsgSnap, eventRuns: Record<string, string>): boolean {
   const interactiveId = doc.get("interactive_id");
   const runId = doc.get("runId");
   return doc.get("kind") === "log" && doc.get("observation")?.completedRun === true
-    && nonEmptyString(runId) && nonEmptyString(interactiveId) && eventRuns[interactiveId] !== runId;
+    && nonEmptyString(runId) && eventRunKeyOk(interactiveId) && eventRuns[interactiveId] !== runId;
 }
 
 // A doc's createdAt as a Date: the rules allow a timestamp or a number of epoch milliseconds, and
@@ -133,7 +137,7 @@ const eventOf = (doc: MsgSnap): EventTrigger => ({
 
 // The eventRuns entry a log names, when it names a run on an interactive.
 const eventRunOf = (data: Record<string, any>): Record<string, string> | null =>
-  nonEmptyString(data.interactive_id) && nonEmptyString(data.runId) ? { [data.interactive_id]: data.runId } : null;
+  eventRunKeyOk(data.interactive_id) && nonEmptyString(data.runId) ? { [data.interactive_id]: data.runId } : null;
 
 // The allowlisted authoring host a learner doc's activityUrl names, which routes the unit to its
 // assistant entry; undefined when the URL does not parse or names another host.
@@ -276,9 +280,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }, { merge: true });
   };
 
-  // Ends a quiet turn in one batch: an error reply (none for an event turn, which records its run), any
-  // provider state its error carries, the unit's class writes (its Attention signals), the in-flight
-  // delivery and the saved request gone, and the cursor past the doc. The conversation is left to settle idle.
+  // Ends a quiet turn without holding the queue: an error reply (none for an event turn) and the cursor past it.
   const settleQuietly = async (doc: MsgSnap, code: string, saved?: DeliverySession, classWrites?: ClassWrite[]) => {
     const data = doc.data();
     const place = placeOf(conversation, data);
@@ -396,9 +398,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     });
   };
 
-  // The class writes of the unit a dead drain left in flight: the run of pending docs ending at `doc`
-  // that the drain grouped with it.
-  const lostWrites = async (doc: MsgSnap): Promise<ClassWrite[] | undefined> => {
+  // The class writes of a unit whose turn was lost: the unit the caller names, or else the one a dead
+  // drain left in flight, the run of pending docs ending at `doc` that the drain grouped with it.
+  const lostWrites = async (doc: MsgSnap, lost?: { providerId: string; docs: MsgSnap[] }):
+    Promise<ClassWrite[] | undefined> => {
     const place = placeOf(conversation, doc.data());
     const host = activityHost(doc.get("activityUrl"));
     if (!learnerPath || !place || !host) {
@@ -408,19 +411,22 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       index = index ?? await ctx.loadAssistants();
       const assistant = resolveAssistant(index, host, place.activityId);
       const recorded = session.deliveryProvider;
-      const providerId = recorded && recorded.deliveryId === p0.delivery?.id ? recorded.provider : assistant?.provider;
+      const providerId = lost?.providerId
+        ?? (recorded && recorded.deliveryId === p0.delivery?.id ? recorded.provider : assistant?.provider);
       const provider = providerId ? ctx.providers.get(providerId) : null;
       if (!provider?.lostWrites) {
         return undefined;
       }
-      const pending = (await afterCursorQuery(lastSnap).endAt(doc).get()).docs.filter(isPending);
-      const docs: MsgSnap[] = [];
-      for (let i = pending.length - 1; i >= 0 && docs.length < MAX_COALESCED_LOGS; i--) {
-        const d = pending[i];
-        if (d.id !== doc.id && (d.get("kind") !== doc.get("kind") || doc.get("kind") !== "log" || !sameUnit(d, doc))) {
-          break;
+      const docs: MsgSnap[] = lost?.docs ?? [];
+      if (!lost) {
+        const pending = (await afterCursorQuery(lastSnap).endAt(doc).get()).docs.filter(isPending);
+        for (let i = pending.length - 1; i >= 0 && docs.length < MAX_COALESCED_LOGS; i--) {
+          const d = pending[i];
+          if (d.id !== doc.id && (d.get("kind") !== doc.get("kind") || doc.get("kind") !== "log" || !sameUnit(d, doc))) {
+            break;
+          }
+          docs.unshift(d);
         }
-        docs.unshift(d);
       }
       return await provider.lostWrites({ conversation, owner, assistant, activityId: place.activityId, docs });
     } catch (e: any) {
@@ -730,9 +736,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           pendingRecorded = { requestId };
         },
       };
-      if (isAsked(unit) && provider.beforeTurn) {
-        await asProviderError(() => provider.beforeTurn!(turn));
-      }
       const result: TurnResult = unit.kind === "answer" && provider.onAnswers
         ? { reply: null, ...await asProviderError(() => provider.onAnswers!(turn)) }
         : await asProviderError(() => provider.processTurn(turn));
@@ -876,7 +879,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           await lostEvent(ctx.providers.get(turnProviderId), last, lost.requestId);
         }
         if (quiet) {
-          await settleQuietly(last, failure.code);
+          await settleQuietly(last, failure.code, undefined,
+            await lostWrites(last, { providerId: turnProviderId, docs: unit.docs }));
           countTurn(turnProviderId);
           worked = true;
           continue;

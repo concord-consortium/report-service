@@ -14,8 +14,8 @@ type Transaction = admin.firestore.Transaction;
 const { FieldPath, FieldValue } = admin.firestore;
 
 // The learner's ForeverLearning sessions live in the learner class doc's providerState.foreverlearning,
-// one per offering and activity, written only here and in lease.ts, in transactions, never through
-// TurnResult.learnerState, so two conversations of the class cannot overwrite each other.
+// one per offering and activity, never written through TurnResult.learnerState, so two conversations
+// of the class cannot overwrite each other.
 const FIELD = "providerState.foreverlearning";
 export const flPath = (...segments: string[]) => new FieldPath("providerState", "foreverlearning", ...segments);
 

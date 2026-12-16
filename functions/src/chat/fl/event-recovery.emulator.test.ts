@@ -5,7 +5,7 @@ import * as admin from "firebase-admin";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { assistants, editedSse, flHarness, serveActivities } from "./emulator-harness";
 import { EventCheck, classLease, eventChecksOf } from "./event-recovery";
 import { reservationRef } from "./reservation";
 import { FlStub, startFlStub } from "./stub";
@@ -447,6 +447,25 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(await replies(o.messagesCol)).toHaveLength(1);
       expect((await onlyCheck(s.classRef)).checks).toBe(0);
     });
+  });
+
+  it("records the check of an event turn whose committed reply fails ap.response.v1", async () => {
+    const s = student();
+    const o = s.offering("444");
+    const { deps } = depsFor(events);
+    stub.script("chat", { sseText: editedSse("replays/hosted-new-http-1.sse", p => {
+      delete p.delivery;
+    }) });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    const sent = bodyOf(chats()[0]);
+    expect(await onlyCheck(s.classRef)).toMatchObject({
+      requestId: "req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95", sessionId: sent.session_id,
+      binding: { page_visit_id: sent.context.activity_context.page_visit_id },
+    });
+    expect(await replies(o.messagesCol)).toHaveLength(0);
+    expect((await o.parentRef.get()).get("status")).toBe("idle");
   });
 
   describe("through the drain", () => {

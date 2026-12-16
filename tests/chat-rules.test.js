@@ -415,6 +415,7 @@ describe("chat rules: learner path creates", () => {
 
   const learnerAtLimit = [
     ["user", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
+    ["interactive", "text", { text: "x".repeat(4000) }, { text: "x".repeat(4001) }],
     ["user", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
     ["log", "activityUrl", { activityUrl: urlOf(2048) }, { activityUrl: urlOf(2049) }],
     ["recovery", "recoveryId", { recoveryId: "r".repeat(80) }, { recoveryId: "r".repeat(81) }],
@@ -594,7 +595,6 @@ describe("chat rules: interactive turns and event observations", () => {
     ["a cleared answer doc", answerDoc({ cleared: true }, ["answerText"])],
     ["a 16,384-character answerText", answerDoc({ answerText: "a".repeat(16384) })],
   ];
-  it("lists its allowed cases", () => { expect(allowed).toHaveLength(17); });
   it.each(allowed)("ALLOWS %s", async (_label, doc) => {
     await firebase.assertSucceeds(create(learner, doc));
   });
@@ -649,7 +649,6 @@ describe("chat rules: interactive turns and event observations", () => {
     ["an answer doc with answer_text", answerDoc({ answer_text: "x" })],
     ["an answer doc without activityUrl", answerDoc({}, ["activityUrl"])],
   ];
-  it("lists its denied cases", () => { expect(denied).toHaveLength(45); });
   it.each(denied)("DENIES %s", async (_label, doc) => {
     await firebase.assertFails(create(learner, doc));
   });

@@ -24,7 +24,7 @@ import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploa
 import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
-  AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
+  FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
   FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
@@ -43,7 +43,7 @@ import { Signal, activityOpened, signalsForDoc } from "./attention-signals";
 import {
   AnswerFields, Restore, answerHash, answerSignal, atOrBefore, questionEmbeds, restoreRead, restoredSignals,
 } from "./attention-answers";
-import { toReply } from "./reply";
+import { ReplyParts, toReply } from "./reply";
 import {
   Reservation, discardUnsent, noteRequestId, renewKey, replaceReservation, reservationRef, reserve,
 } from "./reservation";
@@ -807,7 +807,20 @@ export function createForeverLearningProvider({
 
     const collected = answer;
     const pageVisitId = String(turn.unit.docs[0].get("pageVisitId") ?? "");
-    const { reply, record, accepted, packet } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
+    let parts: ReplyParts;
+    try {
+      parts = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
+    } catch (e) {
+      // A committed reply with no receipt holds automatic help for the page visit until a check releases it.
+      if (event) {
+        await recordCheck(classRef, checkFromRequest(reservation.bodyJson, collected.requestId, sessionId, started,
+          reservation.key, turn.conversation.parentPath, reservation.recordKey)).catch(err => {
+          console.warn(`[fl] event recovery ${turn.conversation.parentPath}: the check was not recorded: ${err?.message ?? err}`);
+        });
+      }
+      throw e;
+    }
+    const { reply, record, accepted, packet } = parts;
     // A no_reply is silent, so it carries no directives.
     if (packet.disposition === "reply") {
       const mapped = mapDirectives(packet.directives ?? [], advertisedBy(JSON.parse(reservation.bodyJson).context?.interactive_context));
@@ -980,17 +993,6 @@ export function createForeverLearningProvider({
     }
   };
 
-  // Closes go before a turn only when they still leave the turn its whole budget inside AP's wait.
-  const beforeTurn = async (turn: ChatTurn) => {
-    const classRef = classOf(turn.conversation, turn.owner);
-    const closes = Object.keys(classFlStateOf(await classRef.get()).closes ?? {}).length;
-    const left = createdAtDate(turn.unit.docs[0].get("createdAt")).getTime() + AP_REPLY_TIMEOUT_MS - Date.now();
-    const slack = left - FL_TURN_BUDGET_MS - closes * FL_REQUEST_TIMEOUT_MS;
-    if (closes > 0 && slack >= 0) {
-      await sendCloses(classRef, client, { deadline: Date.now() + slack }, closeWaits(classRef));
-    }
-  };
-
   // The conversation's due checks of unsettled event turns, one after another inside `deadline`.
   const runDueChecks = async (classRef: DocumentReference, conversation: string, deadline: number) => {
     const snap = await classRef.get();
@@ -1046,7 +1048,6 @@ export function createForeverLearningProvider({
     processTurn,
     recover,
     switchActivity,
-    beforeTurn,
     atIdle,
     lostEvent,
     lostWrites,
