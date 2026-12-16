@@ -2,7 +2,9 @@ import * as admin from "firebase-admin";
 
 import { FlClient } from "./client";
 import { LeaseBudget } from "./lease";
-import { FirstUpload, addClose, classFlStateOf, isOpen, needsClose, openActivitySession, recordKeyOf } from "./session";
+import {
+  FirstUpload, addClose, classFlStateOf, flPath, isOpen, isStale, needsClose, openActivitySession, recordKeyOf,
+} from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 
@@ -13,6 +15,7 @@ export interface SwitchInput {
   owner: Record<string, any>;
   kind: string;
   activityId: string;
+  pageId: string;
   client: FlClient;
   userId: string;
   budget: LeaseBudget;
@@ -22,17 +25,23 @@ export interface SwitchInput {
   routed: boolean;
   // queues the first upload of a session prepared for the doc
   firstUpload?: FirstUpload;
+  // queues the saved answers again for a current session whose stored answers have grown old
+  reread?: FirstUpload;
 }
 
 // Moves the conversation's current activity for one learner doc, recording a close for the session it
 // leaves, and prepares the doc's activity's session when no student waits on the doc: a log, or an
 // answer in the current activity. An answer never moves the current activity. Openness is read against
 // the current activity from before the doc, so a return to an activity whose stored answers have grown
-// old replaces its session. A user or interactive doc's session is opened by its turn.
+// old replaces its session. A user or interactive doc's session is opened by its turn. A log from another
+// page of the current activity whose stored answers have grown old reads its saved answers again; a
+// tutor request does so itself.
 export async function activitySwitch(input: SwitchInput): Promise<void> {
-  const { classRef, sessionDocRef, owner, kind, activityId, client, userId, budget, retentionDays, routed, firstUpload } = input;
+  const {
+    classRef, sessionDocRef, owner, kind, activityId, pageId, client, userId, budget, retentionDays, routed, firstUpload,
+  } = input;
   const recordKey = recordKeyOf(owner, activityId);
-  const { prepare } = await classRef.firestore.runTransaction(async tx => {
+  const { prepare, reread } = await classRef.firestore.runTransaction(async tx => {
     const classSnap = await tx.get(classRef);
     const sessionSnap = await tx.get(sessionDocRef);
     const state = classFlStateOf(classSnap);
@@ -42,6 +51,10 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
     const record = state.activities?.[recordKey];
     const open = isOpen(record, state, now, { current: wasCurrent, retentionDays });
     const sessions = sessionSnap.get("providerState.foreverlearning.sessions") ?? {};
+    const pageMoved = kind !== "answer" && open && record?.lastPageId !== pageId;
+    if (pageMoved) {
+      tx.update(classRef, flPath("activities", recordKey, "lastPageId"), pageId);
+    }
     const leftKeys: string[] = [];
     if (kind !== "answer" && !wasCurrent) {
       if (previous !== undefined) {
@@ -66,10 +79,39 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
         } } } : {}),
       }, { merge: true });
     }
-    return { prepare: routed && !open && (kind === "log" || (kind === "answer" && wasCurrent)) };
+    return {
+      prepare: routed && !open && (kind === "log" || (kind === "answer" && wasCurrent)),
+      reread: routed && kind === "log" && pageMoved && wasCurrent && record && isStale(record, now, retentionDays)
+        ? record.sessionId : undefined,
+    };
   });
   if (prepare) {
     await openActivitySession(classRef, client, userId, recordKey, budget, { current: true, retentionDays, firstUpload },
       Infinity);
   }
+  if (reread && input.reread) {
+    await rereadAnswers(classRef, recordKey, reread, retentionDays, input.reread);
+  }
+}
+
+// Queues the saved answers again as restored, and counts the stored answers' age from this read, unless
+// the session was replaced or read again meanwhile. A failed read is left to the next page change.
+async function rereadAnswers(classRef: DocumentReference, recordKey: string, sessionId: string, retentionDays: number,
+                             reread: FirstUpload): Promise<void> {
+  const write = await reread(sessionId).catch(e => {
+    console.warn(`[fl] saved answers of session ${sessionId} not read again: ${e?.message ?? e}`);
+    return undefined;
+  });
+  if (!write) {
+    return;
+  }
+  await classRef.firestore.runTransaction(async tx => {
+    const record = classFlStateOf(await tx.get(classRef)).activities?.[recordKey];
+    if (record?.sessionId !== sessionId || !isStale(record, Date.now(), retentionDays)) {
+      return;
+    }
+    const { restoredAt } = write(tx);
+    tx.update(classRef, flPath("activities", recordKey, "firstUploadAt"), Date.now(),
+      ...restoredAt ? [flPath("activities", recordKey, "restoredAt"), restoredAt] : []);
+  });
 }

@@ -18,6 +18,8 @@ export interface QueuedSignal {
   signal: Signal;
   // the log docs the signal stands for
   sources: string[];
+  // an answer_saved's whole answer, hashed
+  hash?: string;
 }
 
 export interface AttentionSwitches { logs: boolean; state: boolean }
@@ -31,6 +33,8 @@ export const attentionOn = (switches: AttentionSwitches) => switches.logs || swi
 
 const part = (value: unknown) => encodeURIComponent(String(value));
 
+export const answerQueueId = (sessionId: string, questionId: string) => `answer:${part(sessionId)}:${part(questionId)}`;
+
 // A later setting change of one interactive's setting, or a later save of one question, replaces the
 // waiting signal.
 export function queueId(sessionId: string, signal: Signal): string {
@@ -38,17 +42,17 @@ export function queueId(sessionId: string, signal: Signal): string {
     return `setting:${part(sessionId)}:${part(signal.fields.interactive_id)}:${part(signal.fields.setting)}`;
   }
   if (signal.type === "answer_saved") {
-    return `answer:${part(sessionId)}:${part(signal.fields.question_id)}`;
+    return answerQueueId(sessionId, String(signal.fields.question_id));
   }
   return `${part(sessionId)}:${part(signal.eventId)}`;
 }
 
-const QUEUE_FIELDS = ["activityId", "sessionId", "entryId", "signal", "sources", "at", "expireAt"];
+const QUEUE_FIELDS = ["activityId", "sessionId", "entryId", "signal", "sources", "answerHash", "at", "expireAt"];
 
 // Where a signal is queued: its activity's session, and the assistant entry whose switches let it.
 export interface QueuePlace { activityId: string; sessionId: string; entryId: string }
 
-function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sources }: QueuedSignal) {
+function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sources, hash }: QueuedSignal) {
   const at = Date.parse(signal.occurredAt);
   return {
     activityId,
@@ -56,6 +60,7 @@ function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sour
     entryId,
     signal,
     sources: sources.length > 0 ? admin.firestore.FieldValue.arrayUnion(...sources) : [],
+    answerHash: hash ?? null,
     at,
     expireAt: admin.firestore.Timestamp.fromMillis(at + QUEUE_TTL_MS),
   };

@@ -19,7 +19,8 @@ import {
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
 import { activitySwitch } from "./activity-switch";
-import { cachedCatalog } from "./catalog";
+import { AssistantEntry } from "../assistants";
+import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity } from "./client";
 import {
   AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
@@ -34,18 +35,22 @@ import {
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext, placeIds, turnPlace } from "./packet";
 import {
-  QueuedSignal, attentionOn, attentionSwitches, memoryOf, memoryWrite, queueInTransaction, queueWrites,
+  ATTENTION_QUEUE, QueuePlace, QueuedSignal, answerQueueId, attentionOn, attentionSwitches, memoryOf, memoryWrite, queueInTransaction,
+  queueWrites,
 } from "./attention-queue";
 import { activityOpened, signalsForDoc } from "./attention-signals";
+import {
+  AnswerFields, Restore, answerHash, answerSignal, atOrBefore, questionEmbeds, restoreRead, restoredSignals,
+} from "./attention-answers";
 import { toReply } from "./reply";
 import {
   Reservation, discardUnsent, noteRequestId, renewKey, replaceReservation, reservationRef, reserve,
 } from "./reservation";
 import {
-  FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
+  ActivitySession, FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
   unmarkTutorRequest,
 } from "./session";
-import { CatalogIds, StagingIdMap } from "./staging-map";
+import { CatalogIds, StagingIdMap, catalogTaskId } from "./staging-map";
 import { validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -89,6 +94,7 @@ const OFFERED: Record<string, string> = {
 // The docs of one unit, with what their signals are queued under.
 interface AttentionUnit {
   assistant: ChatTurn["assistant"];
+  source: string;
   owner: Record<string, any>;
   activityId: string;
   docs: ChatTurn["unit"]["docs"];
@@ -108,14 +114,14 @@ export function createForeverLearningProvider({
   client, db, newBudget = newLeaseBudget, loadStagingMap, retentionDays = FL_ATTENTION_RETENTION_DAYS_DEFAULT,
   memoryKeySet = false,
 }: FlProviderDeps): TutorProvider {
-  // The catalog ids of a learner doc's place, or undefined when its activityUrl or the staging map refuses it.
-  const docIds = async (doc: Record<string, any>, activityId: string) => {
+  // A learner doc's lesson and catalog ids, or undefined when its activityUrl or the staging map refuses it.
+  const docPlace = async (doc: Record<string, any>, activityId: string) => {
     const stagingMap = await loadStagingMap();
     try {
       const lessonId = resolveActivityUrl({
         activityUrl: String(doc.activityUrl), messageActivityId: String(doc.activityId), paramActivityId: activityId,
       });
-      return placeIds(stagingMap, doc, lessonId);
+      return { lessonId, stagingMap, ids: placeIds(stagingMap, doc, lessonId) };
     } catch (e) {
       if (e instanceof PermanentUnitError) {
         return undefined;
@@ -123,29 +129,148 @@ export function createForeverLearningProvider({
       throw e;
     }
   };
+  type DocPlace = NonNullable<Awaited<ReturnType<typeof docPlace>>>;
 
-  // A session's activity_opened, dated just before the doc that opens it so it goes first.
-  const openedSignal = (sessionId: string, ids: CatalogIds, doc: Record<string, any>): QueuedSignal =>
-    ({ signal: activityOpened(sessionId, ids, 0, new Date(createdAtDate(doc.createdAt).getTime() - 1)), sources: [] });
+  // The catalog task id of a question on a page of the doc's activity, when the session's catalog lists it.
+  const taskOf = (place: DocPlace, doc: Record<string, any>, pageId: string, refId: string, catalog: ApCatalog) => {
+    const task = catalogTaskId(place.stagingMap,
+      { lessonId: place.lessonId, activityId: String(doc.activityId), pageId }, refId);
+    try {
+      const ids = placeIds(place.stagingMap, { ...doc, pageId }, place.lessonId);
+      return task === undefined ? undefined : catalogPlace(catalog, ids.activityId, ids.pageId, task).taskId;
+    } catch (e) {
+      return undefined;
+    }
+  };
 
-  // The callback that queues a new session's activity_opened, or undefined when the entry has Attention off
-  // or its ids cannot be had now, which leaves it to the next unit.
-  const firstUploadFor = async (classRef: DocumentReference, assistant: ChatTurn["assistant"],
-                                doc: Record<string, any>, activityId: string): Promise<FirstUpload | undefined> => {
+  // Work no student waits on waits for the lease no longer than one request takes.
+  const shortBudget = (): LeaseBudget => ({ deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) });
+  const queuePlaceOf = (unit: Omit<AttentionUnit, "docs">, assistant: AssistantEntry, sessionId: string): QueuePlace =>
+    ({ activityId: unit.activityId, sessionId, entryId: assistant.id });
+  const catalogFor = (classRef: DocumentReference, userId: string, sessionId: string, budget = shortBudget()) =>
+    cachedCatalog(sessionId,
+      () => withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
+
+  // The doc's activity's saved answers, as a restore read finds them.
+  const restoreFor = async (place: DocPlace, unit: Omit<AttentionUnit, "docs">, doc: Record<string, any>,
+                            readCatalog: () => Promise<ApCatalog>): Promise<Restore> => {
+    const activity = await getActivityResource(place.lessonId);
+    const catalog = await readCatalog();
+    return restoreRead({
+      db, source: unit.source, owner: unit.owner, activity, pageIds: unit.assistant?.pageIds,
+      taskOf: (pageId, refId) => taskOf(place, doc, pageId, refId, catalog),
+    });
+  };
+
+  // A session's first upload: activity_opened, dated just before the doc that opens it so it goes first,
+  // then with saved answers on each answer the restore read finds. Undefined when the doc's place is refused.
+  const firstSignals = async (sessionId: string, unit: Omit<AttentionUnit, "docs">, doc: Record<string, any>,
+                              readCatalog: () => Promise<ApCatalog>) => {
+    const place = await docPlace(doc, unit.activityId);
+    if (!place || !unit.assistant) {
+      return undefined;
+    }
+    const restore = attentionSwitches(unit.assistant, memoryKeySet).state
+      ? await restoreFor(place, unit, doc, readCatalog) : undefined;
+    const restored = restore ? restoredSignals(sessionId, restore) : [];
+    const opened = activityOpened(sessionId, place.ids, restored.length, new Date(createdAtDate(doc.createdAt).getTime() - 1));
+    return { queued: [{ signal: opened, sources: [] }, ...restored] as QueuedSignal[], restoredAt: restore?.restoredAt };
+  };
+
+  // The hook that builds a new session's first upload under the preparation's lease, or undefined when
+  // the entry has Attention off. Anything it cannot build is left to the unit's commit.
+  const firstUploadFor = (classRef: DocumentReference, unit: Omit<AttentionUnit, "docs">, doc: Record<string, any>,
+                          userId: string): FirstUpload | undefined => {
+    const assistant = unit.assistant;
     if (!assistant || !attentionOn(attentionSwitches(assistant, memoryKeySet))) {
       return undefined;
     }
-    const ids = await docIds(doc, activityId).catch(e => {
-      console.warn(`[fl] activity_opened left to a later unit: ${e?.message ?? e}`);
+    return async sessionId => {
+      const first = await firstSignals(sessionId, unit, doc,
+        () => cachedCatalog(sessionId, () => client.catalog(userId, sessionId)));
+      if (!first) {
+        return undefined;
+      }
+      return tx => {
+        queueInTransaction(tx, classRef, queuePlaceOf(unit, assistant, sessionId), first.queued);
+        return { restoredAt: first.restoredAt };
+      };
+    };
+  };
+
+  // The hook that queues a current session's saved answers again as restored, with saved answers on.
+  const rereadFor = (classRef: DocumentReference, unit: Omit<AttentionUnit, "docs">, doc: Record<string, any>,
+                     userId: string): FirstUpload | undefined => {
+    const assistant = unit.assistant;
+    if (!assistant || !attentionSwitches(assistant, memoryKeySet).state) {
       return undefined;
-    });
-    return ids && ((tx, sessionId) => queueInTransaction(tx, classRef, { activityId, sessionId, entryId: assistant.id },
-      [openedSignal(sessionId, ids, doc)]));
+    }
+    return async sessionId => {
+      const place = await docPlace(doc, unit.activityId);
+      if (!place) {
+        return undefined;
+      }
+      const restore = await restoreFor(place, unit, doc, () => catalogFor(classRef, userId, sessionId));
+      return tx => {
+        queueInTransaction(tx, classRef, queuePlaceOf(unit, assistant, sessionId), restoredSignals(sessionId, restore));
+        return { restoredAt: restore.restoredAt };
+      };
+    };
+  };
+
+  // The newest whole-answer hash the backend holds for a question of the session: its waiting signal's,
+  // else the last a receipt covered.
+  const heldHash = async (classRef: DocumentReference, sessionId: string, questionId: string,
+                          record: ActivitySession): Promise<string | undefined> => {
+    const waiting = await classRef.collection(ATTENTION_QUEUE).doc(answerQueueId(sessionId, questionId)).get();
+    const hash = waiting.get("answerHash");
+    return typeof hash === "string" ? hash : record.uploaded?.[questionId];
+  };
+
+  // The unit's forwarded answers as signals, each skipped when the restore read already saw its save or
+  // the backend holds its text, the latest of several saves of one question kept.
+  const answerSignals = async (unit: AttentionUnit, classRef: DocumentReference, record: ActivitySession,
+                               sessionId: string, restoredAt: admin.firestore.Timestamp | undefined,
+                               userId: string): Promise<QueuedSignal[]> => {
+    const held = new Map<string, string>();
+    const pageIds = unit.assistant?.pageIds;
+    const queued: QueuedSignal[] = [];
+    for (const d of unit.docs) {
+      const data = d.data();
+      if (data.kind !== "answer") {
+        continue;
+      }
+      if (pageIds && pageIds.length > 0 && !pageIds.includes(Number(data.pageId))) {
+        console.log(`[fl] answer ${d.id} is on page ${data.pageId}, which the entry leaves out`);
+        continue;
+      }
+      if (restoredAt && data.createdAt instanceof admin.firestore.Timestamp && atOrBefore(data.createdAt, restoredAt)) {
+        continue;
+      }
+      const place = await docPlace(data, unit.activityId);
+      const embed = place && questionEmbeds(await getActivityResource(place.lessonId), pageIds).get(String(data.refId));
+      const questionId = place && embed?.pageId === String(data.pageId)
+        && taskOf(place, data, embed.pageId, String(data.refId), await catalogFor(classRef, userId, sessionId));
+      if (!questionId) {
+        console.log(`[fl] answer ${d.id} names no question of a supported type that the catalog lists on its page`);
+        continue;
+      }
+      const fields: AnswerFields = data.cleared === true || typeof data.answerText !== "string" || data.answerText === ""
+        ? { cleared: true } : { answerText: data.answerText, cleared: false };
+      const hash = answerHash(fields);
+      const newest = held.has(questionId) ? held.get(questionId) : await heldHash(classRef, sessionId, questionId, record);
+      if (newest === hash) {
+        continue;
+      }
+      held.set(questionId, hash);
+      queued.push(answerSignal(d.id, createdAtDate(data.createdAt), questionId, fields));
+    }
+    return queued;
   };
 
   // The unit's signals queued on its activity's session, and the signal memory they leave, for the
-  // drain to commit with its cursor. A session prepared without its activity_opened, as before Attention
-  // was switched on, gets it here.
+  // drain to commit with its cursor. A session whose first upload was not queued at its preparation gets
+  // it here.
   const attentionWrites = async (unit: AttentionUnit, classRef: DocumentReference): Promise<ClassWrite[]> => {
     const switches = attentionSwitches(unit.assistant, memoryKeySet);
     if (!unit.assistant || !attentionOn(switches)) {
@@ -158,12 +283,20 @@ export function createForeverLearningProvider({
     if (!isOpen(record, state, Date.now(), { current: true, retentionDays })) {
       return [];
     }
-    const place = { activityId: unit.activityId, sessionId: record.sessionId, entryId: unit.assistant.id };
+    const place = queuePlaceOf(unit, unit.assistant, record.sessionId);
     const writes: ClassWrite[] = [];
-    const first = unit.docs[0].data();
-    const firstIds = record.firstUploadQueued ? undefined : await docIds(first, unit.activityId);
-    if (firstIds) {
-      writes.push(...queueWrites(place, [openedSignal(record.sessionId, firstIds, first)]), firstUploadQueuedWrite(recordKey));
+    const userId = String(snap.get("learnerId"));
+    const sessionId = record.sessionId;
+    let restoredAt = record.restoredAt;
+    if (!record.firstUploadQueued) {
+      const first = await firstSignals(sessionId, unit, unit.docs[0].data(), () => catalogFor(classRef, userId, sessionId));
+      if (first) {
+        writes.push(...queueWrites(place, first.queued), firstUploadQueuedWrite(recordKey, first.restoredAt));
+        restoredAt = first.restoredAt ?? restoredAt;
+      }
+    }
+    if (switches.state) {
+      writes.push(...queueWrites(place, await answerSignals(unit, classRef, record, sessionId, restoredAt, userId)));
     }
     if (!switches.logs) {
       return writes;
@@ -171,11 +304,11 @@ export function createForeverLearningProvider({
     let memory = memoryOf(snap, recordKey);
     const queued: QueuedSignal[] = [];
     for (const d of unit.docs) {
-      const ids = await docIds(d.data(), unit.activityId);
-      if (!ids) {
+      const docAt = await docPlace(d.data(), unit.activityId);
+      if (!docAt) {
         continue;
       }
-      const out = signalsForDoc(d.data(), d.id, ids, memory);
+      const out = signalsForDoc(d.data(), d.id, docAt.ids, memory);
       memory = out.memory;
       queued.push(...out.signals.map(signal => ({ signal, sources: signal.type === "page_opened" ? [] : [d.id] })));
     }
@@ -188,12 +321,20 @@ export function createForeverLearningProvider({
       console.warn(`[fl] Attention signals of ${unit.docs[0].id} dropped: ${e?.message ?? e}`);
       return [];
     });
-  const unitOf = (turn: ChatTurn): AttentionUnit =>
-    ({ assistant: turn.assistant, owner: turn.owner, activityId: turn.activityId, docs: turn.unit.docs });
+  const unitOf = (turn: ChatTurn): AttentionUnit => ({
+    assistant: turn.assistant, source: turn.conversation.source, owner: turn.owner, activityId: turn.activityId,
+    docs: turn.unit.docs,
+  });
 
   const lostWrites = async ({ conversation, ...unit }: LostUnit): Promise<ClassWrite[]> => {
     const classRef = learnerRef(db, conversation, unit.owner);
-    return classRef ? safeAttentionWrites(unit, classRef) : [];
+    return classRef ? safeAttentionWrites({ ...unit, source: conversation.source }, classRef) : [];
+  };
+
+  // An answer unit commits as a log unit does: a failure building its signals drops them.
+  const onAnswers = async (turn: ChatTurn) => {
+    const classRef = learnerRef(db, turn.conversation, turn.owner);
+    return { state: turn.state, classWrites: classRef ? await safeAttentionWrites(unitOf(turn), classRef) : [] };
   };
 
   // A refused session is closed only when its status says so. A status check that gets no answer, or
@@ -242,8 +383,7 @@ export function createForeverLearningProvider({
     });
     const activity = await getActivityResource(lessonId);
     const page = findPage(activity, turn.pageKey);
-    const catalog = await cachedCatalog(sessionId,
-      () => withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
+    const catalog = await catalogFor(classRef, userId, sessionId, budget);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
     const parts = interactiveParts(doc.interactive, page, place.place.page);
@@ -300,7 +440,7 @@ export function createForeverLearningProvider({
     const sourceIds = turn.unit.docs.map(d => d.id);
     await discardUnsent(ref, sourceIds);
     const turnKey = recordKeyOf(turn.owner, turn.activityId);
-    const firstUpload = await firstUploadFor(classRef, turn.assistant, turn.unit.docs[0].data(), turn.activityId);
+    const firstUpload = firstUploadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId);
     const started = Date.now();
     const limit = started + (event ? FL_EVENT_TURN_DEADLINE_MS : FL_TURN_BUDGET_MS);
     const onRequestId = (id: string) => noteRequestId(ref, id);
@@ -730,11 +870,14 @@ export function createForeverLearningProvider({
     const recent = Date.now() - (prepareFailedAt.get(recordKey) ?? -Infinity) < FL_PREPARE_RETRY_MS;
     try {
       const classRef = classOf(conversation, owner);
+      const attentionAt = { assistant: assistant ?? null, source: conversation.source, owner, activityId };
       await activitySwitch({
         classRef, sessionDocRef: sessionRef(db.doc(conversation.parentPath)), owner,
-        firstUpload: routed ? await firstUploadFor(classRef, assistant ?? null, doc.data(), activityId) : undefined,
+        firstUpload: routed ? firstUploadFor(classRef, attentionAt, doc.data(), learnerId) : undefined,
+        reread: routed ? rereadFor(classRef, attentionAt, doc.data(), learnerId) : undefined,
+        pageId: String(doc.get("pageId")),
         kind, activityId, client, userId: learnerId, retentionDays, routed: routed && !recent,
-        budget: turnDoc ? newBudget() : { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) },
+        budget: turnDoc ? newBudget() : shortBudget(),
       });
     } catch (e: any) {
       if (turnDoc) {
@@ -803,5 +946,6 @@ export function createForeverLearningProvider({
     atIdle,
     lostEvent,
     lostWrites,
+    onAnswers,
   };
 }

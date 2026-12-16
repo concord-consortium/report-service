@@ -5,7 +5,7 @@ import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { activitySwitch } from "./activity-switch";
+import { SwitchInput, activitySwitch } from "./activity-switch";
 import { createFlClient } from "./client";
 import { assistants, flHarness, serveActivities } from "./emulator-harness";
 import { newLeaseBudget } from "./lease";
@@ -355,10 +355,12 @@ describeEmu("moving between activities [emulator]", () => {
 
   describe("activitySwitch", () => {
     const switchFor = (o: Offering, classRef: admin.firestore.DocumentReference, kind: string, activityId: number,
-                       routed = true) =>
+                       routed = true, extra: Partial<SwitchInput> = {}) =>
       activitySwitch({
+        ...extra,
         classRef, sessionDocRef: o.parentRef.collection("server").doc("session"), owner: o.owner, kind,
-        activityId: String(activityId), userId: "ap-1", budget: newLeaseBudget(), retentionDays: 30, routed,
+        activityId: String(activityId), pageId: extra.pageId ?? "1", userId: "ap-1", budget: newLeaseBudget(),
+        retentionDays: 30, routed,
         client: createFlClient({ baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test" }),
       });
     const seeded = async (offeringId: string, current?: number, activities: Record<string, unknown> = {}) => {
@@ -370,6 +372,95 @@ describeEmu("moving between activities [emulator]", () => {
       }
       return { o, classRef };
     };
+
+    describe("re-reading a current session's saved answers", () => {
+      const stale = () => ({ sessionId: "a", preparedAt: Date.now() - 28 * 86_400_000, lastPageId: "7" });
+      const rereads: string[] = [];
+      const reread = () => async (sessionId: string) => {
+        rereads.push(sessionId);
+        return () => ({ restoredAt: admin.firestore.Timestamp.fromMillis(2) });
+      };
+      beforeEach(() => {
+        rereads.length = 0;
+      });
+
+      it("runs for a log from another page and counts the stored answers' age from it", async () => {
+        const { o, classRef } = await seeded("323", A, { [`323:${A}`]: stale() });
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "8", reread: reread() });
+
+        expect(rereads).toEqual(["a"]);
+        const record = await recordOf(classRef, o, A);
+        expect((record?.restoredAt as unknown as admin.firestore.Timestamp).toMillis()).toBe(2);
+        expect(record?.firstUploadAt).toBeGreaterThan(Date.now() - 60_000);
+        expect(record?.lastPageId).toBe("8");
+        expect(routes()).toEqual([]);
+      });
+
+      it("does not run for a session whose stored answers are not old yet", async () => {
+        const { o, classRef } = await seeded("326", A, {
+          [`326:${A}`]: { sessionId: "a", preparedAt: Date.now(), lastPageId: "7" },
+        });
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "8", reread: reread() });
+
+        expect(rereads).toEqual([]);
+        expect((await recordOf(classRef, o, A))?.lastPageId).toBe("8");
+      });
+
+      it("does not run for a log from the page last seen, or for a typed doc", async () => {
+        const { o, classRef } = await seeded("324", A, { [`324:${A}`]: stale() });
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "7", reread: reread() });
+        await switchFor(o, classRef, "user", A, true, { pageId: "8", reread: reread() });
+
+        expect(rereads).toEqual([]);
+        expect((await recordOf(classRef, o, A))?.restoredAt).toBeUndefined();
+      });
+
+      it("leaves a failed read to the next page change", async () => {
+        const { o, classRef } = await seeded("327", A, { [`327:${A}`]: stale() });
+        const failing = async () => {
+          throw new Error("catalog unavailable");
+        };
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "8", reread: failing });
+
+        const record = await recordOf(classRef, o, A);
+        expect(record?.lastPageId).toBe("8");
+        expect(record?.restoredAt).toBeUndefined();
+        expect(record?.firstUploadAt).toBeUndefined();
+      });
+
+      it("writes nothing when the answers were read again meanwhile", async () => {
+        const { o, classRef } = await seeded("328", A, { [`328:${A}`]: stale() });
+        const readMeanwhile = async (sessionId: string) => {
+          await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities", `328:${A}`,
+            "firstUploadAt"), Date.now());
+          return reread()(sessionId);
+        };
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "8", reread: readMeanwhile });
+
+        expect((await recordOf(classRef, o, A))?.restoredAt).toBeUndefined();
+      });
+
+      it("writes nothing when the session is replaced while its answers are read", async () => {
+        const { o, classRef } = await seeded("325", A, { [`325:${A}`]: stale() });
+        const replacing = async (sessionId: string) => {
+          await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities", `325:${A}`,
+            "sessionId"), "b");
+          return reread()(sessionId);
+        };
+
+        await switchFor(o, classRef, "log", A, true, { pageId: "8", reread: replacing });
+
+        const record = await recordOf(classRef, o, A);
+        expect(record?.sessionId).toBe("b");
+        expect(record?.restoredAt).toBeUndefined();
+        expect(record?.firstUploadAt).toBeUndefined();
+      });
+    });
 
     it("records no close and prepares nothing for an answer in an activity that is not current", async () => {
       const { o, classRef } = await seeded("320", A, { [`320:${A}`]: { sessionId: "a", preparedAt: Date.now() } });

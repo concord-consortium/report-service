@@ -3,6 +3,7 @@ import * as admin from "firebase-admin";
 
 import type { ClassWrite } from "../provider";
 import { FlClient, FlRequestError, Prepared, isRefusal } from "./client";
+import { FETCH_TIMEOUT_MS } from "../fetch-activity";
 import { FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { LeaseBudget, newLeaseBudget, withClassLease } from "./lease";
 
@@ -15,7 +16,7 @@ const { FieldPath, FieldValue } = admin.firestore;
 // one per offering and activity, written only here and in lease.ts, in transactions, never through
 // TurnResult.learnerState, so two conversations of the class cannot overwrite each other.
 const FIELD = "providerState.foreverlearning";
-const flPath = (...segments: string[]) => new FieldPath("providerState", "foreverlearning", ...segments);
+export const flPath = (...segments: string[]) => new FieldPath("providerState", "foreverlearning", ...segments);
 
 export interface ActivitySession {
   sessionId?: string;
@@ -29,6 +30,12 @@ export interface ActivitySession {
   firstUploadAt?: number;
   // the session's first Attention signals are queued
   firstUploadQueued?: boolean;
+  // the server time of the latest restore read of the saved answers
+  restoredAt?: admin.firestore.Timestamp;
+  // the page of the last doc other than an answer while the session was open
+  lastPageId?: string;
+  // the hash of the last answer text a receipt covered, by question
+  uploaded?: Record<string, string>;
   // the Idempotency-Keys of tutor requests that still count, each added before its request is sent
   tutorRequests?: string[];
   // the event ids (eventId of the log doc id) of logs whose Attention signals ForeverLearning accepted
@@ -52,9 +59,13 @@ export interface ClassFlState {
   closes?: Record<string, PendingClose>;
 }
 
-export const firstUploadQueuedWrite = (recordKey: string): ClassWrite => ({
-  path: "", data: { providerState: { foreverlearning: { activities: { [recordKey]: { firstUploadQueued: true } } } } },
-  mergeFields: [flPath("activities", recordKey, "firstUploadQueued")],
+export const firstUploadQueuedWrite = (recordKey: string, restoredAt?: admin.firestore.Timestamp): ClassWrite => ({
+  path: "",
+  data: { providerState: { foreverlearning: { activities: { [recordKey]: {
+    firstUploadQueued: true, ...restoredAt ? { restoredAt } : {},
+  } } } } },
+  mergeFields: [flPath("activities", recordKey, "firstUploadQueued"),
+    ...restoredAt ? [flPath("activities", recordKey, "restoredAt")] : []],
 });
 
 export const classFlStateOf = (snap: DocumentSnapshot): ClassFlState => snap.get(FIELD) ?? {};
@@ -99,7 +110,11 @@ export interface Openness {
   firstUpload?: FirstUpload;
 }
 
-export type FirstUpload = (tx: Transaction, sessionId: string) => void;
+// Reads what a session's first upload, or a re-read of its saved answers, carries, and gives the write
+// that queues it, or undefined when it cannot be built now and is left to a later doc.
+export type FirstUpload = (sessionId: string) => Promise<FirstUploadWrite | undefined>;
+// Queues the signals in the caller's transaction, and gives the record's restoredAt.
+export type FirstUploadWrite = (tx: Transaction) => { restoredAt?: admin.firestore.Timestamp };
 
 export function isOpen(record: ActivitySession | undefined, state: ClassFlState, now: number,
                        { current, retentionDays }: Openness): record is ActivitySession & { sessionId: string } {
@@ -166,8 +181,9 @@ export async function openActivitySession(classRef: DocumentReference, client: F
   if (isOpen(known, first, Date.now(), openness)) {
     return known.sessionId;
   }
-  // A preparation makes at most four calls: a prepare, a discard and two more prepares.
-  return withClassLease(classRef, "lease", 4 * FL_REQUEST_TIMEOUT_MS, budget, async () => {
+  // A preparation makes at most four calls (a prepare, a discard and two more prepares), then its first
+  // upload's activity fetch and catalog call.
+  return withClassLease(classRef, "lease", 5 * FL_REQUEST_TIMEOUT_MS + FETCH_TIMEOUT_MS, budget, async () => {
     let retriedLimit = false;
     let retriedClosed = false;
     for (;;) {
@@ -213,6 +229,10 @@ export async function openActivitySession(classRef: DocumentReference, client: F
         retriedClosed = true;
         continue;
       }
+      const firstUpload = openness.firstUpload && await openness.firstUpload(prepared.sessionId).catch(e => {
+        console.warn(`[fl] first upload of session ${prepared.sessionId} left to the unit's commit: ${e?.message ?? e}`);
+        return undefined;
+      });
       return db.runTransaction(async tx => {
         const state = classFlStateOf(await tx.get(classRef));
         const record = state.activities?.[recordKey];
@@ -229,9 +249,12 @@ export async function openActivitySession(classRef: DocumentReference, client: F
         if (prepared.expiresAt) {
           fresh.expiresAt = prepared.expiresAt;
         }
-        if (openness.firstUpload) {
-          openness.firstUpload(tx, prepared.sessionId);
+        if (firstUpload) {
+          const { restoredAt } = firstUpload(tx);
           fresh.firstUploadQueued = true;
+          if (restoredAt) {
+            fresh.restoredAt = restoredAt;
+          }
         }
         tx.update(classRef, flPath("activities", recordKey), fresh);
         return prepared.sessionId;
