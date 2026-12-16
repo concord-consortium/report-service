@@ -563,6 +563,12 @@
       "indexes": []
     },
     {
+      "collectionGroup": "attentionReceipts",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "answers_async",
       "fieldPath": "updated",
       "ttl": false,

@@ -8,7 +8,7 @@ import { Signal } from "./attention-signals";
 import { FlClient, UploadAnswer } from "./client";
 import {
   FL_REQUEST_TIMEOUT_MS, FL_SIGNAL_MAX_AGE_MS, FL_SIGNAL_TTL_MS, FL_UPLOAD_MIN_CALL_MS, FL_UPLOAD_REFUSED_MS,
-  FL_UPLOAD_SPACING_MS,
+  FL_UPLOAD_SPACING_MS, FL_SAFETY_RECEIPT_TTL_MS,
 } from "./constants";
 import { withClassLease } from "./lease";
 import { MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, unsavedBytes } from "./validate";
@@ -287,7 +287,7 @@ function applyReceipt(tx: Transaction, classRef: DocumentReference, snap: Docume
   if (dropped.size > 0) {
     console.log(`[fl] Attention batch ${batch.batchId}: ${[...dropped.values()].join(", ")} dropped`);
   }
-  if (body.safety) {
+  if (body.safety && body.safety.level !== "unknown") {
     if (body.safety.level === "critical") {
       console.error(`[fl] Attention batch ${batch.batchId} has a critical safety level (${body.request_id})`);
     }
@@ -296,6 +296,7 @@ function applyReceipt(tx: Transaction, classRef: DocumentReference, snap: Docume
       requestId: body.request_id ?? null,
       safety: { level: level ?? null, source: source ?? null, crisis_resources: crisis_resources ?? null },
       sessionId: batch.sessionId, at: now,
+      expireAt: admin.firestore.Timestamp.fromMillis(now + FL_SAFETY_RECEIPT_TTL_MS),
     });
   }
 }

@@ -695,7 +695,8 @@ describeEmu("Attention uploads [emulator]", () => {
     await upload(s);
 
     const receipts = (await s.classRef.collection(ATTENTION_RECEIPTS).get()).docs.map(d => d.data());
-    expect(receipts).toEqual([{ requestId: "req_safety", safety, sessionId, at: t }]);
+    expect(receipts).toEqual([{ requestId: "req_safety", safety, sessionId, at: t,
+      expireAt: admin.firestore.Timestamp.fromMillis(t + 90 * 24 * 3_600_000) }]);
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("critical"));
   });
 
@@ -710,7 +711,20 @@ describeEmu("Attention uploads [emulator]", () => {
     const receipts = (await s.classRef.collection(ATTENTION_RECEIPTS).get()).docs.map(d => d.data());
     expect(receipts).toEqual([{
       requestId: "req_safety", safety: { level: "elevated", source: "screen", crisis_resources: null }, sessionId, at: t,
+      expireAt: admin.firestore.Timestamp.fromMillis(t + 90 * 24 * 3_600_000),
     }]);
+  });
+
+  it("records no receipt for an unknown safety level", async () => {
+    const { s, sessionId, o } = await started("718c");
+    await queueAnswers(s, o, sessionId, ["fine"]);
+    stub.script("attention", { body: { accepted: 1, dropped_fields: 0, dropped_events: [], duplicate: false,
+      safety: { level: "unknown", source: null, crisis_resources: null }, request_id: "req_unknown" }, status: 202 });
+
+    await upload(s);
+
+    expect((await s.classRef.collection(ATTENTION_RECEIPTS).get()).size).toBe(0);
+    expect(await batchesOf(s)).toHaveLength(0);
   });
 
   it("sends one batch for two uploads at once", async () => {

@@ -1104,7 +1104,7 @@ Tests: one per row of R31's table, from a log doc shaped as AP-156's C4 log with
 
 **Files affected**:
 - `functions/src/chat/fl/attention-queue.ts` (new) and `attention-queue.emulator.test.ts`.
-- `firestore.indexes.json`: two `fieldOverrides` entries, `{"collectionGroup": "attentionQueue", "fieldPath": "expireAt", "ttl": true, "indexes": []}` and the same for `attentionBatches`, so the TTL policies deploy with the indexes (the file already declares `ttl: false` overrides) and no single-field index is kept on a field only TTL reads.
+- `firestore.indexes.json`: three `fieldOverrides` entries, `{"collectionGroup": "attentionQueue", "fieldPath": "expireAt", "ttl": true, "indexes": []}` and the same for `attentionBatches` and `attentionReceipts`, so the TTL policies deploy with the indexes (the file already declares `ttl: false` overrides) and no single-field index is kept on a field only TTL reads.
 - `functions/src/chat/fl/provider.ts`: a log unit's signals (the signals step) returned as the unit's `classWrites`; a new session's `activity_opened` written by the first upload's own transaction (the saved answers step).
 
 **Estimated diff size**: ~200 lines (about 80 of code)
@@ -1192,7 +1192,7 @@ State, under the class doc:
 - `providerState.foreverlearning.attention`: `{streamEpoch, seq, lastUploadAt?, skipUntil?, refused?}`. `streamEpoch` is a UUID created with the student's first upload; `skipUntil` is set by a `429` (`Retry-After`) or a refusal (5 minutes), and `refused` marks a refusal's; both are cleared when the next batch is prepared.
 - `providerState.foreverlearning.uploadLease`: taken with `withClassLease(classRef, "uploadLease", …)` (the sessions step's field parameter). `streamEpoch`, `seq`, `lastUploadAt`, `skipUntil` and the saved batch change only in that lease's transactions.
 - `.../attentionBatches/{batchId}`: the one saved batch, `{batchId, sessionId, bodyBytes, key, keysUsed, signals (each with its seq), expireAt}`, written before the first send, `expireAt` its oldest signal's time plus `FL_SIGNAL_TTL_MS`, with the same TTL policy as the queue. Building it moves its signals out of the queue in the same transaction.
-- `.../attentionReceipts/{batchId}`: `{requestId, safety, sessionId, at}`, written only when the receipt's `safety` is not `null` (R36); `accepted`, `dropped_events`, `dropped_fields` and `duplicate` are acted on and logged, never stored.
+- `.../attentionReceipts/{batchId}`: `{requestId, safety, sessionId, at, expireAt}`, written only when the receipt's `safety` is not `null` and its level is not `unknown`, with `expireAt` 90 days on and a TTL policy on the collection (R36); `accepted`, `dropped_events`, `dropped_fields` and `duplicate` are acted on and logged, never stored.
 
 `uploadOnce(classRef, {deadline})`, one HTTP request at most:
 1. Under the upload lease (its wait cut to `deadline`): return without sending when `skipUntil` is in the future, or `lastUploadAt` is less than `FL_UPLOAD_SPACING_MS` ago. When the lease cannot be had by `deadline`, `withClassLease` throws `ChatTurnError("SESSION_BUSY")`; `uploadOnce` catches it and returns without sending, so it never reaches the turn: inside REPORT-214's send path that error becomes the turn's own `SESSION_BUSY` delivery (`fl/provider.ts`, `busy`). Test: with the upload lease held past the deadline, a typed turn goes out with `unsaved_answers` and no delivery is recorded.

@@ -35,6 +35,8 @@ export const FL_UPLOAD_SPACING_MS = 5_000;
 export const FL_SIGNAL_MAX_AGE_MS = 24 * 3_600_000;
 export const FL_SIGNAL_TTL_MS = FL_SIGNAL_MAX_AGE_MS + 2 * 3_600_000;
 export const FL_UPLOAD_REFUSED_MS = 5 * 60_000;
+// how long a recorded Attention safety level is kept
+export const FL_SAFETY_RECEIPT_TTL_MS = 90 * 24 * 3_600_000;
 // The least time before its deadline an upload is started with; with less left it waits for a later one.
 export const FL_UPLOAD_MIN_CALL_MS = 1_000;
 // The releases whose sessions take a tutor request's unsaved_answers; any other refuses the request.
