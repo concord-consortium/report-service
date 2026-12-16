@@ -8,7 +8,7 @@ import { SessionDoc } from "./session";
 type QueryDocumentSnapshot = admin.firestore.QueryDocumentSnapshot;
 
 export interface ChatUnit {
-  kind: "user" | "log";
+  kind: "user" | "log" | "interactive" | "answer";
   docs: QueryDocumentSnapshot[];
 }
 
@@ -109,6 +109,8 @@ export interface TutorProvider {
   // absent: no cap below the drain's own turn limit
   readonly maxTurnsPerDrain?: number;
   processTurn(turn: ChatTurn): Promise<TurnResult>;
+  // called for an answer unit in place of processTurn; absent: the unit only advances the cursor
+  onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs">>;
   // called by the drain, under the lock
   recover(req: RecoveryRequest): Promise<RecoveryResult>;
 }

@@ -12,7 +12,9 @@ export type ChatErrorCode =
   | "SESSION_BUSY"
   | "PROVIDER_ERROR"
   | "PROVIDER_UNAVAILABLE"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  // written only on an assistant doc, never on the parent
+  | "TEXT_REQUIRED";
 
 // A failed turn that a retry may fix: the drain propagates it and leaves the cursor in place.
 export class ChatTurnError extends Error {

@@ -5,6 +5,7 @@ import {
   FETCH_TIMEOUT_MS,
   resolveActivityUrl,
   defaultActivityUrl,
+  unitActivityUrl,
   parseActivityResource,
   fetchWithGuards,
   getActivityResource,
@@ -16,6 +17,31 @@ import { PermanentUnitError } from "./permanent-error";
 describe("FETCH_TIMEOUT_MS", () => {
   it("is exported as a timeout in milliseconds, for scripts/seed-chat-assistants.js", () => {
     expect(FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(1000);
+  });
+});
+
+describe("unitActivityUrl", () => {
+  const doc = (data: Record<string, unknown>) => ({ get: (k: string) => data[k] });
+  const STAGING = "authoring.lara.staging.concord.org";
+
+  it("fetches from the doc's own allowlisted host, whatever the default", () => {
+    expect(unitActivityUrl(doc({ activityUrl: "https://authoring.concord.org/activities/9", activityId: 9 }), "9", STAGING))
+      .toBe("https://authoring.concord.org/api/v1/activities/9.json");
+  });
+
+  it.each<[string, Record<string, unknown>]>([["no activityUrl", {}], ["an empty activityUrl", { activityUrl: "" }]])(
+    "falls back to the default host for a doc with %s", (_label, data) => {
+      expect(unitActivityUrl(doc(data), "9", STAGING)).toBe(`https://${STAGING}/api/v1/activities/9.json`);
+    });
+
+  it("checks a doc with no activityId against the given activity", () => {
+    expect(unitActivityUrl(doc({ activityUrl: `https://${STAGING}/activities/9` }), "9"))
+      .toBe(`https://${STAGING}/api/v1/activities/9.json`);
+  });
+
+  it("refuses a doc whose activityId is another activity's", () => {
+    expect(() => unitActivityUrl(doc({ activityUrl: "https://authoring.concord.org/activities/9", activityId: 8 }), "9"))
+      .toThrow(PermanentUnitError);
   });
 });
 

@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 
 import { assemblePageContext, renderPageContext, OrientationHints } from "./chat-context";
 import { isLearnerConversation } from "./conversation";
-import { defaultActivityUrl, getActivityResource, resolveActivityUrl } from "./fetch-activity";
+import { getActivityResource, unitActivityUrl } from "./fetch-activity";
 import { findPage } from "./find-page";
 import {
   createOpenAIClient, createConversation, installDeveloperPrompt, createTutorResponse, TutorInputMessage,
@@ -61,7 +61,7 @@ const promptTitle = (title: unknown) =>
   typeof title === "string" ? title.slice(0, MAX_PROMPT_TITLE_CHARS) : undefined;
 const promptPosition = (n: unknown) => (Number.isInteger(n) ? (n as number) : undefined);
 
-// display-only orientation hints off the user message (undefined for a log-only turn).
+// display-only orientation hints off a user or interactive doc (undefined for a log-only turn).
 function orientationHints(data: any): OrientationHints {
   return {
     sequenceTitle: promptTitle(data?.sequenceTitle),
@@ -76,16 +76,7 @@ function orientationHints(data: any): OrientationHints {
 async function composePageSystemPrompt(
   turn: ChatTurn, userData: any, genericText: string, defaultAuthoringHost?: string
 ): Promise<string> {
-  // A doc's activityUrl is validated before it is fetched; a doc with none fetches from the default authoring host.
-  const docData = turn.unit.docs[0].data();
-  const safeUrl = docData?.activityUrl
-    ? resolveActivityUrl({
-        activityUrl: String(docData.activityUrl),
-        messageActivityId: String(docData.activityId ?? turn.activityId),
-        paramActivityId: turn.activityId,
-      })
-    : defaultActivityUrl(turn.activityId, defaultAuthoringHost);
-  const activity = await getActivityResource(safeUrl);
+  const activity = await getActivityResource(unitActivityUrl(turn.unit.docs[0], turn.activityId, defaultAuthoringHost));
   const page = findPage(activity, turn.pageKey);
   const pageCtx = assemblePageContext(activity, page, orientationHints(userData ?? {}));
   const pageText = renderPageContext(pageCtx);
@@ -114,27 +105,33 @@ export function createOpenAIProvider(args: {
   return {
     recover: noDeliveryRecovery,
     async processTurn(turn: ChatTurn): Promise<TurnResult> {
+      const asked = turn.unit.kind === "user" || turn.unit.kind === "interactive";
+      const askedData = asked ? turn.unit.docs[0].data() : undefined;
+      const rawText = String(askedData?.text ?? "");
+      const askedText = turn.unit.kind === "interactive" ? rawText.trim() : rawText;
+      if (turn.unit.kind === "interactive" && askedText === "") {
+        return { reply: { userText: null, errorCode: "TEXT_REQUIRED" }, state: turn.state };
+      }
       // Keyed by activity and page: page ids can repeat across a sequence's activities.
       const key = `${turn.activityId}/${turn.pageKey}`;
       const pages = (turn.state.pages ?? {}) as Record<string, OpenAIPageState>;
       const saved: Partial<OpenAIPageState> = pages[key] ?? legacyState(turn);
-      const userData = turn.unit.kind === "user" ? turn.unit.docs[0].data() : undefined;
 
       let conversationId = saved.conversationId;
       if (!conversationId) {
         conversationId = await createConversation(openai);
       }
       if (!saved.promptInstalled) {
-        const prompt = await composePageSystemPrompt(turn, userData, genericText, defaultAuthoringHost);
+        const prompt = await composePageSystemPrompt(turn, askedData, genericText, defaultAuthoringHost);
         await installDeveloperPrompt(openai, conversationId, prompt);
       }
-      const input: TutorInputMessage[] = turn.unit.kind === "user"
-        ? [{ role: "user", content: String(userData?.text ?? "") }]
+      const input: TutorInputMessage[] = asked
+        ? [{ role: "user", content: askedText }]
         : [{ role: "developer", content: buildLogBatchEnvelope(turn.unit.docs) }];
       const { userText } = await createTutorResponse(openai, { model, conversationId, input });
 
       return {
-        reply: turn.unit.kind === "user" ? { userText } : null,
+        reply: asked ? { userText } : null,
         state: { ...turn.state, pages: { ...pages, [key]: { conversationId, promptInstalled: true } } },
       };
     },

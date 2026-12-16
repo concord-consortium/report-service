@@ -63,6 +63,16 @@ export function resolveActivityUrl(params: {
   return `https://${u.hostname}/api/v1/activities/${encodeURIComponent(paramActivityId)}.json`;
 }
 
+// The activity URL a unit fetches: its first doc's own activityUrl, whatever its kind. Logs from older
+// Activity Player builds carry none; only those fall back to the project's authoring host.
+export function unitActivityUrl(doc: { get(field: string): any }, activityId: string, defaultHost?: string): string {
+  const activityUrl = doc.get("activityUrl");
+  if (typeof activityUrl === "string" && activityUrl !== "") {
+    return resolveActivityUrl({ activityUrl, messageActivityId: String(doc.get("activityId") ?? activityId), paramActivityId: activityId });
+  }
+  return defaultActivityUrl(activityId, defaultHost);
+}
+
 // The canonical fetch URL for the default authoring host, for the log-first path where no user
 // message (and so no client activityUrl) exists yet. There is no client-controlled input here and no
 // SSRF surface: `host` comes from server-side config (the AUTHORING_HOST param, per-project), and is

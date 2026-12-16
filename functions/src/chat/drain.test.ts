@@ -10,8 +10,10 @@ import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
 import { clearActivityCache } from "./fetch-activity";
+import { DeliveryFailure } from "./fl/errors";
 import { handleMessageCreate } from "./handle-create";
 import { buildLogBatchEnvelope, createOpenAIProvider } from "./openai-provider";
+import { PermanentUnitError } from "./permanent-error";
 import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
 import { stubActivityFetch } from "./test-helpers";
 
@@ -56,6 +58,25 @@ describe("extractUnit (coalescing)", () => {
     it("stops a log run at a doc that is not the owner's", () => {
       expect(idsOf([doc("l1", "log", 1, 11), doc("l2", "log", 1, 11, "2")])).toEqual(["l1"]);
     });
+  });
+
+  it("returns a lone interactive doc as its own unit", () => {
+    const u = extractUnit([fakeSnap("i1", "interactive"), fakeSnap("i2", "interactive")]);
+    expect(u.kind).toBe("interactive");
+    expect(u.docs.map(d => d.id)).toEqual(["i1"]);
+  });
+
+  it("makes a run of answers a unit of its own kind, cut at a log on either side", () => {
+    const pending = [fakeSnap("l1", "log"), fakeSnap("a1", "answer"), fakeSnap("a2", "answer"), fakeSnap("l2", "log")];
+    const units = [];
+    for (let rest = pending; rest.length > 0;) {
+      const u = extractUnit(rest);
+      units.push({ kind: u.kind, ids: u.docs.map(d => d.id) });
+      rest = rest.slice(u.docs.length || rest.length);
+    }
+    expect(units).toEqual([
+      { kind: "log", ids: ["l1"] }, { kind: "answer", ids: ["a1", "a2"] }, { kind: "log", ids: ["l2"] },
+    ]);
   });
 
   it("caps a coalesced log run at MAX_COALESCED_LOGS (20) — overflow drains next turn", () => {
@@ -840,5 +861,416 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     await parentRef.set({ run_key: "anon-run-0123456789", status: "idle" });
     expect(await acquireLock(parentRef, { run_key: "x" }, () => false)).toBe(false);
     expect((await parentRef.get()).data()).toEqual({ run_key: "anon-run-0123456789", status: "idle" });
+  });
+  describe("interactive turns, answer units and quiet failures", () => {
+    const interactive = (owner: any, at: number, over: Record<string, any> = {}) => ({
+      ...learnerUser(owner, 5, 1, at), kind: "interactive", text: "why?", replyTo: "interactive",
+      interactiveId: "hazbot", ...over,
+    });
+    const answer = (owner: any, at: number, refId: string) => ({
+      ...learnerLog(owner, 5, 1, at), kind: "answer", refId, cleared: false, answerText: "my answer",
+    });
+    const wakesFor = async (uid: string) => (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === uid);
+    const docsOfKind = async (messagesCol: any, kind: string) =>
+      (await messagesCol.where("kind", "==", kind).get()).docs;
+    const capped = (p: TutorProvider) => createProviderRegistry({ fake: () => ({ ...p, maxTurnsPerDrain: 1 }) });
+
+    it("answers an interactive doc in order between user docs and logs, with its text and replyTo", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner } = setup;
+      await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+      await messagesCol.doc("l1").set(learnerLog(owner, 5, 1, BASE + 2));
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 3, { replyTo: "chat" }));
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 4));
+      const fake = fakeProvider(turn => ({
+        reply: turn.unit.kind === "log" ? null : { userText: `re ${turn.unit.docs[0].id}` }, state: {},
+      }));
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      expect(fake.turns.map(t => [t.unit.kind, t.unit.docs[0].id])).toEqual([
+        ["user", "u1"], ["log", "l1"], ["interactive", "i1"], ["user", "u2"],
+      ]);
+      expect(fake.turns[2].unit.docs[0].get("text")).toBe("why?");
+      expect(fake.turns[2].unit.docs[0].get("replyTo")).toBe("chat");
+      const replies = (await messagesCol.where("kind", "==", "assistant").orderBy("createdAt").get()).docs
+        .map((d: any) => [d.get("sourceMessageId"), d.get("userText")]);
+      expect(replies).toEqual([["u1", "re u1"], ["i1", "re i1"], ["u2", "re u2"]]);
+    });
+
+    it("writes a reply's tours and errorCode on its assistant doc", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      const tour = { interactiveId: "sim", directiveId: "d1", basis: null, order: 0, steps: [] };
+      const fake = fakeProvider(() => ({ reply: { userText: null, errorCode: "TEXT_REQUIRED", tours: [tour as any] }, state: {} }));
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      const [reply] = await assistantDocs(setup.messagesCol);
+      expect(reply).toMatchObject({ userText: null, errorCode: "TEXT_REQUIRED", tours: [tour], sourceMessageId: "i1" });
+    });
+
+    it("answers a textless interactive doc TEXT_REQUIRED on OpenAI with no call, and a padded one with a reply", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      const { text: _text, ...textless } = interactive(owner, BASE + 1);
+      await messagesCol.doc("i1").set(textless);
+      const openai = makeFakeOpenAI();
+      const providers = createProviderRegistry({
+        openai: () => createOpenAIProvider({ openai: openai as any, model: "m", genericText: "generic" }),
+      });
+
+      await processAndDrain(learnerCtx(setup, providers));
+
+      expect(openai.calls).toEqual({ responses: 0, conversations: 0, items: 0 });
+      expect(await assistantDocs(messagesCol)).toEqual([expect.objectContaining({
+        kind: "assistant", userText: null, errorCode: "TEXT_REQUIRED", sourceMessageId: "i1",
+      })]);
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent.status).toBe("idle");
+      expect(parent.errorCode).toBeUndefined();
+
+      await parentRef.set({ status: "generating" }, { merge: true });
+      await messagesCol.doc("i2").set(interactive(owner, BASE + 2, { text: "  why?  " }));
+      const restore = stubActivityFetch({ 5: [1] });
+      try {
+        await processAndDrain(learnerCtx(setup, providers));
+      } finally {
+        restore();
+      }
+      expect(openai.calls.responses).toBe(1);
+      expect((await assistantDocs(messagesCol)).find((r: any) => r.sourceMessageId === "i2"))
+        .toMatchObject({ userText: "a hint" });
+    });
+
+    it.each(["interactive", "answer"])("drains a created %s doc from the create trigger", async kind => {
+      const setup = await learnerSetup("77");
+      await setup.parentRef.set({ status: "idle", lockedAt: admin.firestore.FieldValue.delete() }, { merge: true });
+      const doc = kind === "interactive" ? interactive(setup.owner, BASE + 1) : answer(setup.owner, BASE + 1, "q1");
+      await setup.messagesCol.doc("d1").set(doc);
+      const fake = fakeProvider();
+      fake.provider.onAnswers = async () => ({ state: {} });
+
+      await handleMessageCreate(await setup.messagesCol.doc("d1").get(), setup.conversation, {
+        providers: () => createProviderRegistry({ fake: () => fake.provider }),
+        loadAssistants: async () => indexAssistants(entryDoc("fake", 5)),
+      });
+
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "d1" });
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(kind === "interactive" ? 1 : 0);
+    });
+
+    it("counts an interactive unit toward the turn cap", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner, conversation } = setup;
+      await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 2, { replyTo: "chat" }));
+      const fake = fakeProvider();
+      const ctx = learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5));
+
+      await processAndDrain(ctx);
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+      expect(await wakesFor(conversation.uid as string)).toHaveLength(1);
+
+      await processAndDrain(ctx);
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1", "i1"]);
+    });
+
+    it("settles a failed delivery on an interactive-surface turn with an error reply, not a held queue", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner, conversation } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1));
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+      await parentRef.collection("server").doc("request").set({ requestId: "req_1", sourceIds: ["i1"] });
+      const fake = fakeProvider(() => ({ reply: { userText: "ok" }, state: {} }));
+      const process = fake.provider.processTurn;
+      fake.provider.processTurn = async turn => {
+        if (turn.unit.kind === "interactive") {
+          await turn.markPending("req_1");
+          throw new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST", "req_1");
+        }
+        return process(turn);
+      };
+      const ctx = learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5));
+
+      await processAndDrain(ctx);
+
+      const [reply] = await assistantDocs(messagesCol);
+      expect(reply).toMatchObject({
+        kind: "assistant", userText: null, errorCode: "DEVELOPER_INVALID_REQUEST", sourceMessageId: "i1",
+        activityId: 5, pageId: 1, platform_user_id: "1234",
+      });
+      expect(reply.createdAt).toBeInstanceOf(admin.firestore.Timestamp);
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent.delivery).toBeUndefined();
+      expect(parent.error).toBeUndefined();
+      expect(parent.lastProcessedMessageId).toBe("i1");
+      expect((await parentRef.collection("server").doc("request").get()).exists).toBe(false);
+      expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(0);
+      expect(await wakesFor(conversation.uid as string)).toHaveLength(1);
+
+      await processAndDrain(ctx);
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u2"]);
+      expect((await assistantDocs(messagesCol)).map((r: any) => r.sourceMessageId).sort()).toEqual(["i1", "u2"]);
+      expect((await parentRef.get()).get("status")).toBe("idle");
+    });
+
+    it("records a failed delivery on a chat-surface interactive turn as a student's turn", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1, { replyTo: "chat" }));
+      const fake = fakeProvider(() => {
+        throw new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST", "req_1");
+      });
+
+      await expect(processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }),
+        entryDoc("fake", 5)))).rejects.toThrow();
+
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent.delivery).toMatchObject({ messageId: "i1", state: "failed", code: "DEVELOPER_INVALID_REQUEST" });
+      expect(parent.status).toBe("error");
+      expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(1);
+      expect(await assistantDocs(messagesCol)).toHaveLength(0);
+    });
+
+    it.each<[string, () => Error, string]>([
+      ["a permanent error", () => new PermanentUnitError("bad context", "CONTEXT_INVALID"), "CONTEXT_INVALID"],
+      ["a transient error", () => new ChatTurnError("PROVIDER_ERROR", "upstream"), "PROVIDER_ERROR"],
+      ["an uncoded throw", () => new Error("boom"), "PROVIDER_ERROR"],
+    ])("settles %s on an interactive-surface turn quietly and answers the next doc", async (_l, error, code) => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await parentRef.set({ error: "an earlier skip", errorCode: "PAGE_NOT_FOUND" }, { merge: true });
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1));
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+      const fake = fakeProvider(turn => {
+        if (turn.unit.kind === "interactive") {
+          throw error();
+        }
+        return { reply: { userText: "ok" }, state: {} };
+      });
+      const ctx = learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5));
+
+      await processAndDrain(ctx);
+      const settled = (await parentRef.get()).data() as any;
+      expect(settled.lastProcessedMessageId).toBe("i1");
+      expect(settled.error).toBe("an earlier skip");
+      expect((await assistantDocs(messagesCol))[0]).toMatchObject({ userText: null, errorCode: code, sourceMessageId: "i1" });
+
+      await processAndDrain(ctx);
+      const parent = (await parentRef.get()).data() as any;
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["i1", "u2"]);
+      expect(parent.status).toBe("idle");
+      expect(parent.error).toBeUndefined();
+      expect(parent.errorCode).toBeUndefined();
+    });
+
+    it("settles an interactive-surface turn quietly when it cannot be routed", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1, { pageId: 2 }));
+      const fake = fakeProvider();
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5, [1])));
+
+      expect(fake.turns).toHaveLength(0);
+      expect(await assistantDocs(messagesCol)).toEqual([expect.objectContaining({
+        userText: null, errorCode: "PAGE_NOT_ENABLED", sourceMessageId: "i1", activityId: 5, pageId: 2,
+      })]);
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent).toMatchObject({ status: "idle", lastProcessedMessageId: "i1" });
+      expect(parent.error).toBeUndefined();
+    });
+
+    it("settles an OpenAI rejection on an interactive-surface turn as PROVIDER_ERROR", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      const openai = makeFakeOpenAI();
+      openai.responses.create = async () => { throw new Error("503 upstream unavailable"); };
+      const providers = createProviderRegistry({
+        openai: () => createOpenAIProvider({ openai: openai as any, model: "m", genericText: "generic" }),
+      });
+      const restore = stubActivityFetch({ 5: [1] });
+      try {
+        await processAndDrain(learnerCtx(setup, providers));
+      } finally {
+        restore();
+      }
+      expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
+        userText: null, errorCode: "PROVIDER_ERROR", sourceMessageId: "i1",
+      })]);
+      const parent = (await setup.parentRef.get()).data() as any;
+      expect(parent.status).toBe("idle");
+      expect(parent.error).toBeUndefined();
+    });
+
+    it("settles an interactive-surface turn quietly when its reply cannot be saved", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      const fake = fakeProvider(() => ({ reply: { userText: "lost" }, state: {}, replyRecord: { unsaveable: undefined } }));
+      const process = fake.provider.processTurn;
+      fake.provider.processTurn = async turn => {
+        await turn.markPending("req_9");
+        return process(turn);
+      };
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
+        userText: null, errorCode: "DELIVERY_UNCONFIRMED", sourceMessageId: "i1",
+      })]);
+      const parent = (await setup.parentRef.get()).data() as any;
+      expect(parent.delivery).toBeUndefined();
+      expect(parent.status).toBe("idle");
+      expect(await docsOfKind(setup.messagesCol, "delivery")).toHaveLength(0);
+    });
+
+    it("settles a dead drain's pending interactive-surface turn quietly, leaving its controls stale", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1));
+      await messagesCol.doc("r1").set({
+        ...owner, kind: "recovery", action: "retry", recoveryId: "d-old", createdAt: ts(BASE + 2),
+        activityId: 5, pageId: 1, pageVisitId: "pv",
+      });
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 3));
+      await parentRef.set({
+        delivery: { id: "d-old", messageId: "i1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+      }, { merge: true });
+      const fake = fakeProvider();
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      expect((await messagesCol.doc("r1").get()).get("disposition")).toBe("stale_or_invalid");
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u2"]);
+      const replies = await assistantDocs(messagesCol);
+      expect(replies.find((r: any) => r.sourceMessageId === "i1"))
+        .toMatchObject({ userText: null, errorCode: "DELIVERY_UNCONFIRMED" });
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent.delivery).toBeUndefined();
+      expect(parent.status).toBe("idle");
+      expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(0);
+    });
+
+    it("resends a retried chat-surface interactive doc through the provider that sent it", async () => {
+      const run = async (doc: Record<string, any>) => {
+        const setup = await learnerSetup("77");
+        await setup.messagesCol.doc("m1").set(doc.kind === "user" ? learnerUser(setup.owner, 5, 1, BASE + 1) : doc);
+        await setup.parentRef.collection("server").doc("session").set({ resend: { messageId: "m1", provider: "fake" } });
+        const fake = fakeProvider();
+        const openai = fakeProvider();
+        await processAndDrain(learnerCtx(setup,
+          createProviderRegistry({ fake: () => fake.provider, openai: () => openai.provider })));
+        return { fake: fake.turns.length, openai: openai.turns.length };
+      };
+      const owner = learnerOwner("77");
+      expect(await run(interactive(owner, BASE + 1, { replyTo: "chat" }))).toEqual({ fake: 1, openai: 0 });
+      expect(await run({ kind: "user" })).toEqual({ fake: 1, openai: 0 });
+    });
+
+    it("steps over an answer unit with no onAnswers without counting a provider turn or loading the learner", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("a1").set(answer(setup.owner, BASE + 1, "q1"));
+      const fake = fakeProvider();
+      await db.doc(`sources/s/chats/${setup.uid}/classes/class-a`).set({
+        owner: { platform_id: PLATFORM, platform_user_id: "9999", context_id: "class-a" }, learnerId: "ap-other",
+      });
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      const parent = (await setup.parentRef.get()).data() as any;
+      expect(parent).toMatchObject({ status: "idle", lastProcessedMessageId: "a1" });
+      expect(parent.error).toBeUndefined();
+      expect(fake.turns).toHaveLength(0);
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+    });
+
+    it("takes answer units without processTurn on OpenAI, moving the cursor past them", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("a1").set(answer(setup.owner, BASE + 1, "q1"));
+      const openai = makeFakeOpenAI();
+      const providers = createProviderRegistry({
+        openai: () => createOpenAIProvider({ openai: openai as any, model: "m", genericText: "generic" }),
+      });
+
+      await processAndDrain(learnerCtx(setup, providers));
+
+      expect(openai.calls).toEqual({ responses: 0, conversations: 0, items: 0 });
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "a1" });
+    });
+
+    it("hands an answer unit to onAnswers once, saves its state with the cursor and counts no turn", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner, conversation } = setup;
+      await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+      await messagesCol.doc("a1").set(answer(owner, BASE + 2, "q1"));
+      await messagesCol.doc("a2").set(answer(owner, BASE + 3, "q2"));
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 4, { replyTo: "chat" }));
+      const fake = fakeProvider();
+      const answered: string[][] = [];
+      fake.provider.onAnswers = async turn => {
+        answered.push(turn.unit.docs.map(d => d.id));
+        return { state: { answers: answered.length } };
+      };
+      const ctx = learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5));
+
+      await processAndDrain(ctx);
+
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+      expect(answered).toEqual([["a1", "a2"]]);
+      expect((await assistantDocs(messagesCol)).map((r: any) => r.sourceMessageId)).toEqual(["u1"]);
+      expect((await parentRef.get()).get("lastProcessedMessageId")).toBe("a2");
+      const session = (await parentRef.collection("server").doc("session").get()).data() as any;
+      expect(session.providerState.fake).toEqual({ answers: 1 });
+      expect(await wakesFor(conversation.uid as string)).toHaveLength(1);
+
+      await processAndDrain(ctx);
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1", "i1"]);
+      expect(answered).toHaveLength(1);
+    });
+
+    it("does not apply the entry's pageIds to an answer unit", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("a1").set({ ...answer(setup.owner, BASE + 1, "q1"), pageId: 2 });
+      const fake = fakeProvider();
+      let calls = 0;
+      fake.provider.onAnswers = async () => {
+        calls++;
+        return { state: {} };
+      };
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5, [1])));
+
+      expect(calls).toBe(1);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "a1" });
+    });
+
+    it("fetches a log-first turn from the log's own host, and an old-path log with none from the default host", async () => {
+      const staging = "authoring.lara.staging.concord.org";
+      const providers = createProviderRegistry({
+        openai: () => createOpenAIProvider({
+          openai: makeFakeOpenAI() as any, model: "m", genericText: "generic", defaultAuthoringHost: staging,
+        }),
+      });
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("l1").set(learnerLog(setup.owner, 14384, 164319, BASE + 1,
+        `${AUTHORING}/activities/14384`));
+      const restore = stubActivityFetch({ 14384: [164319] });
+      try {
+        await processAndDrain(learnerCtx(setup, providers));
+        expect(restore.urls).toEqual([`${AUTHORING}/api/v1/activities/14384.json`]);
+
+        const { parentRef, messagesCol, pageId, activityId } = freshPaths();
+        await parentRef.set({ run_key: "anon-run-0123456789", status: "generating" });
+        await messagesCol.doc("l1").set({ kind: "log", action: "change", createdAt: ts(BASE + 1),
+          run_key: "anon-run-0123456789" });
+        await processAndDrain({ ...ctxFor(parentRef, messagesCol, makeFakeOpenAI(), pageId), providers });
+        expect(restore.urls[1]).toBe(`https://${staging}/api/v1/activities/${activityId}.json`);
+      } finally {
+        restore();
+      }
+    });
   });
 });

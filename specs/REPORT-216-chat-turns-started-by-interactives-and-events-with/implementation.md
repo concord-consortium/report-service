@@ -486,8 +486,8 @@ export interface ChatUnit {
 `fetch-activity.ts`:
 
 ```ts
-// The activity URL a unit fetches: its first doc's own activityUrl, whatever its kind. Docs from Activity
-// Player builds before AP-156 carry none on logs; only those fall back to the project's authoring host.
+// The activity URL a unit fetches: its first doc's own activityUrl, whatever its kind. Logs from older
+// Activity Player builds carry none; only those fall back to the project's authoring host.
 export function unitActivityUrl(doc: { get(field: string): any }, activityId: string, defaultHost?: string): string {
   const activityUrl = doc.get("activityUrl");
   if (typeof activityUrl === "string" && activityUrl !== "") {

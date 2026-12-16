@@ -66,7 +66,7 @@ async function lockAndDrain(
   return "drained";
 }
 
-// Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
+// Handles one created message doc. user, log, interactive, answer and recovery docs drain the queue, which takes each in
 // order; a learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
@@ -90,7 +90,7 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
       return null;
     }
   }
-  if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
+  if (["user", "log", "interactive", "answer", "recovery"].includes(doc.kind)) {
     const outcome = await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
     // A drain held by a delivery failure may have looked for recovery docs before this one was
     // written, so a recovery that finds the lock taken leaves a wake behind it.

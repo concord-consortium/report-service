@@ -182,6 +182,50 @@ describe("createOpenAIProvider", () => {
     expect(restore.urls).toEqual(["https://authoring.lara.staging.concord.org/api/v1/activities/9.json"]);
   });
 
+  const interactiveDoc = (text?: string) => snap("i1", {
+    kind: "interactive", replyTo: "interactive", interactiveId: "hazbot", activityId: 1, pageId: 1000,
+    activityTitle: "Wildfire Explorer", activityIndex: 0, activityCount: 5,
+    activityUrl: "https://authoring.concord.org/api/v1/activities/1.json",
+    ...(text === undefined ? {} : { text }),
+  });
+
+  it.each([["no text", undefined], ["an empty text", ""], ["whitespace", "   "]])(
+    "answers an interactive doc with %s TEXT_REQUIRED, calling nothing", async (_label, text) => {
+      const openai = makeFakeOpenAI();
+      const result = await provider(openai).processTurn(turnFor({
+        unit: { kind: "interactive", docs: [interactiveDoc(text)] }, state: { kept: true },
+      }));
+      expect(result).toEqual({ reply: { userText: null, errorCode: "TEXT_REQUIRED" }, state: { kept: true } });
+      expect(openai.calls.conversations).toBe(0);
+      expect(openai.calls.items).toEqual([]);
+      expect(openai.calls.responses).toEqual([]);
+      expect(restore.urls).toEqual([]);
+    });
+
+  it("answers an interactive doc's trimmed text as a user turn, with its orientation hints", async () => {
+    const openai = makeFakeOpenAI();
+    const result = await provider(openai).processTurn(turnFor({
+      unit: { kind: "interactive", docs: [interactiveDoc("  why?  ")] },
+    }));
+    expect(result.reply).toEqual({ userText: "a hint" });
+    expect(openai.calls.responses).toHaveLength(1);
+    expect(openai.calls.responses[0].input).toEqual([{ role: "user", content: "why?" }]);
+    expect(openai.calls.prompts[0]).toContain("Wildfire Explorer");
+  });
+
+  it("fetches a log's own production host when the default host is staging", async () => {
+    const log = snap("l1", {
+      kind: "log", action: "SimulationStarted", activityId: 1, pageId: 1000,
+      activityUrl: "https://authoring.concord.org/activities/1",
+    });
+    const staging = createOpenAIProvider({
+      openai: makeFakeOpenAI() as any, model: "m", genericText: "generic",
+      defaultAuthoringHost: "authoring.lara.staging.concord.org",
+    });
+    await staging.processTurn(turnFor({ unit: { kind: "log", docs: [log] } }));
+    expect(restore.urls).toEqual(["https://authoring.concord.org/api/v1/activities/1.json"]);
+  });
+
   it("lets an OpenAI rejection propagate with its message", async () => {
     const openai = makeFakeOpenAI();
     openai.responses.create = async () => { throw new Error("503 upstream unavailable"); };
