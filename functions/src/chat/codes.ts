@@ -2,8 +2,9 @@ import { DeliveryFailure } from "./fl/errors";
 import { PermanentUnitError, TurnFailure } from "./permanent-error";
 import type { ClassWrite } from "./provider";
 
-// The errorCode values the backend writes, on a parent with status:"error" or on an error reply's assistant
-// doc. AP shows any code verbatim and never branches on it, so a new code is an addition, not a contract change.
+// The errorCode values the backend writes on a parent with status:"error", and on an error reply's assistant
+// doc, which may instead carry a ForeverLearning delivery code (REQUEST_FAILED, for one). AP shows any code
+// verbatim and never branches on it, so a new code is an addition, not a contract change.
 export type ChatErrorCode =
   | "ACTIVITY_FETCH_FAILED"
   | "PAGE_NOT_FOUND"

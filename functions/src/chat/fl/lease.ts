@@ -9,7 +9,8 @@ type DocumentReference = admin.firestore.DocumentReference;
 
 // One ForeverLearning call at a time per class and lease field: a lease under the learner class doc's
 // providerState.foreverlearning.<field>, taken in a transaction before each call and released after it.
-const leaseField = (field: string) => `providerState.foreverlearning.${field}`;
+export type LeaseField = "lease" | "uploadLease";
+const leaseField = (field: LeaseField) => `providerState.foreverlearning.${field}`;
 const LEASE_POLL_MS = 500;
 
 // One per turn, from the turn's start: every wait for the lease ends by its deadline.
@@ -24,7 +25,7 @@ export const oneMoreTry = (budget: LeaseBudget): LeaseBudget =>
   ({ deadline: Math.max(budget.deadline, Date.now() + LEASE_POLL_MS) });
 
 // Deletes the lease only while `holder` still holds it.
-async function releaseClassLease(classRef: DocumentReference, field: string, holder: string): Promise<void> {
+async function releaseClassLease(classRef: DocumentReference, field: LeaseField, holder: string): Promise<void> {
   await classRef.firestore.runTransaction(async tx => {
     if ((await tx.get(classRef)).get(`${leaseField(field)}.holder`) === holder) {
       tx.update(classRef, leaseField(field), admin.firestore.FieldValue.delete());
@@ -35,7 +36,7 @@ async function releaseClassLease(classRef: DocumentReference, field: string, hol
 // Throws ChatTurnError("SESSION_BUSY") without calling `call` when the lease cannot be had by the
 // budget's deadline, checked in the transaction that takes it, so no lease is taken after it. A lease
 // past its expiresAt belongs to a holder that died and is taken over.
-export async function withClassLease<T>(classRef: DocumentReference, field: string, callTimeoutMs: number,
+export async function withClassLease<T>(classRef: DocumentReference, field: LeaseField, callTimeoutMs: number,
                                         budget: LeaseBudget, call: () => Promise<T>): Promise<T> {
   const holder = randomUUID();
   for (;;) {

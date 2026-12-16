@@ -131,13 +131,17 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
   const depsFor = (opts: DepsOptions = {}) => {
     const client = clientFor(opts);
     const loadAssistants = async () => indexAssistants(opts.config ?? assistants());
-    const provider = createForeverLearningProvider({
+    const loadStagingMap = opts.loadStagingMap ?? createStagingMapLoader(firestoreStagingMapReader(db()));
+    const newProvider = () => createForeverLearningProvider({
       client, db: db(), newBudget: opts.newBudget, memoryKeySet: opts.memoryKeySet, loadAssistants, now: opts.now,
-      loadStagingMap: opts.loadStagingMap ?? createStagingMapLoader(firestoreStagingMapReader(db())),
+      loadStagingMap,
     });
+    // As in production, each invocation builds its own provider, so nothing held in memory outlives it;
+    // `provider` is one more, for a test that calls the provider's hooks itself.
+    const provider = newProvider();
     const deps: HandlerDeps = {
       providers: () => createProviderRegistry({
-        foreverlearning: () => provider,
+        foreverlearning: newProvider,
         openai: () => opts.openai ?? fakeOpenAI().provider,
       }),
       loadAssistants,

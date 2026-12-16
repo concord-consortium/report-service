@@ -293,6 +293,29 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(await notices(o)).toEqual([expect.objectContaining({ resolved: true, resolution: "recovered" })]);
   });
 
+  it("resends a request that failed after its stream began under a new key, which replaces the old one's mark", async () => {
+    const { classRef, offering } = student();
+    const o = offering("235");
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: [
+      `data: ${JSON.stringify({ type: "metadata", request_id: "req_started" })}`,
+      `data: ${JSON.stringify({ type: "error", code: "REQUEST_FAILED" })}`,
+    ].join("\n\n") + "\n\n" });
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    expect((await parentOf(o)).delivery).toMatchObject({ state: "retryable", code: "REQUEST_FAILED" });
+    const oldKey = chats()[0].headers["idempotency-key"];
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([oldKey]);
+
+    await control(o, "retry", {}, deps);
+
+    const [first, second] = chats();
+    const newKey = second.headers["idempotency-key"];
+    expect(newKey).not.toBe(oldKey);
+    expect(second.body).toBe(first.body);
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([newKey]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
   it("keeps a recovered first turn's investigation and capture epoch for the turn after it", async () => {
     const o = student().offering("214");
     const { deps } = depsFor();

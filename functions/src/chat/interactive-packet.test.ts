@@ -8,7 +8,7 @@ import {
   FEEDBACK_ITEMS_KEY, MAX_FEEDBACK_ITEMS, MAX_FEEDBACK_TEXT, MAX_SNAPSHOT_STRING, MAX_SNAPSHOT_VALUES,
 } from "./interactive-context";
 import {
-  MAX_ADVERTISED_TARGETS, MAX_MODEL_URL, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
+  MAX_MODEL_URL, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
   turnTrigger,
 } from "./interactive-packet";
 import { EventObservation, EventTrigger } from "./provider";
@@ -86,8 +86,12 @@ describe("embedUrl", () => {
     expect(embedUrl(withEmbed(WILDFIRE, e => { e.is_hidden = true; }), WILDFIRE)).toBeNull();
   });
 
-  it("returns null for a url longer than the cap", () => {
-    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = `https://x.org/${"a".repeat(1100)}`; }), WILDFIRE)).toBeNull();
+  it("keeps a url exactly at the cap and returns null for one longer", () => {
+    const urlOf = (length: number) => `https://x.org/${"a".repeat(length - "https://x.org/".length)}`;
+    const atCap = urlOf(MAX_MODEL_URL);
+    expect(atCap).toHaveLength(MAX_MODEL_URL);
+    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = atCap; }), WILDFIRE)).toBe(atCap);
+    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = urlOf(MAX_MODEL_URL + 1); }), WILDFIRE)).toBeNull();
   });
 });
 
@@ -112,11 +116,6 @@ describe("interactiveParts", () => {
   it("skips a targets entry that is a string or has a numeric id", () => {
     const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["spark-button"]);
-  });
-
-  it("takes its target and model URL limits from the context schema", () => {
-    expect(MAX_ADVERTISED_TARGETS).toBe(interactiveSchema.capabilities.properties.target_ids.maxItems);
-    expect(MAX_MODEL_URL).toBe(interactiveSchema.model_url.maxLength);
   });
 
   it("caps the advertised targets at the schema's limit, in a packet that validates", () => {

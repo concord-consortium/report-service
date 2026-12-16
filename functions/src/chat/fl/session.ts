@@ -60,6 +60,7 @@ export interface PendingClose {
 
 export interface ClassFlState {
   lease?: { holder: string; expiresAt: number };
+  uploadLease?: { holder: string; expiresAt: number };
   activities?: Record<string, ActivitySession>;
   closes?: Record<string, PendingClose>;
   attention?: UploadState;

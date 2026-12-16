@@ -173,18 +173,24 @@ describeEmu("moving between activities [emulator]", () => {
     expect(await currentOf(o)).toBe(String(A));
   });
 
-  it("does not try a failed preparation again for a log within the retry interval", async () => {
+  it("does not try a failed preparation again for a log within the retry interval of the same invocation", async () => {
     const { classRef, offering } = student();
     const o = offering("319");
     const { deps } = depsFor();
     stub.script("prepare", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+    const batch = db.batch();
+    batch.set(o.messagesCol.doc("l1"), o.docFor("log", A, PAGE[A]));
+    batch.set(o.messagesCol.doc("l2"), o.docFor("log", A, PAGE[A]));
+    await batch.commit();
 
-    await log(o, deps, "l1", A);
-    await log(o, deps, "l2", A);
+    await handleMessageCreate(await o.messagesCol.doc("l1").get(), o.conversation, deps);
 
     expect(routes()).toEqual(["prepare"]);
     expect(await recordOf(classRef, o, A)).toMatchObject({ prepareKey: expect.any(String) });
     expect((await recordOf(classRef, o, A))?.sessionId).toBeUndefined();
+
+    await log(o, deps, "l3", A);
+    expect(routes()).toEqual(["prepare", "prepare"]);
   });
 
   it("leaves the closes to the wake when the drain hands a waiting turn on", async () => {

@@ -941,6 +941,34 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(hooks.idle).toEqual([false]);
     });
 
+    it("tells atIdle a turn is pending when held recovery controls hand off to a wake", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      await setup.parentRef.set({
+        delivery: { id: "d-1", messageId: "u1", state: "failed", code: "DEVELOPER_INVALID_REQUEST" },
+      }, { merge: true });
+      await setup.parentRef.collection("server").doc("session").set({ activityCurrent: "5" });
+      const stranger = learnerOwner("78", { platform_user_id: "9999" });
+      for (let start = 0; start < 501; start += 250) {
+        const batch = db.batch();
+        for (let i = start; i < Math.min(start + 250, 501); i++) {
+          batch.set(setup.messagesCol.doc(`r${String(i).padStart(3, "0")}`), {
+            ...stranger, kind: "recovery", action: "retry", recoveryId: "d-1", createdAt: ts(BASE + 2 + i),
+            activityId: 5, pageId: 1, pageVisitId: "pv",
+          });
+        }
+        await batch.commit();
+      }
+      const hooks = tracking();
+      const fl = createProviderRegistry({ fake: () => hooks.provider, foreverlearning: () => hooks.provider });
+
+      await processAndDrain(learnerCtx(setup, fl, entryDoc("fake", 5)));
+
+      expect(hooks.turns).toHaveLength(0);
+      expect(await setup.messagesCol.doc("r500").get().then((d: any) => d.get("processedAt"))).toBeUndefined();
+      expect(hooks.idle).toEqual([true]);
+    });
+
     it("runs atIdle when the drain ends on a recorded delivery", async () => {
       const setup = await learnerSetup("78");
       await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));

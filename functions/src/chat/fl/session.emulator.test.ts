@@ -179,6 +179,16 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
     expect(new Set(fake.keys).size).toBe(2);
   });
 
+  it("gives up when the preparation answers a closed session twice, keeping neither key", async () => {
+    const ref = await classDoc();
+    const fake = fakeClient(0, [{ status: "closed" }, { status: "closed" }]);
+
+    await expect(open(ref, fake.client)).rejects.toThrow("prepared a closed session twice");
+    expect(fake.keys).toHaveLength(2);
+    expect(new Set(fake.keys).size).toBe(2);
+    expect((await stateOf(ref)).activities?.["201:1"]?.prepareKey).toBeUndefined();
+  });
+
   it("does not reuse an unused session past its expiry, and records no close for it", async () => {
     const ref = await classDoc({ activities: {
       "201:1": { sessionId: "expired", preparedAt: Date.now() - 1000, expiresAt: new Date(Date.now() - 1).toISOString() },

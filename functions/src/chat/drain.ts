@@ -493,6 +493,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   let heldSteps = 0;
   while (parentHeld.delivery) {
     if (heldSteps++ >= MAX_DRAIN_SKIPS) {
+      await idleWork(true);
       await handOff(ctx);
       return;
     }

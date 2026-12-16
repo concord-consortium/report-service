@@ -64,6 +64,8 @@ export interface ActivityBuffer {
   folded: FoldedEvent[];
   // folds past MAX_FOLDED, counted in coalesced but not named
   foldOverflow?: number;
+  // the highest revision among those folds; a buffer saved without it counts up to nextCursor - 1
+  foldOverflowTo?: number;
 }
 
 export interface AcceptedActivity {
@@ -133,6 +135,15 @@ export function foldOne(entries: { fold: FoldKind }[]): number {
   return 0;
 }
 
+// The highest revision an overflow fold can have: 0 without overflow, else the one recorded or,
+// when none was recorded, every revision taken so far.
+function overflowTo(buffer: ActivityBuffer): number {
+  if (!buffer.foldOverflow) {
+    return 0;
+  }
+  return buffer.foldOverflowTo ?? buffer.nextCursor - 1;
+}
+
 // Folds one entry into coalesced, naming it among the folds.
 function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
   if (buffer.entries.length === 0) {
@@ -143,12 +154,15 @@ function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
   const entries = buffer.entries.filter((_, j) => j !== i);
   const record = { logId: event.event_id, run: fold === "run", revision: Number(event.observation_cursor) };
   const full = buffer.folded.length >= MAX_FOLDED;
+  const overflow = full
+    ? { foldOverflow: (buffer.foldOverflow ?? 0) + 1, foldOverflowTo: Math.max(overflowTo(buffer), record.revision) }
+    : {};
   return {
     ...buffer,
     entries,
     coalesced: buffer.coalesced + 1,
     folded: full ? buffer.folded : [...buffer.folded, record],
-    ...(full ? { foldOverflow: (buffer.foldOverflow ?? 0) + 1 } : {}),
+    ...overflow,
   };
 }
 
@@ -194,7 +208,7 @@ export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: 
       ...e, event: { ...e.event, observation_cursor: String(Number(e.event.observation_cursor) + shift) },
     })),
     folded: buffer.folded.map(f => ({ ...f, revision: f.revision + shift })),
-    ...(buffer.foldOverflow ? { foldOverflow: buffer.foldOverflow } : {}),
+    ...(buffer.foldOverflow ? { foldOverflow: buffer.foldOverflow, foldOverflowTo: overflowTo(buffer) + shift } : {}),
   };
 }
 
@@ -230,15 +244,16 @@ export function eventInterval(buffer: ActivityBuffer, flags: Flags, acceptedLogs
 }
 
 // Drops the events and folds at or below an accepted to_revision of this epoch, so coalesced counts
-// only the folds still unaccepted; any other answer changes nothing.
+// only the folds still unaccepted; the unnamed folds go only once the revision covers the newest of
+// them. Any other answer changes nothing.
 export function acceptInterval(buffer: ActivityBuffer, accepted: AcceptedActivity | null | undefined): ActivityBuffer {
   if (!accepted || accepted.capture_epoch !== buffer.captureEpoch || !/^\d+$/.test(accepted.to_revision)) {
     return buffer;
   }
   const revision = Number(accepted.to_revision);
   const folded = buffer.folded.filter(f => f.revision > revision);
-  const { foldOverflow, ...rest } = buffer;
-  const overflow = folded.length > 0 ? foldOverflow ?? 0 : 0;
+  const { foldOverflow, foldOverflowTo, ...rest } = buffer;
+  const overflow = revision < overflowTo(buffer) ? foldOverflow ?? 0 : 0;
   return {
     ...rest,
     coalesced: folded.length + overflow,
@@ -246,7 +261,7 @@ export function acceptInterval(buffer: ActivityBuffer, accepted: AcceptedActivit
     nextCursor: Math.max(buffer.nextCursor, revision + 1),
     entries: buffer.entries.filter(e => Number(e.event.observation_cursor) > revision),
     folded,
-    ...(overflow > 0 ? { foldOverflow: overflow } : {}),
+    ...(overflow > 0 ? { foldOverflow: overflow, foldOverflowTo: overflowTo(buffer) } : {}),
   };
 }
 

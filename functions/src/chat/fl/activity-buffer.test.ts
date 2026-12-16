@@ -85,9 +85,19 @@ describe("addLogs and betweenTurnActivity", () => {
     const some = acceptInterval(buffer, { capture_epoch: buffer.captureEpoch, to_revision: "100" });
     expect(some.foldOverflow).toBe(5);
     expect(some.coalesced).toBe(100 + 5);
+    const named = acceptInterval(buffer, { capture_epoch: buffer.captureEpoch, to_revision: "200" });
+    expect(named).toMatchObject({ folded: [], coalesced: 5, foldOverflow: 5 });
     const all = acceptInterval(buffer, { capture_epoch: buffer.captureEpoch, to_revision: "217" });
     expect(all).toMatchObject({ folded: [], coalesced: 0 });
     expect(all.foldOverflow).toBeUndefined();
+    expect(all.foldOverflowTo).toBeUndefined();
+  });
+
+  it("keeps the unnamed folds of a buffer saved without their newest revision until every revision taken is accepted", () => {
+    const { foldOverflowTo, ...saved } = addLogs(newBuffer("s1"), logs(217));
+    expect(foldOverflowTo).toBe(205);
+    expect(acceptInterval(saved, { capture_epoch: saved.captureEpoch, to_revision: "216" })).toMatchObject({ coalesced: 5, foldOverflow: 5 });
+    expect(acceptInterval(saved, { capture_epoch: saved.captureEpoch, to_revision: "217" })).toMatchObject({ coalesced: 0, folded: [] });
   });
 
   it("folds a completed run's log as a run whatever its action", () => {
@@ -193,6 +203,13 @@ describe("sentBuffer", () => {
     expect(rebuilt).toMatchObject({ captureEpoch: "epoch-sent", acceptedRevision: 0, nextCursor: 5 });
     expect(cursors(rebuilt)).toEqual(["3", "4"]);
     expect(cursors(acceptInterval(rebuilt, { capture_epoch: "epoch-sent", to_revision: "2" }))).toEqual(["3", "4"]);
+  });
+
+  it("moves the newest unnamed fold's revision with the events it follows", () => {
+    const sent = { ...betweenTurnActivity(newBuffer("s1")), capture_epoch: "epoch-sent", from_revision: "0", to_revision: "10" };
+    const rebuilt = sentBuffer(addLogs(newBuffer("s1"), logs(217)), "s1", sent);
+    expect(rebuilt).toMatchObject({ foldOverflow: 5, foldOverflowTo: 215 });
+    expect(acceptInterval(rebuilt, { capture_epoch: "epoch-sent", to_revision: "214" }).foldOverflow).toBe(5);
   });
 
   it("rebuilds the interval of a body from another epoch", () => {
