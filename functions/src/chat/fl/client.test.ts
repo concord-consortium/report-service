@@ -509,6 +509,14 @@ describe("uploadEvents", () => {
     expect(logged).not.toContain("memory_key_1");
   });
 
+  it("ends the call at the timeout it is given when that is the shorter", async () => {
+    const { client } = setup(hangs, { memory: MEMORY, requestTimeoutMs: 10_000 });
+    const begun = Date.now();
+
+    expect(await caught(client.uploadEvents("u", "k", bytes, 50))).toBeInstanceOf(FlRequestError);
+    expect(Date.now() - begun).toBeLessThan(1_000);
+  });
+
   it.each<[string, { apiKey: string; assignmentId: string } | undefined]>([
     ["no Memory config", undefined],
     ["an empty key", { apiKey: "", assignmentId: "asg_memory" }],

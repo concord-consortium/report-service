@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 
 import type { ClassWrite } from "../provider";
+import type { UploadState } from "./attention-upload";
 import { FlClient, FlRequestError, Prepared, isRefusal } from "./client";
 import { FETCH_TIMEOUT_MS } from "../fetch-activity";
 import { FL_REQUEST_TIMEOUT_MS } from "./constants";
@@ -40,6 +41,8 @@ export interface ActivitySession {
   tutorRequests?: string[];
   // the event ids (eventId of the log doc id) of logs whose Attention signals ForeverLearning accepted
   acceptedLogs?: string[];
+  // the hash of each answer text a receipt named screened, by question
+  screened?: Record<string, string>;
 }
 
 // An end or discard waiting to be sent, kept by session id so a session replaced before its close is
@@ -57,6 +60,7 @@ export interface ClassFlState {
   lease?: { holder: string; expiresAt: number };
   activities?: Record<string, ActivitySession>;
   closes?: Record<string, PendingClose>;
+  attention?: UploadState;
 }
 
 export const firstUploadQueuedWrite = (recordKey: string, restoredAt?: admin.firestore.Timestamp): ClassWrite => ({
@@ -335,11 +339,12 @@ export async function unmarkTutorRequest(classRef: DocumentReference, recordKey:
   });
 }
 
-// Sends every waiting close, oldest first, under the class lease. An end or discard is decided by the
-// session's marks when it is sent; a completed or refused close is deleted with its record, and any
-// other outcome keeps it, with its operation id, for a later drain.
+// Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back. An
+// end or discard is decided by the session's marks when it is sent; a completed or refused close is
+// deleted with its record, and any other outcome keeps it, with its operation id, for a later drain.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
-                                 budget: LeaseBudget = newLeaseBudget()): Promise<void> {
+                                 budget: LeaseBudget = newLeaseBudget(),
+                                 waits: (sessionId: string) => Promise<boolean> = async () => false): Promise<void> {
   const snap = await classRef.get();
   const state = classFlStateOf(snap);
   const userId = snap.get("learnerId");
@@ -351,7 +356,7 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
     await withClassLease(classRef, "lease", closes.length * FL_REQUEST_TIMEOUT_MS, budget, async () => {
       for (const [sessionId, close] of closes) {
         const now = classFlStateOf(await classRef.get());
-        if (!now.closes?.[sessionId]) {
+        if (!now.closes?.[sessionId] || await waits(sessionId)) {
           continue;
         }
         const record = now.activities?.[close.recordKey];

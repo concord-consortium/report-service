@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import { AssistantEntry } from "../assistants";
 import { ClassWrite } from "../provider";
+import { FL_SIGNAL_TTL_MS } from "./constants";
 import { Signal, SignalMemory, newSignalMemory } from "./attention-signals";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -10,9 +11,6 @@ type Transaction = admin.firestore.Transaction;
 // Attention signals wait server-side under the learner's class doc until an upload sends them.
 
 export const ATTENTION_QUEUE = "attentionQueue";
-const HOUR_MS = 60 * 60 * 1000;
-// ForeverLearning takes a signal at most 24 hours old; the queue keeps one 2 hours more.
-export const QUEUE_TTL_MS = 26 * HOUR_MS;
 
 export interface QueuedSignal {
   signal: Signal;
@@ -62,7 +60,7 @@ function queueDoc({ activityId, sessionId, entryId }: QueuePlace, { signal, sour
     sources: sources.length > 0 ? admin.firestore.FieldValue.arrayUnion(...sources) : [],
     answerHash: hash ?? null,
     at,
-    expireAt: admin.firestore.Timestamp.fromMillis(at + QUEUE_TTL_MS),
+    expireAt: admin.firestore.Timestamp.fromMillis(at + FL_SIGNAL_TTL_MS),
   };
 }
 

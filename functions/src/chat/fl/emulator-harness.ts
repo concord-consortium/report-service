@@ -107,6 +107,7 @@ export interface DepsOptions {
   newBudget?: () => LeaseBudget;
   deadRelayWindowMs?: number;
   memoryKeySet?: boolean;
+  now?: () => number;
   loadStagingMap?: () => Promise<StagingIdMap | undefined>;
 }
 
@@ -117,12 +118,14 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
   const clientFor = (opts: { chatTimeoutMs?: number; requestTimeoutMs?: number } = {}) => createFlClient({
     baseUrl: stub().url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: realFetch,
     chatTimeoutMs: opts.chatTimeoutMs, requestTimeoutMs: opts.requestTimeoutMs,
+    memory: { apiKey: "mem_test", assignmentId: "asg_memory_test" },
   });
 
   const depsFor = (opts: DepsOptions = {}) => {
     const client = clientFor(opts);
+    const loadAssistants = async () => indexAssistants(opts.config ?? assistants());
     const provider = createForeverLearningProvider({
-      client, db: db(), newBudget: opts.newBudget, memoryKeySet: opts.memoryKeySet,
+      client, db: db(), newBudget: opts.newBudget, memoryKeySet: opts.memoryKeySet, loadAssistants, now: opts.now,
       loadStagingMap: opts.loadStagingMap ?? createStagingMapLoader(firestoreStagingMapReader(db())),
     });
     const deps: HandlerDeps = {
@@ -130,14 +133,15 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
         foreverlearning: () => provider,
         openai: () => opts.openai ?? fakeOpenAI().provider,
       }),
-      loadAssistants: async () => indexAssistants(opts.config ?? assistants()),
+      loadAssistants,
       relayReceipt: createReceiptRelay(client, db(), { retryDelayMs: 10, deadRelayWindowMs: opts.deadRelayWindowMs }),
     };
     return { deps, provider };
   };
 
-  // One student, so every offering below shares the student's class doc.
-  const student = () => {
+  // One student, so every offering below shares the student's class doc. Its docs are dated a
+  // millisecond apart, or from `clock` when it is given.
+  const student = ({ clock }: { clock?: () => number } = {}) => {
     const uid = `${uidPrefix}-${n++}`;
     const classRef = db().doc(`sources/s/chats/${uid}/classes/class-a`);
     let at = BASE;
@@ -150,7 +154,7 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
         resource_link_id: offeringId,
       };
       const docFor = (kind: "user" | "log", activityId: number, pageId: number, text = "Why does wind matter?") => {
-        at += 1;
+        at = clock ? Math.max(clock(), at + 1) : at + 1;
         return {
           ...owner, kind, createdAt: ts(at), activityId, pageId, pageVisitId: `pv-${pageId}`, activityUrl: SEQUENCE_URL,
           ...(kind === "user" ? { text } : { action: "SimulationStarted" }),

@@ -99,7 +99,7 @@ export interface FlClient {
            opts?: { timeoutMs?: number }): Promise<{ mayPresent: boolean }>;
   // POST /v1/attention/events on the Memory key with `body` as given; any HTTP answer is returned, and no
   // answer, a timeout or no Memory key throws an FlRequestError.
-  uploadEvents(userId: string, key: string, body: string): Promise<UploadAnswer>;
+  uploadEvents(userId: string, key: string, body: string, timeoutMs?: number): Promise<UploadAnswer>;
 }
 
 const readJson = async (res: Response): Promise<any> => {
@@ -394,13 +394,13 @@ export function createFlClient(config: FlConfig): FlClient {
       }
     },
 
-    async uploadEvents(userId, key, body) {
+    async uploadEvents(userId, key, body, timeoutMs = requestTimeoutMs) {
       const memory = config.memory;
       if (!memory?.apiKey || !memory.assignmentId) {
         throw new FlRequestError("ForeverLearning Attention has no Memory key");
       }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, requestTimeoutMs));
       try {
         const res = await fetchImpl(`${base}/v1/attention/events`, {
           method: "POST",

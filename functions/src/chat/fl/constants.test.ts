@@ -1,7 +1,14 @@
 import {
   AP_REPLY_TIMEOUT_MS, CHAT_FUNCTION_TIMEOUT_S, DEAD_RELAY_WINDOW_MS, FL_CHAT_TIMEOUT_MS, FL_DELIVERY_BUDGET_MS, FL_LEASE_WAIT_MS,
-  FL_EVENT_RECHECK_MS, FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS, STALE_LOCK_MS,
+  FL_EVENT_RECHECK_MS, FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS, FL_UPLOAD_SPACING_MS,
+  STALE_LOCK_MS,
 } from "./constants";
+
+describe("Attention uploads", () => {
+  it("stay inside ForeverLearning's 12 uploads a minute for one student", () => {
+    expect(60_000 / FL_UPLOAD_SPACING_MS).toBeLessThanOrEqual(12);
+  });
+});
 
 describe("the timeout chain", () => {
   it("ends a turn inside AP's wait", () => {

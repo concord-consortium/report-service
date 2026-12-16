@@ -173,7 +173,7 @@ describe("buildAssistantConfig", () => {
     expect(file["report-service-pro"]).toEqual([]);
     const byId = new Map(file["report-service-dev"].map((e: SeedInput) => [e.id, e]));
     for (const id of ["wildfire-855", "wildfire-856", "wildfire-767", "wildfire-768"]) {
-      expect(byId.get(id)).toMatchObject({ eventTurns: true });
+      expect(byId.get(id)).toMatchObject({ eventTurns: true, uploadInteractiveLogs: true, uploadInteractiveState: true });
     }
     for (const e of file["report-service-dev"]) {
       expect(e).toMatchObject({

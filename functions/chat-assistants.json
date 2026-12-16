@@ -11,6 +11,8 @@
       "studentCanChooseView": false,
       "forwardLogsWhileClosed": true,
       "eventTurns": true,
+      "uploadInteractiveLogs": true,
+      "uploadInteractiveState": true,
       "pageIds": [164319, 164320, 164321, 164327, 164328, 164329, 164330, 164335, 164338, 164340, 164347]
     },
     {
@@ -24,6 +26,8 @@
       "studentCanChooseView": false,
       "forwardLogsWhileClosed": true,
       "eventTurns": true,
+      "uploadInteractiveLogs": true,
+      "uploadInteractiveState": true,
       "pageIds": [164362, 164363, 164364, 164369, 164370, 164371, 164372, 164378, 164380, 164382, 164387]
     },
     {
@@ -37,6 +41,8 @@
       "studentCanChooseView": false,
       "forwardLogsWhileClosed": true,
       "eventTurns": true,
+      "uploadInteractiveLogs": true,
+      "uploadInteractiveState": true,
       "pageIds": [3146, 3147, 3148, 3154, 3155, 3156, 3157, 3162, 3165, 3167, 3174]
     },
     {
@@ -50,6 +56,8 @@
       "studentCanChooseView": false,
       "forwardLogsWhileClosed": true,
       "eventTurns": true,
+      "uploadInteractiveLogs": true,
+      "uploadInteractiveState": true,
       "pageIds": [3189, 3190, 3191, 3196, 3197, 3198, 3199, 3205, 3207, 3209, 3214]
     }
   ],

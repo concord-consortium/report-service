@@ -524,11 +524,14 @@ describe("chat rules: learner path reads and backend-only docs", () => {
     await firebase.assertFails(learner.firestore().doc(classDoc).set({ learnerId: "ap-2" }));
   });
 
-  it("DENIES the owner reading or writing the class doc's Attention queue", async () => {
-    const queued = `sources/example.com/chats/${LEARNER_UID}/classes/ctx-1/attentionQueue/s1:l1`;
-    await adminDb().doc(queued).set({ activityId: "14384", sessionId: "s1", signal: { type: "page_opened" } });
-    await firebase.assertFails(learner.firestore().doc(queued).get());
-    await firebase.assertFails(learner.firestore().doc(queued).set({ activityId: "14384" }));
+  it("DENIES the owner reading or writing the class doc's Attention queue, saved batch and receipts", async () => {
+    const classDoc = `sources/example.com/chats/${LEARNER_UID}/classes/ctx-1`;
+    for (const path of [`${classDoc}/attentionQueue/s1:l1`, `${classDoc}/attentionBatches/b1`,
+      `${classDoc}/attentionReceipts/b1`]) {
+      await adminDb().doc(path).set({ sessionId: "s1" });
+      await firebase.assertFails(learner.firestore().doc(path).get());
+      await firebase.assertFails(learner.firestore().doc(path).set({ sessionId: "s2" }));
+    }
   });
 
   it("DENIES reading and writing config/chatAssistants and a chatWakes doc", async () => {

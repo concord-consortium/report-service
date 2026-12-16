@@ -19,7 +19,8 @@ import {
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
 import { activitySwitch } from "./activity-switch";
-import { AssistantEntry } from "../assistants";
+import { AssistantEntry, AssistantIndex } from "../assistants";
+import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, uploadOnce } from "./attention-upload";
 import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity } from "./client";
 import {
@@ -38,7 +39,7 @@ import {
   ATTENTION_QUEUE, QueuePlace, QueuedSignal, answerQueueId, attentionOn, attentionSwitches, memoryOf, memoryWrite, queueInTransaction,
   queueWrites,
 } from "./attention-queue";
-import { activityOpened, signalsForDoc } from "./attention-signals";
+import { Signal, activityOpened, signalsForDoc } from "./attention-signals";
 import {
   AnswerFields, Restore, answerHash, answerSignal, atOrBefore, questionEmbeds, restoreRead, restoredSignals,
 } from "./attention-answers";
@@ -108,12 +109,54 @@ export interface FlProviderDeps {
   retentionDays?: number;
   // FL_MEMORY_KEY has a value, so Attention uploads can be made
   memoryKeySet?: boolean;
+  // the assistant entries now, whose switches decide which waiting signals are still sent
+  loadAssistants: () => Promise<AssistantIndex>;
+  now?: () => number;
 }
 
 export function createForeverLearningProvider({
   client, db, newBudget = newLeaseBudget, loadStagingMap, retentionDays = FL_ATTENTION_RETENTION_DAYS_DEFAULT,
-  memoryKeySet = false,
+  memoryKeySet = false, loadAssistants, now: clock = Date.now,
 }: FlProviderDeps): TutorProvider {
+  // The start of the latest drain of each conversation that has tried its one upload.
+  const uploadedAt = new Map<string, number>();
+
+  const entriesNow = async () => new Map([...(await loadAssistants()).byKey.values()].map(e => [e.id, e]));
+  // Some entry has an upload switch on, with the Memory key set.
+  const uploadsOn = (entries: Map<string, AssistantEntry>) =>
+    [...entries.values()].some(e => attentionOn(attentionSwitches(e, memoryKeySet)));
+
+  // A waiting signal is sent only while its entry still has the switch that let it on.
+  const signalsAllowed = (entries: Map<string, AssistantEntry>): SignalAllowed => {
+    return (entryId, signal) => {
+      const switches = attentionSwitches(entries.get(entryId), memoryKeySet);
+      if (signal.type === "activity_opened") {
+        return attentionOn(switches);
+      }
+      return signal.type === "answer_saved" ? switches.state : switches.logs;
+    };
+  };
+
+  const uploadFor = async (classRef: DocumentReference, conversation: string, startedAt: number, deadline: number) => {
+    if (!memoryKeySet || uploadedAt.get(conversation) === startedAt) {
+      return;
+    }
+    uploadedAt.set(conversation, startedAt);
+    try {
+      const entries = await entriesNow();
+      if (!uploadsOn(entries)) {
+        return;
+      }
+      await uploadOnce({ classRef, client, deadline, allowed: signalsAllowed(entries), now: clock });
+    } catch (e: any) {
+      console.warn(`[fl] Attention upload on ${classRef.path} failed: ${e?.message ?? e}`);
+    }
+  };
+
+  // A close waits for its session's signals to be uploaded, unless uploads are off or refused.
+  const closeWaits = (classRef: DocumentReference) => async (sessionId: string) =>
+    uploadsOn(await entriesNow()) && signalsWaiting(classRef, sessionId, clock());
+
   // A learner doc's lesson and catalog ids, or undefined when its activityUrl or the staging map refuses it.
   const docPlace = async (doc: Record<string, any>, activityId: string) => {
     const stagingMap = await loadStagingMap();
@@ -218,13 +261,20 @@ export function createForeverLearningProvider({
     };
   };
 
-  // The newest whole-answer hash the backend holds for a question of the session: its waiting signal's,
-  // else the last a receipt covered.
+  // The newest whole-answer hash the backend holds for a question of the session: its queued signal's,
+  // else its signal's in the saved batch, else the last a receipt covered.
   const heldHash = async (classRef: DocumentReference, sessionId: string, questionId: string,
                           record: ActivitySession): Promise<string | undefined> => {
     const waiting = await classRef.collection(ATTENTION_QUEUE).doc(answerQueueId(sessionId, questionId)).get();
     const hash = waiting.get("answerHash");
-    return typeof hash === "string" ? hash : record.uploaded?.[questionId];
+    if (typeof hash === "string") {
+      return hash;
+    }
+    const saved = (await classRef.collection(ATTENTION_BATCHES).where("sessionId", "==", sessionId).limit(1).get()).docs[0];
+    const inBatch = (saved?.get("signals") as Array<{ signal: Signal; hash: string | null }> | undefined)
+      ?.filter(s => s.signal.type === "answer_saved" && String(s.signal.fields.question_id) === questionId && s.hash)
+      .pop();
+    return inBatch?.hash ?? record.uploaded?.[questionId];
   };
 
   // The unit's forwarded answers as signals, each skipped when the restore read already saw its save or
@@ -895,7 +945,7 @@ export function createForeverLearningProvider({
     const left = createdAtDate(turn.unit.docs[0].get("createdAt")).getTime() + AP_REPLY_TIMEOUT_MS - Date.now();
     const slack = left - FL_TURN_BUDGET_MS - closes * FL_REQUEST_TIMEOUT_MS;
     if (closes > 0 && slack >= 0) {
-      await sendCloses(classRef, client, { deadline: Date.now() + slack });
+      await sendCloses(classRef, client, { deadline: Date.now() + slack }, closeWaits(classRef));
     }
   };
 
@@ -926,14 +976,26 @@ export function createForeverLearningProvider({
       turnAt, saved.key, conversation.parentPath));
   };
 
-  // A drain handing a waiting turn to a wake leaves the checks and closes to it, and a busy lease leaves
-  // them to the next drain, so they never delay a turn.
+  // A drain handing a waiting turn to a wake leaves the checks, the upload and the closes to it, and a
+  // busy lease leaves them to the next drain, so they never delay a turn. The upload and the closes are
+  // left too when the invocation has less than a call's time left.
   const atIdle = async ({ conversation, owner, turnPending, startedAt }: IdleInput) => {
     const classRef = learnerRef(db, conversation, owner);
-    if (classRef && !turnPending) {
-      await runDueChecks(classRef, conversation.parentPath, startedAt + FL_EVENT_TURN_DEADLINE_MS);
-      await sendCloses(classRef, client, { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) });
+    if (!classRef || turnPending) {
+      return;
     }
+    await runDueChecks(classRef, conversation.parentPath, startedAt + FL_EVENT_TURN_DEADLINE_MS);
+    if (startedAt + FL_EVENT_TURN_DEADLINE_MS - Date.now() < FL_REQUEST_TIMEOUT_MS) {
+      return;
+    }
+    await uploadFor(classRef, conversation.parentPath, startedAt, Date.now() + FL_REQUEST_TIMEOUT_MS);
+    const lastStart = startedAt + FL_EVENT_TURN_DEADLINE_MS - FL_REQUEST_TIMEOUT_MS;
+    if (Date.now() > lastStart) {
+      return;
+    }
+    const waits = closeWaits(classRef);
+    await sendCloses(classRef, client, { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) },
+      async sessionId => Date.now() > lastStart || waits(sessionId));
   };
 
   return {

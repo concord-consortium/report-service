@@ -3,6 +3,7 @@ import * as admin from "firebase-admin";
 
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
+import * as attentionUpload from "./attention-upload";
 import { answerHash } from "./attention-answers";
 import { ATTENTION_QUEUE } from "./attention-queue";
 import { clearCatalogCache } from "./catalog";
@@ -32,7 +33,9 @@ describeEmu("saved answers in Attention [emulator]", () => {
     db = admin.firestore();
   });
 
+  // Idle uploads are stubbed: they would empty the queue these tests read.
   beforeEach(async () => {
+    jest.spyOn(attentionUpload, "uploadOnce").mockResolvedValue("nothing");
     stub = await startFlStub();
     restoreFetch = serveActivities();
   });
@@ -42,6 +45,7 @@ describeEmu("saved answers in Attention [emulator]", () => {
     await stub.close();
     clearActivityCache();
     clearCatalogCache();
+    jest.restoreAllMocks();
   });
 
   const { depsFor, student, recordOf } = flHarness(() => db, () => stub, "fl-answers-uid");

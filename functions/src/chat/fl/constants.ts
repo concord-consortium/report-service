@@ -29,6 +29,12 @@ export const FL_PREPARE_RETRY_MS = 30_000;
 // tenths of it.
 export const FL_ATTENTION_RETENTION_DAYS_DEFAULT = 30;
 export const CHAT_FUNCTION_TIMEOUT_S = 120;
+// Attention uploads: one per student at most this often (ForeverLearning takes 12 a minute), signals
+// at most a day old, kept 2 hours past that, and a refused upload's skip.
+export const FL_UPLOAD_SPACING_MS = 5_000;
+export const FL_SIGNAL_MAX_AGE_MS = 24 * 3_600_000;
+export const FL_SIGNAL_TTL_MS = FL_SIGNAL_MAX_AGE_MS + 2 * 3_600_000;
+export const FL_UPLOAD_REFUSED_MS = 5 * 60_000;
 // The wait before each later check of an unsettled event turn, the last repeated, and how long after
 // the turn checks go on (ForeverLearning refuses receipts after 24 hours).
 export const FL_EVENT_RECHECK_MS = [67_000, 193_000, 251_000, 317_000];
