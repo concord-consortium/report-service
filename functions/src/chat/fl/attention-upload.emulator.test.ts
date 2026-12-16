@@ -8,7 +8,7 @@ import { ATTENTION_QUEUE, QueuedSignal, queueInTransaction } from "./attention-q
 import { ATTENTION_BATCHES, ATTENTION_RECEIPTS, uploadOnce } from "./attention-upload";
 import { clearCatalogCache } from "./catalog";
 import { createFlClient } from "./client";
-import { FL_SIGNAL_MAX_AGE_MS, FL_UPLOAD_REFUSED_MS } from "./constants";
+import { FL_SIGNAL_MAX_AGE_MS, FL_UPLOAD_MIN_CALL_MS, FL_UPLOAD_REFUSED_MS } from "./constants";
 import { WILDFIRE_INTERACTIVE, WILDFIRE_URL, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { classFlStateOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
@@ -88,8 +88,8 @@ describeEmu("Attention uploads [emulator]", () => {
     });
   };
 
-  const upload = (s: Student) => uploadOnce({
-    classRef: s.classRef, deadline: Date.now() + 5_000, now: clock, allowed: () => true,
+  const upload = (s: Student, deadline = Date.now() + 5_000) => uploadOnce({
+    classRef: s.classRef, deadline, now: clock, allowed: () => true,
     client: createFlClient({
       baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test", fetchImpl: fetch,
       memory: { apiKey: "mem_test", assignmentId: "asg_memory_test" },
@@ -388,6 +388,36 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(sent(uploads().length - 1).events.map((e: any) => e.event_id)).toEqual(["a2:r"]);
     expect(await queueOf(s)).toHaveLength(0);
     expect((await recordOf(s.classRef, o))?.uploaded?.q2).toBeUndefined();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["only its event_id", { event_id: "a2" }],
+    ["only its index", { index: 1 }],
+  ])("acts on a dropped signal a receipt names by %s", async (_label, names) => {
+    const { s, sessionId, o } = await started(names.index === undefined ? "741" : "742");
+    await queueAnswers(s, o, sessionId, ["kept", "screened"]);
+    stub.script("attention", { body: { accepted: 1, dropped_fields: 0, duplicate: false, safety: null,
+      request_id: "req_1", dropped_events: [{ ...names, reason: "screened" }] }, status: 202 });
+
+    await upload(s);
+
+    expect(sent(1).events.map((e: any) => e.event_id)).toEqual(["a1", "a2"]);
+    const record = await recordOf(s.classRef, o);
+    expect(Object.keys(record?.uploaded ?? {})).toEqual(["q1"]);
+    expect(Object.keys(record?.screened ?? {})).toEqual(["q2"]);
+  });
+
+  it("sends nothing, and leaves the queue, when the lease is taken with too little time before the deadline", async () => {
+    const { s, sessionId, o } = await started("743");
+    await queueAnswers(s, o, sessionId, ["waiting"]);
+    const lastUploadAt = (await stateOf(s)).lastUploadAt;
+
+    expect(await upload(s, Date.now() + FL_UPLOAD_MIN_CALL_MS / 2)).toBe("busy");
+
+    expect(uploads()).toHaveLength(1);
+    expect(await batchesOf(s)).toHaveLength(0);
+    expect(await queueOf(s)).toHaveLength(1);
+    expect((await stateOf(s)).lastUploadAt).toBe(lastUploadAt);
   });
 
   it("queues no resend of an answer dropped as out of order when a newer save of it waits", async () => {

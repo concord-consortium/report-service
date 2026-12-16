@@ -7,7 +7,8 @@ import { ATTENTION_QUEUE, QueuedSignal, answerQueueId, queueInTransaction } from
 import { Signal } from "./attention-signals";
 import { FlClient, UploadAnswer } from "./client";
 import {
-  FL_REQUEST_TIMEOUT_MS, FL_SIGNAL_MAX_AGE_MS, FL_SIGNAL_TTL_MS, FL_UPLOAD_REFUSED_MS, FL_UPLOAD_SPACING_MS,
+  FL_REQUEST_TIMEOUT_MS, FL_SIGNAL_MAX_AGE_MS, FL_SIGNAL_TTL_MS, FL_UPLOAD_MIN_CALL_MS, FL_UPLOAD_REFUSED_MS,
+  FL_UPLOAD_SPACING_MS,
 } from "./constants";
 import { withClassLease } from "./lease";
 import { MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, unsavedBytes } from "./validate";
@@ -388,12 +389,16 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
 
 // One upload at most: the saved batch, else a new one from the queue, under the upload lease. Returns
 // without sending while the last upload is under FL_UPLOAD_SPACING_MS old, while a 429 or a refusal
-// skips uploads, when nothing waits, and when the lease is busy past the deadline.
+// skips uploads, when nothing waits, and when the lease is busy past the deadline or taken with less
+// than FL_UPLOAD_MIN_CALL_MS left before it.
 export async function uploadOnce({ classRef, client, deadline, allowed, now = Date.now }: UploadInput)
   : Promise<UploadOutcome> {
   const leaseMs = Math.max(0, Math.min(FL_REQUEST_TIMEOUT_MS, deadline - Date.now()));
   try {
     return await withClassLease(classRef, "uploadLease", leaseMs, { deadline }, async () => {
+      if (deadline - Date.now() < FL_UPLOAD_MIN_CALL_MS) {
+        return "busy";
+      }
       const at = now();
       const prepared = await prepareBatch(classRef, at, allowed);
       if (typeof prepared === "string") {

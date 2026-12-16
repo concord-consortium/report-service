@@ -35,6 +35,8 @@ export const FL_UPLOAD_SPACING_MS = 5_000;
 export const FL_SIGNAL_MAX_AGE_MS = 24 * 3_600_000;
 export const FL_SIGNAL_TTL_MS = FL_SIGNAL_MAX_AGE_MS + 2 * 3_600_000;
 export const FL_UPLOAD_REFUSED_MS = 5 * 60_000;
+// The least time before its deadline an upload is started with; with less left it waits for a later one.
+export const FL_UPLOAD_MIN_CALL_MS = 1_000;
 // The releases whose sessions take a tutor request's unsaved_answers; any other refuses the request.
 export const FL_ATTENTION_RELEASES: readonly string[] = ["ap-learn-attention-v1", "ap-learn-task-reference-v1"];
 // How long a tutor request waits for the upload made just before it.
@@ -43,8 +45,8 @@ export const FL_ATTENTION_WAIT_MS = 3_000;
 // the turn checks go on (ForeverLearning refuses receipts after 24 hours).
 export const FL_EVENT_RECHECK_MS = [67_000, 193_000, 251_000, 317_000];
 export const FL_EVENT_RECHECK_MAX_MS = 24 * 3_600_000;
-// How long an event turn may take with its recovery: a result fetch or resend after a lost answer
-// still ends before the function timeout.
+// How long after its drain starts an event turn, with its recovery, may run: a result fetch or resend
+// after a lost answer still ends before the function timeout.
 export const FL_EVENT_TURN_DEADLINE_MS = (CHAT_FUNCTION_TIMEOUT_S - 10) * 1000;
 // How far into a receipt's invocation a relay that died may still be started: one takes at most a
 // reservation's calls, its close and one held final's calls.

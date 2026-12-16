@@ -537,7 +537,7 @@ export function createForeverLearningProvider({
     const turnKey = recordKeyOf(turn.owner, turn.activityId);
     const firstUpload = firstUploadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId);
     const started = Date.now();
-    const limit = started + (event ? FL_EVENT_TURN_DEADLINE_MS : FL_TURN_BUDGET_MS);
+    const limit = event ? turn.drainStartedAt + FL_EVENT_TURN_DEADLINE_MS : started + FL_TURN_BUDGET_MS;
     const onRequestId = (id: string) => noteRequestId(ref, id);
     let keepsKey = false;
     // The failures that end an event turn with no recovery: the 409 retry's own outcome.
@@ -739,6 +739,14 @@ export function createForeverLearningProvider({
         () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
     };
 
+    // An event turn's receipt other than suppressed leaves its outcome unknown under the receipt's request id.
+    const openReceipt = (got: ChatAnswer): ChatAnswer => {
+      if (event && isOpportunity(got) && got.opportunity.status !== "suppressed") {
+        throw unconfirmed(got.opportunity.request_id);
+      }
+      return got;
+    };
+
     // A quiet unit refused at the door on a session its status check found closed is sent once more, as
     // a new request on a new session for its activity, inside the turn's limit.
     const send = async () => {
@@ -765,12 +773,12 @@ export function createForeverLearningProvider({
         try {
           let got: ChatAnswer;
           try {
-            got = await deliver(saved, leaseBudget, until);
+            got = openReceipt(await deliver(saved, leaseBudget, until));
           } catch (e) {
             if (!event) {
               throw e;
             }
-            got = await recoverEvent(saved, e);
+            got = openReceipt(await recoverEvent(saved, e));
           }
           return { reservation: saved, answer: got };
         } catch (e) {
@@ -821,7 +829,7 @@ export function createForeverLearningProvider({
 
     if (isOpportunity(answer)) {
       const receipt = answer.opportunity;
-      if (!event || receipt.status !== "suppressed") {
+      if (!event) {
         throw unconfirmed(receipt.request_id);
       }
       // A suppressed opportunity was no tutor request, and its interval is advanced as a reply's is.

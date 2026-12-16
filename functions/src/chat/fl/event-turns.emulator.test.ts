@@ -6,8 +6,10 @@ import * as path from "path";
 
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
+import { TutorProvider, createProviderRegistry } from "../provider";
 import { sessionRef } from "../session";
 import { clearCatalogCache } from "./catalog";
+import { FL_EVENT_TURN_DEADLINE_MS } from "./constants";
 import { eventChecksOf } from "./event-recovery";
 import {
   FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, flHarness, serveActivities,
@@ -313,6 +315,26 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
         .toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: receipt.request_id });
     });
 
+    it.each(["in_progress", "committed"])(
+      "asks /recover for the request id of a receipt answering an event turn with any status but suppressed, and records the check it leaves open (%s)",
+      async status => {
+        const { classRef, offering } = student();
+        const o = offering(`328-${status}`);
+        const { deps } = depsFor(events);
+        const receipt = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/opportunity-receipt-suppressed.json"), "utf8"));
+        stub.script("chat", { body: { ...receipt, status } });
+        stub.script("recover", { recover: "in_progress" });
+
+        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+        const recover = stub.requests.find(r => r.route === "recover");
+        expect(JSON.parse(recover?.body ?? "{}")).toEqual({ request_id: receipt.request_id });
+        const checks = Object.values(eventChecksOf(await classRef.get()));
+        expect(checks).toHaveLength(1);
+        expect(checks[0]).toMatchObject({ requestId: receipt.request_id });
+        expect(await replies(o.messagesCol)).toHaveLength(0);
+      });
+
     it("asks /recover for the request id a 5xx refusal names", async () => {
       const o = student().offering("324");
       const { deps } = depsFor(events);
@@ -334,6 +356,22 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
         await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
         return { o, classRef };
       };
+
+      it("is not sent again when the drain started too long ago to leave the event turn time", async () => {
+        const o = student().offering("334");
+        const { deps, provider } = depsFor({ ...events, chatTimeoutMs: 300 });
+        const late: TutorProvider = {
+          ...provider,
+          processTurn: turn => provider.processTurn({ ...turn, drainStartedAt: turn.drainStartedAt - FL_EVENT_TURN_DEADLINE_MS }),
+        };
+        stub.script("chat", { hang: true });
+
+        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation,
+          { ...deps, providers: () => createProviderRegistry({ foreverlearning: () => late }) });
+
+        expect(chats()).toHaveLength(1);
+        expect(await replies(o.messagesCol)).toHaveLength(0);
+      });
 
       it("is sent once more, the same body under the same key, and its reply written", async () => {
         const { o } = await lost("331");

@@ -1,5 +1,6 @@
-// The parts of a ForeverLearning context packet an interactive's turn adds: its interactive_context and
-// feedback_context, the targets it advertised, and the trigger a typed or interactive turn sends.
+// The parts of a ForeverLearning context packet a turn's unit adds: an interactive's interactive_context and
+// feedback_context and the targets it advertised, the trigger a typed, interactive or event turn sends, and
+// an event turn's closing APOpportunityObserved event and the completeness flags its log carries.
 import { Page } from "./types";
 import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
@@ -7,9 +8,15 @@ import { Advertised } from "./directives";
 import { ApCatalogPage } from "./fl/catalog";
 import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
 import { EventTrigger } from "./provider";
+import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
 
-export const MAX_ADVERTISED_TARGETS = 16;
-export const MAX_MODEL_URL = 1024;
+interface InteractiveContextSchema {
+  properties: { model_url: { maxLength: number }; capabilities: { properties: { target_ids: { maxItems: number } } } };
+}
+const { properties: interactiveContextProps } =
+  contextSchema.properties.interactive_context.anyOf[0] as InteractiveContextSchema;
+export const MAX_ADVERTISED_TARGETS = interactiveContextProps.capabilities.properties.target_ids.maxItems;
+export const MAX_MODEL_URL = interactiveContextProps.model_url.maxLength;
 
 export interface InteractiveParts {
   interactiveContext: Record<string, unknown> | null;

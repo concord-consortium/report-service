@@ -5,7 +5,8 @@ import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
 import { validateContext } from "./fl/validate";
 import { FEEDBACK_ITEMS_KEY } from "./interactive-context";
 import {
-  MAX_ADVERTISED_TARGETS, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent, turnTrigger,
+  MAX_ADVERTISED_TARGETS, MAX_MODEL_URL, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
+  turnTrigger,
 } from "./interactive-packet";
 import { EventObservation, EventTrigger } from "./provider";
 import { Page } from "./types";
@@ -85,6 +86,11 @@ describe("interactiveParts", () => {
   it("skips a targets entry that is a string or has a numeric id", () => {
     const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["spark-button"]);
+  });
+
+  it("takes its target and model URL limits from the context schema", () => {
+    expect(Number.isInteger(MAX_ADVERTISED_TARGETS) && MAX_ADVERTISED_TARGETS > 0).toBe(true);
+    expect(Number.isInteger(MAX_MODEL_URL) && MAX_MODEL_URL > 0).toBe(true);
   });
 
   it("caps the advertised targets", () => {

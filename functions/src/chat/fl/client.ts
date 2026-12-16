@@ -111,7 +111,9 @@ const readJson = async (res: Response): Promise<any> => {
 };
 
 // A failed request other than chat. status is the HTTP status of an answer that was not ok, and
-// undefined when no answer came (a network error or a timeout); flCode is its error body's code.
+// undefined when no usable answer came: a network error or a timeout, an answer the call cannot use
+// (no status, no may_present, an invalid receipt, a closed session prepared twice), or no Memory key
+// to send with; flCode is its error body's code.
 export class FlRequestError extends ChatTurnError {
   constructor(message: string, public readonly status?: number, public readonly flCode?: string) {
     super("PROVIDER_ERROR", message);
