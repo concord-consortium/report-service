@@ -250,26 +250,17 @@ export function acceptInterval(buffer: ActivityBuffer, accepted: AcceptedActivit
   };
 }
 
-// Builds a context that fits MAX_CONTEXT_BYTES: unsaved answers go first, oldest first, then events
-// one at a time by foldOne. The buffer returned holds the events the context was built with.
+// Folds events one at a time by foldOne until the context fits MAX_CONTEXT_BYTES or none is left; the
+// buffer returned holds the events the context was built with.
 export function fitToBytes<C extends object>(
   buffer: ActivityBuffer, build: (buffer: ActivityBuffer) => C,
 ): { context: C; buffer: ActivityBuffer } {
   let current = buffer;
-  let answersDropped = 0;
   for (;;) {
-    const built = build(current);
-    const answers = (built as { unsaved_answers?: unknown[] }).unsaved_answers;
-    const context = answers && answersDropped > 0 ? { ...built, unsaved_answers: answers.slice(answersDropped) } : built;
-    if (contextBytes(context) <= MAX_CONTEXT_BYTES) {
+    const context = build(current);
+    if (contextBytes(context) <= MAX_CONTEXT_BYTES || current.entries.length === 0) {
       return { context, buffer: current };
     }
-    if (answers && answers.length > answersDropped) {
-      answersDropped++;
-    } else if (current.entries.length > 0) {
-      current = foldEntry(current);
-    } else {
-      return { context, buffer: current };
-    }
+    current = foldEntry(current);
   }
 }

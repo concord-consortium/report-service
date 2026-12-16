@@ -1,7 +1,7 @@
 import {
   AP_REPLY_TIMEOUT_MS, CHAT_FUNCTION_TIMEOUT_S, DEAD_RELAY_WINDOW_MS, FL_CHAT_TIMEOUT_MS, FL_DELIVERY_BUDGET_MS, FL_LEASE_WAIT_MS,
-  FL_EVENT_RECHECK_MS, FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS, FL_UPLOAD_SPACING_MS,
-  STALE_LOCK_MS,
+  FL_ATTENTION_WAIT_MS, FL_EVENT_RECHECK_MS, FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
+  FL_UPLOAD_SPACING_MS, STALE_LOCK_MS,
 } from "./constants";
 
 describe("Attention uploads", () => {
@@ -17,6 +17,11 @@ describe("the timeout chain", () => {
 
   it("lets a turn that never waits start its chat before the lease deadline", () => {
     expect(FL_TURN_BUDGET_MS - FL_CHAT_TIMEOUT_MS).toBeLessThan(FL_LEASE_WAIT_MS);
+  });
+
+  it("keeps a turn that waits for the upload before its request inside AP's wait and the lease deadline", () => {
+    expect(FL_TURN_BUDGET_MS + FL_ATTENTION_WAIT_MS).toBeLessThan(AP_REPLY_TIMEOUT_MS);
+    expect(FL_TURN_BUDGET_MS - FL_CHAT_TIMEOUT_MS + FL_ATTENTION_WAIT_MS).toBeLessThan(FL_LEASE_WAIT_MS);
   });
 
   it("keeps the turn below the function timeout, and that below the stale-lock window", () => {

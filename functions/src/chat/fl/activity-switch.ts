@@ -96,8 +96,8 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
 
 // Queues the saved answers again as restored, and counts the stored answers' age from this read, unless
 // the session was replaced or read again meanwhile. A failed read is left to the next page change.
-async function rereadAnswers(classRef: DocumentReference, recordKey: string, sessionId: string, retentionDays: number,
-                             reread: FirstUpload): Promise<void> {
+export async function rereadAnswers(classRef: DocumentReference, recordKey: string, sessionId: string,
+                                    retentionDays: number, reread: FirstUpload): Promise<void> {
   const write = await reread(sessionId).catch(e => {
     console.warn(`[fl] saved answers of session ${sessionId} not read again: ${e?.message ?? e}`);
     return undefined;

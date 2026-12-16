@@ -2,7 +2,10 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { SseParser } from "./sse";
-import { MAX_CONTEXT_BYTES, validateContext, validateOpportunityReceipt, validateResponse } from "./validate";
+import {
+  MAX_CONTEXT_BYTES, MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, validateContext, validateOpportunityReceipt,
+  validateResponse,
+} from "./validate";
 
 const fixtures = path.join(__dirname, "__fixtures__");
 const readJson = (rel: string) => JSON.parse(fs.readFileSync(path.join(fixtures, rel), "utf8"));
@@ -63,6 +66,28 @@ describe("validateContext", () => {
     const v = validateContext(c);
     expect(v.ok).toBe(false);
     expect(v.errors.some(e => e.includes(".between_turn_activity.events"))).toBe(true);
+  });
+
+  const answers = (count: number, length: number) =>
+    Array.from({ length: count }, (_, i) => ({ question_id: `q${i}`, text: "a".repeat(length), saved_before_ms: i }));
+
+  it("refuses unsaved_answers over their own byte limit", () => {
+    const c = { ...context(), unsaved_answers: answers(5, 3_500) };
+    expect(validateContext(c)).toEqual({ ok: false, errors: [expect.stringContaining(`over ${MAX_UNSAVED_BYTES}`)] });
+  });
+
+  it("takes unsaved_answers that bring the whole packet over the context's byte limit", () => {
+    const c = context();
+    const details = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "d".repeat(60)]));
+    c.between_turn_activity.events = Array.from({ length: 12 }, (_, i) => ({ ...event(details), event_id: `e${i}` }));
+    c.unsaved_answers = answers(4, 3_900);
+    expect(Buffer.byteLength(JSON.stringify(c), "utf8")).toBeGreaterThan(MAX_CONTEXT_BYTES);
+    expect(validateContext(c)).toEqual({ ok: true, errors: [] });
+  });
+
+  it("limits the list to 20 items and saved_before_ms to one day", () => {
+    expect(MAX_UNSAVED_ANSWERS).toBe(20);
+    expect(MAX_SAVED_BEFORE_MS).toBe(86_400_000);
   });
 
   it("refuses a packet over the byte limit before validating it", () => {

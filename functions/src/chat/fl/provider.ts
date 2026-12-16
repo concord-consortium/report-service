@@ -18,13 +18,13 @@ import {
 } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
-import { activitySwitch } from "./activity-switch";
+import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
-import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, uploadOnce } from "./attention-upload";
+import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
 import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity } from "./client";
 import {
-  AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
+  AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
   FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
@@ -48,7 +48,7 @@ import {
   Reservation, discardUnsent, noteRequestId, renewKey, replaceReservation, reservationRef, reserve,
 } from "./reservation";
 import {
-  ActivitySession, FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
+  ActivitySession, FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, isStale, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
   unmarkTutorRequest,
 } from "./session";
 import { CatalogIds, StagingIdMap, catalogTaskId } from "./staging-map";
@@ -118,7 +118,7 @@ export function createForeverLearningProvider({
   client, db, newBudget = newLeaseBudget, loadStagingMap, retentionDays = FL_ATTENTION_RETENTION_DAYS_DEFAULT,
   memoryKeySet = false, loadAssistants, now: clock = Date.now,
 }: FlProviderDeps): TutorProvider {
-  // The start of the latest drain of each conversation that has tried its one upload.
+  // When each conversation last tried an upload: a drain makes none once one is at or after its start.
   const uploadedAt = new Map<string, number>();
 
   const entriesNow = async () => new Map([...(await loadAssistants()).byKey.values()].map(e => [e.id, e]));
@@ -138,10 +138,10 @@ export function createForeverLearningProvider({
   };
 
   const uploadFor = async (classRef: DocumentReference, conversation: string, startedAt: number, deadline: number) => {
-    if (!memoryKeySet || uploadedAt.get(conversation) === startedAt) {
+    if (!memoryKeySet || (uploadedAt.get(conversation) ?? -Infinity) >= startedAt) {
       return;
     }
-    uploadedAt.set(conversation, startedAt);
+    uploadedAt.set(conversation, Date.now());
     try {
       const entries = await entriesNow();
       if (!uploadsOn(entries)) {
@@ -376,6 +376,35 @@ export function createForeverLearningProvider({
     docs: turn.unit.docs,
   });
 
+  // unsaved_answers for a request on a session whose release takes them, after the drain's one upload.
+  const unsavedFor = async (turn: ChatTurn, classRef: DocumentReference, sessionId: string, userId: string) => {
+    const recordKey = recordKeyOf(turn.owner, turn.activityId);
+    const record = classFlStateOf(await classRef.get()).activities?.[recordKey];
+    const on = attentionOn(attentionSwitches(turn.assistant, memoryKeySet));
+    if (record?.sessionId !== sessionId || !FL_ATTENTION_RELEASES.includes(record.contentRelease ?? "") || !on) {
+      return undefined;
+    }
+    const reread = isStale(record, Date.now(), retentionDays)
+      ? rereadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId) : undefined;
+    if (reread) {
+      await rereadAnswers(classRef, recordKey, sessionId, retentionDays, reread);
+    }
+    const entries = await entriesNow();
+    const conversation = turn.conversation.parentPath;
+    if ((uploadedAt.get(conversation) ?? -Infinity) < turn.drainStartedAt) {
+      uploadedAt.set(conversation, Date.now());
+      try {
+        await uploadOnce({
+          classRef, client, deadline: Date.now() + FL_ATTENTION_WAIT_MS, allowed: signalsAllowed(entries), now: clock,
+        });
+      } catch (e: any) {
+        console.warn(`[fl] Attention upload before a request on ${classRef.path} failed: ${e?.message ?? e}`);
+      }
+    }
+    const screened = classFlStateOf(await classRef.get()).activities?.[recordKey]?.screened;
+    return unsavedAnswers(classRef, sessionId, screened, signalsAllowed(entries), clock());
+  };
+
   const lostWrites = async ({ conversation, ...unit }: LostUnit): Promise<ClassWrite[]> => {
     const classRef = learnerRef(db, conversation, unit.owner);
     return classRef ? safeAttentionWrites({ ...unit, source: conversation.source }, classRef) : [];
@@ -451,10 +480,11 @@ export function createForeverLearningProvider({
       ? eventInterval(buffer, completenessFlags(doc), acceptedLogs, cursor => opportunityObservedEvent(event, cursor))
       : betweenTurnActivity(buffer);
     const trace = { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 };
+    const unsaved = await unsavedFor(turn, classRef, sessionId, userId);
     const { context } = fitToBytes(forSession(state.buffer, sessionId), buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
       interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
-      between: between(buffer),
+      between: between(buffer), unsavedAnswers: unsaved,
     }));
     const validation = validateContext(context);
     if (!validation.ok) {

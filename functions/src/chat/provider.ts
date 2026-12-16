@@ -56,6 +56,8 @@ export interface ChatTurn {
   learner: LearnerContext | null;
   // set when the unit is an event turn
   event: EventTrigger | null;
+  // when the drain running the turn started, as atIdle's startedAt
+  drainStartedAt: number;
   // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known, with
   // the provider state a drain that dies keeps when given
   markPending(requestId?: string, state?: Record<string, unknown>): Promise<void>;

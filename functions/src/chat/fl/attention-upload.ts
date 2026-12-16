@@ -10,6 +10,7 @@ import {
   FL_REQUEST_TIMEOUT_MS, FL_SIGNAL_MAX_AGE_MS, FL_SIGNAL_TTL_MS, FL_UPLOAD_REFUSED_MS, FL_UPLOAD_SPACING_MS,
 } from "./constants";
 import { withClassLease } from "./lease";
+import { MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, unsavedBytes } from "./validate";
 import { ActivitySession, classFlStateOf, flPath } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -194,9 +195,12 @@ function recordOf(snap: DocumentSnapshot, sessionId: string): [string, ActivityS
   return Object.entries(classFlStateOf(snap).activities ?? {}).find(([, r]) => r.sessionId === sessionId);
 }
 
+// When an answer_saved signal's answer was saved: a restored one before its signal.
+const savedAtOf = (s: Signal) => Date.parse(s.occurredAt) - Number(s.fields.saved_before_ms ?? 0);
+
 // A current answer ForeverLearning took as too old or out of order, sent once more as a new signal.
 function resent(s: BatchSignal, now: number): QueuedSignal {
-  const savedAt = Date.parse(s.signal.occurredAt) - Number(s.signal.fields.saved_before_ms ?? 0);
+  const savedAt = savedAtOf(s.signal);
   const origin = s.signal.fields.origin === "cleared" ? "cleared" : "restored";
   return {
     signal: { ...s.signal, eventId: `${s.signal.eventId}:r`, occurredAt: new Date(now).toISOString(),
@@ -418,4 +422,52 @@ export async function signalsWaiting(classRef: DocumentReference, sessionId: str
     classRef.collection(ATTENTION_BATCHES).where("sessionId", "==", sessionId).limit(1).get(),
   ]);
   return !queued.empty || !saved.empty;
+}
+
+export type UnsavedAnswer =
+  | { question_id: string; text: string; saved_before_ms: number }
+  | { question_id: string; cleared: true; saved_before_ms: number };
+
+// The newest save of each question of the session that no receipt covers yet, queued or in the saved
+// batch, as a tutor request's unsaved_answers: newest first, each whole, up to ForeverLearning's count
+// and size. A question whose newest save was cut for its signal, or whose text a receipt named
+// screened, is left out.
+export async function unsavedAnswers(classRef: DocumentReference, sessionId: string,
+                                     screened: Record<string, string> | undefined, allowed: SignalAllowed,
+                                     now: number): Promise<UnsavedAnswer[]> {
+  const [queued, saved] = await Promise.all([
+    classRef.collection(ATTENTION_QUEUE).where("sessionId", "==", sessionId).get(),
+    classRef.collection(ATTENTION_BATCHES).where("sessionId", "==", sessionId).limit(1).get(),
+  ]);
+  const waiting = [
+    ...queued.docs.map(d => ({ signal: d.get("signal") as Signal, hash: d.get("answerHash") as string | null, entryId: String(d.get("entryId")) })),
+    ...((saved.docs[0]?.get("signals") ?? []) as BatchSignal[]),
+  ].filter(w => w.signal.type === "answer_saved" && allowed(w.entryId, w.signal));
+  const newest = new Map<string, { fields: Signal["fields"]; hash: string | null; savedAt: number }>();
+  for (const { signal, hash } of waiting) {
+    const questionId = String(signal.fields.question_id);
+    const savedAt = savedAtOf(signal);
+    if ((newest.get(questionId)?.savedAt ?? -Infinity) < savedAt) {
+      newest.set(questionId, { fields: signal.fields, hash, savedAt });
+    }
+  }
+  const answers: UnsavedAnswer[] = [];
+  const byNewest = [...newest.entries()].sort(([, a], [, b]) => b.savedAt - a.savedAt);
+  for (const [questionId, { fields, hash, savedAt }] of byNewest) {
+    if (answers.length === MAX_UNSAVED_ANSWERS) {
+      break;
+    }
+    if (fields.over_length || (hash && screened?.[questionId] === hash)) {
+      continue;
+    }
+    const saved_before_ms = Math.min(MAX_SAVED_BEFORE_MS, Math.max(0, now - savedAt));
+    const text = fields.answer;
+    const item: UnsavedAnswer | undefined = typeof text === "string"
+      ? (text.length > 0 ? { question_id: questionId, text, saved_before_ms } : undefined)
+      : { question_id: questionId, cleared: true, saved_before_ms };
+    if (item && unsavedBytes([...answers, item]) <= MAX_UNSAVED_BYTES) {
+      answers.push(item);
+    }
+  }
+  return answers;
 }

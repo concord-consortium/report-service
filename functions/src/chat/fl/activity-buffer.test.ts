@@ -215,31 +215,31 @@ describe("forSession", () => {
 });
 
 describe("fitToBytes", () => {
-  it("drops unsaved answers oldest first, then folds events, until the context fits", () => {
+  it("folds events until the context fits", () => {
     const wide = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "€".repeat(64)]));
     const buffer = addLogs(newBuffer("s1"), logs(12, { data: wide }));
-    const answers = Array.from({ length: 20 }, (_, i) => ({ question_id: `q${i}`, answer: "a".repeat(400) }));
-    const build = (b: ActivityBuffer) => ({ ...contextFixture(), between_turn_activity: betweenTurnActivity(b), unsaved_answers: answers });
+    const build = (b: ActivityBuffer) => ({ ...contextFixture(), between_turn_activity: betweenTurnActivity(b) });
 
     const { context, buffer: fitted } = fitToBytes(buffer, build);
 
     expect(Buffer.byteLength(JSON.stringify(context), "utf8")).toBeLessThanOrEqual(MAX_CONTEXT_BYTES);
-    expect(context.unsaved_answers).toEqual([]);
     expect(fitted.entries.length).toBeLessThan(12);
     expect(fitted.folded).toHaveLength(12 - fitted.entries.length);
-    const { unsaved_answers, ...packet } = context;
-    expect(validateContext(packet)).toEqual({ ok: true, errors: [] });
+    expect(validateContext(context)).toEqual({ ok: true, errors: [] });
   });
 
-  it("keeps the newest unsaved answers when dropping some is enough", () => {
-    const answers = Array.from({ length: 80 }, (_, i) => ({ question_id: `q${i}`, answer: "a".repeat(400) }));
-    const buffer = addLogs(newBuffer("s1"), logs(2));
+  it("leaves unsaved answers out of the context's size, so they never fold an event", () => {
+    const answers = Array.from({ length: 20 }, (_, i) => ({ question_id: `q${i}`, text: "a".repeat(740), saved_before_ms: i }));
+    const wide = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "€".repeat(64)]));
+    const buffer = addLogs(newBuffer("s1"), logs(6, { data: wide }));
     const { context, buffer: fitted } = fitToBytes(buffer, b => ({
       ...contextFixture(), between_turn_activity: betweenTurnActivity(b), unsaved_answers: answers,
     }));
-    expect(context.unsaved_answers.length).toBeGreaterThan(0);
-    expect(context.unsaved_answers[context.unsaved_answers.length - 1]).toEqual(answers[79]);
+
+    expect(Buffer.byteLength(JSON.stringify(context), "utf8")).toBeGreaterThan(MAX_CONTEXT_BYTES);
+    expect(context.unsaved_answers).toBe(answers);
     expect(fitted).toBe(buffer);
+    expect(validateContext(context)).toEqual({ ok: true, errors: [] });
   });
 });
 

@@ -5,6 +5,7 @@ import { PermanentUnitError } from "../permanent-error";
 import { Activity, Page } from "../types";
 import { ApCatalog, CatalogPlace, catalogPlace } from "./catalog";
 import { betweenTurnActivity } from "./activity-buffer";
+import { UnsavedAnswer } from "./attention-upload";
 import { StagingIdMap, catalogIds } from "./staging-map";
 import { taskPrompt } from "./task-prompt";
 
@@ -27,6 +28,7 @@ export interface ContextInput {
   trigger?: Record<string, unknown>;
   interactiveContext?: Record<string, unknown> | null;
   feedbackContext?: unknown[];
+  unsavedAnswers?: UnsavedAnswer[];
 }
 
 export interface TurnPlace {
@@ -88,5 +90,6 @@ export function buildContext(input: ContextInput) {
     interactive_context: input.interactiveContext ?? null,
     between_turn_activity: input.between,
     feedback_context: input.feedbackContext ?? [],
+    ...(input.unsavedAnswers?.length ? { unsaved_answers: input.unsavedAnswers } : {}),
   };
 }

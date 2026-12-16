@@ -35,6 +35,10 @@ export const FL_UPLOAD_SPACING_MS = 5_000;
 export const FL_SIGNAL_MAX_AGE_MS = 24 * 3_600_000;
 export const FL_SIGNAL_TTL_MS = FL_SIGNAL_MAX_AGE_MS + 2 * 3_600_000;
 export const FL_UPLOAD_REFUSED_MS = 5 * 60_000;
+// The releases whose sessions take a tutor request's unsaved_answers; any other refuses the request.
+export const FL_ATTENTION_RELEASES: readonly string[] = ["ap-learn-attention-v1", "ap-learn-task-reference-v1"];
+// How long a tutor request waits for the upload made just before it.
+export const FL_ATTENTION_WAIT_MS = 3_000;
 // The wait before each later check of an unsettled event turn, the last repeated, and how long after
 // the turn checks go on (ForeverLearning refuses receipts after 24 hours).
 export const FL_EVENT_RECHECK_MS = [67_000, 193_000, 251_000, 317_000];

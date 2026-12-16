@@ -720,6 +720,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         session,
         state: turnState,
         event,
+        drainStartedAt: startedAt,
         learner: learnerNow && {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
