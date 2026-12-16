@@ -42,16 +42,19 @@ const namedSequence = (activityUrl: unknown): string | undefined =>
 const sequenceId = (named: string | undefined, sequenceIds: string[]): string | undefined =>
   named && sequenceIds.includes(named) ? named : sequenceIds[0];
 
+// The catalog ids of a learner doc's place, translated through the staging map.
+export const placeIds = (stagingMap: StagingIdMap | undefined, doc: Record<string, any>, lessonId: string) =>
+  catalogIds(stagingMap, {
+    lessonId, activityId: String(doc.activityId), pageId: String(doc.pageId), sequenceId: namedSequence(doc.activityUrl),
+  });
+
 // The turn's IDs as the catalog knows them and its place in the session's pinned catalog. Throws a
 // PermanentUnitError CATALOG_MISMATCH when the place is not in the catalog, or, on a staging page, not
 // in the staging ID map or with a hash the catalog disagrees with. A staging place is sent as the
 // catalog's IDs; its page visit, task prompt and everything else are the turn's own.
 export function turnPlace(input: Pick<ContextInput, "catalog" | "doc" | "lessonId" | "stagingMap">): TurnPlace {
   const { catalog, doc } = input;
-  const ids = catalogIds(input.stagingMap, {
-    lessonId: input.lessonId, activityId: String(doc.activityId), pageId: String(doc.pageId),
-    sequenceId: namedSequence(doc.activityUrl),
-  });
+  const ids = placeIds(input.stagingMap, doc, input.lessonId);
   const place = catalogPlace(catalog, ids.activityId, ids.pageId, ids.taskId);
   if (ids.contentSha256 !== undefined && ids.contentSha256 !== place.activity.content_sha256) {
     throw new PermanentUnitError(`the staging ID map's hash for activity ${ids.activityId} differs from catalog `

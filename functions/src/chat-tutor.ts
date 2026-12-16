@@ -66,6 +66,7 @@ const deps: HandlerDeps = {
     }),
     [FOREVERLEARNING_PROVIDER_ID]: () => createForeverLearningProvider({
       client: flClient(), db: admin.firestore(), loadStagingMap, retentionDays: retentionDays(),
+      memoryKeySet: flMemoryKey.value() !== "",
     }),
   }),
   loadAssistants,

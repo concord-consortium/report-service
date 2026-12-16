@@ -7,7 +7,7 @@
 import * as admin from "firebase-admin";
 
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
-import { ChatErrorCode, asProviderError, errorCodeOf, turnStateOf } from "./codes";
+import { ChatErrorCode, asProviderError, classWritesOf, errorCodeOf, turnStateOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
 import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending, unconfirmedPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
@@ -19,12 +19,12 @@ import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./l
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import {
-  ChatTurn, ChatUnit, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
+  ChatTurn, ChatUnit, ClassWrite, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
 } from "./provider";
 import { DEFAULT_PROVIDER_ID, FOREVERLEARNING_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
 import {
-  SessionDoc, addServerDocWrites, addSessionWrite, providerEntryOf, providerStateFor, readSession, sessionRef,
+  SessionDoc, addClassWrites, addServerDocWrites, addSessionWrite, providerEntryOf, providerStateFor, readSession, sessionRef,
 } from "./session";
 
 // One drain query page. NOTE: non-pending docs (assistant replies, receipts, consumed recovery controls;
@@ -277,12 +277,13 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   };
 
   // Ends a quiet turn in one batch: an error reply (none for an event turn, which records its run), any
-  // provider state its error carries, the in-flight delivery and the saved request gone, and the
-  // cursor past the doc. The conversation is left to settle idle.
-  const settleQuietly = async (doc: MsgSnap, code: string, saved?: DeliverySession) => {
+  // provider state its error carries, the unit's class writes (its Attention signals), the in-flight
+  // delivery and the saved request gone, and the cursor past the doc. The conversation is left to settle idle.
+  const settleQuietly = async (doc: MsgSnap, code: string, saved?: DeliverySession, classWrites?: ClassWrite[]) => {
     const data = doc.data();
     const place = placeOf(conversation, data);
     const batch = db.batch();
+    addClassWrites(batch, learnerRef(db, conversation, owner) ?? undefined, classWrites);
     if (data.kind === "log") {
       const run = eventRunOf(data);
       if (run) {
@@ -354,7 +355,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // activity, so a move to another provider, or to a page no provider takes, still closes the last
   // ForeverLearning session.
   let tracker: TutorProvider | null = null;
-  const switchActivity = async (routed: TutorProvider | null, docs: MsgSnap[]) => {
+  const switchActivity = async (routed: TutorProvider | null, docs: MsgSnap[], assistant?: AssistantEntry | null) => {
     const switcher = routed?.switchActivity ? routed
       : tracker ?? (session.activityCurrent !== undefined ? ctx.providers.get(FOREVERLEARNING_PROVIDER_ID) : null);
     if (!learnerPath || !switcher?.switchActivity) {
@@ -365,6 +366,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     for (const doc of docs) {
       await asProviderError(() => switcher.switchActivity!({
         conversation, owner, doc, learnerId: learnerDoc.learnerId, routed: switcher === routed,
+        assistant: switcher === routed ? assistant : undefined,
       }));
     }
     // The switch writes the session doc, and the turn's state must start from what it wrote.
@@ -392,6 +394,39 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }).catch(e => {
       console.warn(`[chat] lost event turn ${doc.id} on ${parentRef.path} was not recorded: ${e?.message ?? e}`);
     });
+  };
+
+  // The class writes of the unit a dead drain left in flight: the run of pending docs ending at `doc`
+  // that the drain grouped with it.
+  const lostWrites = async (doc: MsgSnap): Promise<ClassWrite[] | undefined> => {
+    const place = placeOf(conversation, doc.data());
+    const host = activityHost(doc.get("activityUrl"));
+    if (!learnerPath || !place || !host) {
+      return undefined;
+    }
+    try {
+      index = index ?? await ctx.loadAssistants();
+      const assistant = resolveAssistant(index, host, place.activityId);
+      const recorded = session.deliveryProvider;
+      const providerId = recorded && recorded.deliveryId === p0.delivery?.id ? recorded.provider : assistant?.provider;
+      const provider = providerId ? ctx.providers.get(providerId) : null;
+      if (!provider?.lostWrites) {
+        return undefined;
+      }
+      const pending = (await afterCursorQuery(lastSnap).endAt(doc).get()).docs.filter(isPending);
+      const docs: MsgSnap[] = [];
+      for (let i = pending.length - 1; i >= 0 && docs.length < MAX_COALESCED_LOGS; i--) {
+        const d = pending[i];
+        if (d.id !== doc.id && (d.get("kind") !== doc.get("kind") || doc.get("kind") !== "log" || !sameUnit(d, doc))) {
+          break;
+        }
+        docs.unshift(d);
+      }
+      return await provider.lostWrites({ conversation, owner, assistant, activityId: place.activityId, docs });
+    } catch (e: any) {
+      console.warn(`[chat] signals of lost turn ${doc.id} on ${parentRef.path} dropped: ${e?.message ?? e}`);
+      return undefined;
+    }
   };
 
   // A transient provider error propagates and leaves the control unconsumed, so the next trigger retries
@@ -439,7 +474,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         const provider = recorded && recorded.deliveryId === p0.delivery.id ? ctx.providers.get(recorded.provider) : null;
         await lostEvent(provider, message as MsgSnap, p0.delivery.requestId);
       }
-      await settleQuietly(message as MsgSnap, (await unconfirmedPending(ctx, p0.delivery.requestId)).code);
+      await settleQuietly(message as MsgSnap, (await unconfirmedPending(ctx, p0.delivery.requestId)).code, undefined,
+        await lostWrites(message as MsgSnap));
       worked = true;
       parentHeld = (await parentRef.get()).data() ?? {};
     }
@@ -649,7 +685,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         throw new PermanentUnitError(`no provider implementation for ${providerId}`, "PROVIDER_UNAVAILABLE");
       }
       if (unit.kind === "answer" && !provider.onAnswers) {
-        await switchActivity(provider, unit.docs);
+        await switchActivity(provider, unit.docs, assistant);
         await stepOver(last);
         continue;
       }
@@ -661,7 +697,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
 
       const learnerNow = learnerPath ? await loadLearner() : null;
-      await switchActivity(provider, unit.docs);
+      await switchActivity(provider, unit.docs, assistant);
       const parentNow = (await parentRef.get()).data() ?? {};
       calledProviderId = providerId;
       providerTurns++;
@@ -705,7 +741,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (quiet) {
         const turnState = turnStateOf(e);
         await settleQuietly(last, e instanceof DeliveryFailure ? e.code : errorCodeOf(e),
-          turnState && deliverySession ? { ...deliverySession, state: turnState } : undefined);
+          turnState && deliverySession ? { ...deliverySession, state: turnState } : undefined, classWritesOf(e));
         if (calledProviderId) {
           countTurn(calledProviderId);
         }
@@ -798,6 +834,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         }
       }
       addServerDocWrites(writeBatch, parentRef, turnResult.serverDocs);
+      addClassWrites(writeBatch, turnLearner?.ref, turnResult.classWrites);
       if (turnResult.resolvesNotice) {
         const noticeRef = messagesCol.doc(turnResult.resolvesNotice.noticeId);
         if ((await noticeRef.get()).exists) {

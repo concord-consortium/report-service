@@ -13,10 +13,13 @@
 // would silently swallow a student's message with no reply and no error, which is worse than a
 // visible stuck state. Only throw this where the input itself is the problem.
 import type { ChatErrorCode } from "./codes";
+import type { ClassWrite } from "./provider";
 
 export class PermanentUnitError extends Error {
   // the provider state a quiet settle saves
   turnState?: Record<string, unknown>;
+  // the class writes a quiet settle commits
+  classWrites?: ClassWrite[];
   constructor(message: string, public readonly code?: ChatErrorCode) {
     super(message);
     this.name = "PermanentUnitError";

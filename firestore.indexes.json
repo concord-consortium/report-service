@@ -551,6 +551,18 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "attentionQueue",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "attentionBatches",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "answers_async",
       "fieldPath": "updated",
       "ttl": false,

@@ -1,3 +1,5 @@
+import type { ClassWrite } from "../provider";
+
 export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
 
 // A turn whose outcome the conversation must record as a delivery: the drain writes it on the
@@ -5,6 +7,8 @@ export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "cl
 export class DeliveryFailure extends Error {
   // the provider state a quiet settle saves
   turnState?: Record<string, unknown>;
+  // the class writes a quiet settle commits
+  classWrites?: ClassWrite[];
   // set on a chat refused before any stream began
   atDoor?: boolean;
   // set on a chat that got no HTTP answer at all

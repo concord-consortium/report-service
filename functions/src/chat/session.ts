@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 
 import { ConversationType } from "./conversation";
+import { ClassWrite } from "./provider";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type WriteBatch = admin.firestore.WriteBatch;
@@ -103,6 +104,23 @@ export function addServerDocWrites(writer: DocWriter, parentRef: DocumentReferen
       writer.set(ref, data);
     } else {
       writer.delete(ref);
+    }
+  }
+}
+
+export function addClassWrites(batch: WriteBatch, classRef: DocumentReference | undefined,
+                               writes: ClassWrite[] | undefined): void {
+  if (!classRef) {
+    return;
+  }
+  for (const { path, data, mergeFields } of writes ?? []) {
+    const ref = path === "" ? classRef : classRef.firestore.doc(`${classRef.path}/${path}`);
+    if (data === null) {
+      batch.delete(ref);
+    } else if (mergeFields) {
+      batch.set(ref, data, { mergeFields });
+    } else {
+      batch.set(ref, data);
     }
   }
 }

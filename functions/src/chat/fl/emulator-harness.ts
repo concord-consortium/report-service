@@ -14,7 +14,7 @@ import { LeaseBudget } from "./lease";
 import { createForeverLearningProvider } from "./provider";
 import { classFlStateOf, recordKeyOf } from "./session";
 import { createReceiptRelay } from "./receipts";
-import { createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
+import { StagingIdMap, createStagingMapLoader, firestoreStagingMapReader } from "./staging-map";
 import { FlStub } from "./stub";
 
 export const FIXTURES = path.join(__dirname, "__fixtures__");
@@ -106,6 +106,8 @@ export interface DepsOptions {
   openai?: TutorProvider;
   newBudget?: () => LeaseBudget;
   deadRelayWindowMs?: number;
+  memoryKeySet?: boolean;
+  loadStagingMap?: () => Promise<StagingIdMap | undefined>;
 }
 
 // `db` and `stub` are read on every call: the app starts in beforeAll and each test starts its own stub.
@@ -120,8 +122,8 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
   const depsFor = (opts: DepsOptions = {}) => {
     const client = clientFor(opts);
     const provider = createForeverLearningProvider({
-      client, db: db(), newBudget: opts.newBudget,
-      loadStagingMap: createStagingMapLoader(firestoreStagingMapReader(db())),
+      client, db: db(), newBudget: opts.newBudget, memoryKeySet: opts.memoryKeySet,
+      loadStagingMap: opts.loadStagingMap ?? createStagingMapLoader(firestoreStagingMapReader(db())),
     });
     const deps: HandlerDeps = {
       providers: () => createProviderRegistry({

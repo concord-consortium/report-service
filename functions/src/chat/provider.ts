@@ -74,6 +74,14 @@ export interface Reply {
   errorCode?: string;
 }
 
+// A write under the class doc ("" for the class doc itself), committed with the unit: data to
+// set (only mergeFields when given), or null to delete.
+export interface ClassWrite {
+  path: string;
+  data: Record<string, unknown> | null;
+  mergeFields?: Array<string | admin.firestore.FieldPath>;
+}
+
 export interface TurnResult {
   // null: no assistant doc
   reply: Reply | null;
@@ -85,6 +93,8 @@ export interface TurnResult {
   replyRecord?: Record<string, unknown>;
   // server-only docs under {parentPath}/server/ to set (a map) or delete (null), in the same commit
   serverDocs?: Record<string, Record<string, unknown> | null>;
+  // writes under the learner's class doc, in the same commit
+  classWrites?: ClassWrite[];
   // the delivery notice a recovered turn's reply resolves
   resolvesNotice?: { noticeId: string; resolution: "recovered" };
 }
@@ -134,7 +144,7 @@ export interface TutorProvider {
   readonly eventTurns?: boolean;
   processTurn(turn: ChatTurn): Promise<TurnResult>;
   // called for an answer unit in place of processTurn; absent: the unit only advances the cursor
-  onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs">>;
+  onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs" | "classWrites">>;
   // called by the drain, under the lock
   recover(req: RecoveryRequest): Promise<RecoveryResult>;
   // called for each learner doc of a unit, in order, before the unit's provider call, on a conversation
@@ -148,6 +158,17 @@ export interface TutorProvider {
   // called before the drain settles an event turn whose outcome was lost: a dead drain's, or one
   // answered but not saved
   lostEvent?(input: LostEvent): Promise<void>;
+  // the class writes of a quiet unit a dead drain left in flight, committed as the drain settles it
+  lostWrites?(input: LostUnit): Promise<ClassWrite[]>;
+}
+
+export interface LostUnit {
+  conversation: Conversation;
+  owner: Record<string, any>;
+  assistant: AssistantEntry | null;
+  activityId: string;
+  // the unit's docs, oldest first
+  docs: QueryDocumentSnapshot[];
 }
 
 export interface LostEvent {
@@ -167,6 +188,8 @@ export interface ActivityDoc {
   // false when the provider only tracks the conversation's activity: it records the move and prepares
   // nothing
   routed: boolean;
+  // the doc's assistant entry, when routed
+  assistant?: AssistantEntry | null;
 }
 
 export interface IdleInput {

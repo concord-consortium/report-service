@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 
 import { FlClient } from "./client";
 import { LeaseBudget } from "./lease";
-import { addClose, classFlStateOf, isOpen, needsClose, openActivitySession, recordKeyOf } from "./session";
+import { FirstUpload, addClose, classFlStateOf, isOpen, needsClose, openActivitySession, recordKeyOf } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 
@@ -20,6 +20,8 @@ export interface SwitchInput {
   // false when nothing may be prepared for the doc (it is routed elsewhere, or its preparation failed too
   // recently): the move is still recorded
   routed: boolean;
+  // queues the first upload of a session prepared for the doc
+  firstUpload?: FirstUpload;
 }
 
 // Moves the conversation's current activity for one learner doc, recording a close for the session it
@@ -28,7 +30,7 @@ export interface SwitchInput {
 // the current activity from before the doc, so a return to an activity whose stored answers have grown
 // old replaces its session. A user or interactive doc's session is opened by its turn.
 export async function activitySwitch(input: SwitchInput): Promise<void> {
-  const { classRef, sessionDocRef, owner, kind, activityId, client, userId, budget, retentionDays, routed } = input;
+  const { classRef, sessionDocRef, owner, kind, activityId, client, userId, budget, retentionDays, routed, firstUpload } = input;
   const recordKey = recordKeyOf(owner, activityId);
   const { prepare } = await classRef.firestore.runTransaction(async tx => {
     const classSnap = await tx.get(classRef);
@@ -67,6 +69,7 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
     return { prepare: routed && !open && (kind === "log" || (kind === "answer" && wasCurrent)) };
   });
   if (prepare) {
-    await openActivitySession(classRef, client, userId, recordKey, budget, { current: true, retentionDays }, Infinity);
+    await openActivitySession(classRef, client, userId, recordKey, budget, { current: true, retentionDays, firstUpload },
+      Infinity);
   }
 }

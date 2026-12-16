@@ -524,6 +524,13 @@ describe("chat rules: learner path reads and backend-only docs", () => {
     await firebase.assertFails(learner.firestore().doc(classDoc).set({ learnerId: "ap-2" }));
   });
 
+  it("DENIES the owner reading or writing the class doc's Attention queue", async () => {
+    const queued = `sources/example.com/chats/${LEARNER_UID}/classes/ctx-1/attentionQueue/s1:l1`;
+    await adminDb().doc(queued).set({ activityId: "14384", sessionId: "s1", signal: { type: "page_opened" } });
+    await firebase.assertFails(learner.firestore().doc(queued).get());
+    await firebase.assertFails(learner.firestore().doc(queued).set({ activityId: "14384" }));
+  });
+
   it("DENIES reading and writing config/chatAssistants and a chatWakes doc", async () => {
     await adminDb().doc("config/chatAssistants").set({ entries: [] });
     await adminDb().doc("chatWakes/w1").set({ conversation: {} });

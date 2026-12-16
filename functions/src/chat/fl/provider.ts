@@ -14,7 +14,7 @@ import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
 import {
-  ActivityDoc, ChatTurn, IdleInput, LostEvent, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider,
+  ActivityDoc, ChatTurn, ClassWrite, IdleInput, LostEvent, LostUnit, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider,
 } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
@@ -32,15 +32,20 @@ import {
   sentBuffer,
 } from "./activity-buffer";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
-import { buildContext, turnPlace } from "./packet";
+import { buildContext, placeIds, turnPlace } from "./packet";
+import {
+  QueuedSignal, attentionOn, attentionSwitches, memoryOf, memoryWrite, queueInTransaction, queueWrites,
+} from "./attention-queue";
+import { activityOpened, signalsForDoc } from "./attention-signals";
 import { toReply } from "./reply";
 import {
   Reservation, discardUnsent, noteRequestId, renewKey, replaceReservation, reservationRef, reserve,
 } from "./reservation";
 import {
-  classFlStateOf, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses, unmarkTutorRequest,
+  FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
+  unmarkTutorRequest,
 } from "./session";
-import { StagingIdMap } from "./staging-map";
+import { CatalogIds, StagingIdMap } from "./staging-map";
 import { validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -81,17 +86,116 @@ const OFFERED: Record<string, string> = {
   retryable: "retry", unknown: "retry", failed: "continue", blocked: "continue", closed: "new_session",
 };
 
+// The docs of one unit, with what their signals are queued under.
+interface AttentionUnit {
+  assistant: ChatTurn["assistant"];
+  owner: Record<string, any>;
+  activityId: string;
+  docs: ChatTurn["unit"]["docs"];
+}
+
 export interface FlProviderDeps {
   client: FlClient;
   db: admin.firestore.Firestore;
   newBudget?: () => LeaseBudget;
   loadStagingMap: () => Promise<StagingIdMap | undefined>;
   retentionDays?: number;
+  // FL_MEMORY_KEY has a value, so Attention uploads can be made
+  memoryKeySet?: boolean;
 }
 
 export function createForeverLearningProvider({
   client, db, newBudget = newLeaseBudget, loadStagingMap, retentionDays = FL_ATTENTION_RETENTION_DAYS_DEFAULT,
+  memoryKeySet = false,
 }: FlProviderDeps): TutorProvider {
+  // The catalog ids of a learner doc's place, or undefined when its activityUrl or the staging map refuses it.
+  const docIds = async (doc: Record<string, any>, activityId: string) => {
+    const stagingMap = await loadStagingMap();
+    try {
+      const lessonId = resolveActivityUrl({
+        activityUrl: String(doc.activityUrl), messageActivityId: String(doc.activityId), paramActivityId: activityId,
+      });
+      return placeIds(stagingMap, doc, lessonId);
+    } catch (e) {
+      if (e instanceof PermanentUnitError) {
+        return undefined;
+      }
+      throw e;
+    }
+  };
+
+  // A session's activity_opened, dated just before the doc that opens it so it goes first.
+  const openedSignal = (sessionId: string, ids: CatalogIds, doc: Record<string, any>): QueuedSignal =>
+    ({ signal: activityOpened(sessionId, ids, 0, new Date(createdAtDate(doc.createdAt).getTime() - 1)), sources: [] });
+
+  // The callback that queues a new session's activity_opened, or undefined when the entry has Attention off
+  // or its ids cannot be had now, which leaves it to the next unit.
+  const firstUploadFor = async (classRef: DocumentReference, assistant: ChatTurn["assistant"],
+                                doc: Record<string, any>, activityId: string): Promise<FirstUpload | undefined> => {
+    if (!assistant || !attentionOn(attentionSwitches(assistant, memoryKeySet))) {
+      return undefined;
+    }
+    const ids = await docIds(doc, activityId).catch(e => {
+      console.warn(`[fl] activity_opened left to a later unit: ${e?.message ?? e}`);
+      return undefined;
+    });
+    return ids && ((tx, sessionId) => queueInTransaction(tx, classRef, { activityId, sessionId, entryId: assistant.id },
+      [openedSignal(sessionId, ids, doc)]));
+  };
+
+  // The unit's signals queued on its activity's session, and the signal memory they leave, for the
+  // drain to commit with its cursor. A session prepared without its activity_opened, as before Attention
+  // was switched on, gets it here.
+  const attentionWrites = async (unit: AttentionUnit, classRef: DocumentReference): Promise<ClassWrite[]> => {
+    const switches = attentionSwitches(unit.assistant, memoryKeySet);
+    if (!unit.assistant || !attentionOn(switches)) {
+      return [];
+    }
+    const recordKey = recordKeyOf(unit.owner, unit.activityId);
+    const snap = await classRef.get();
+    const state = classFlStateOf(snap);
+    const record = state.activities?.[recordKey];
+    if (!isOpen(record, state, Date.now(), { current: true, retentionDays })) {
+      return [];
+    }
+    const place = { activityId: unit.activityId, sessionId: record.sessionId, entryId: unit.assistant.id };
+    const writes: ClassWrite[] = [];
+    const first = unit.docs[0].data();
+    const firstIds = record.firstUploadQueued ? undefined : await docIds(first, unit.activityId);
+    if (firstIds) {
+      writes.push(...queueWrites(place, [openedSignal(record.sessionId, firstIds, first)]), firstUploadQueuedWrite(recordKey));
+    }
+    if (!switches.logs) {
+      return writes;
+    }
+    let memory = memoryOf(snap, recordKey);
+    const queued: QueuedSignal[] = [];
+    for (const d of unit.docs) {
+      const ids = await docIds(d.data(), unit.activityId);
+      if (!ids) {
+        continue;
+      }
+      const out = signalsForDoc(d.data(), d.id, ids, memory);
+      memory = out.memory;
+      queued.push(...out.signals.map(signal => ({ signal, sources: signal.type === "page_opened" ? [] : [d.id] })));
+    }
+    return [...writes, ...queueWrites(place, queued), memoryWrite(recordKey, memory)];
+  };
+
+  // A failure building the signals drops them, so a reply is never lost to them.
+  const safeAttentionWrites = (unit: AttentionUnit, classRef: DocumentReference) =>
+    attentionWrites(unit, classRef).catch((e): ClassWrite[] => {
+      console.warn(`[fl] Attention signals of ${unit.docs[0].id} dropped: ${e?.message ?? e}`);
+      return [];
+    });
+  const unitOf = (turn: ChatTurn): AttentionUnit =>
+    ({ assistant: turn.assistant, owner: turn.owner, activityId: turn.activityId, docs: turn.unit.docs });
+
+  const lostWrites = async ({ conversation, ...unit }: LostUnit): Promise<ClassWrite[]> => {
+    const classRef = learnerRef(db, conversation, unit.owner);
+    return classRef ? safeAttentionWrites(unit, classRef) : [];
+  };
+
   // A refused session is closed only when its status says so. A status check that gets no answer, or
   // cannot get the lease, leaves the refusal unknown, so the student can resend the saved request;
   // any other answer is blocked. The check has a try at the lease even after the turn's waits have
@@ -196,6 +300,7 @@ export function createForeverLearningProvider({
     const sourceIds = turn.unit.docs.map(d => d.id);
     await discardUnsent(ref, sourceIds);
     const turnKey = recordKeyOf(turn.owner, turn.activityId);
+    const firstUpload = await firstUploadFor(classRef, turn.assistant, turn.unit.docs[0].data(), turn.activityId);
     const started = Date.now();
     const limit = started + (event ? FL_EVENT_TURN_DEADLINE_MS : FL_TURN_BUDGET_MS);
     const onRequestId = (id: string) => noteRequestId(ref, id);
@@ -375,7 +480,7 @@ export function createForeverLearningProvider({
         moved.dropSession = true;
       }
       const openSession = (moved.dropSession ? undefined : mine)
-        ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays });
+        ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload });
       const body = await buildBody(turn, built, userId, openSession, classRef, budget, acceptedLogs);
       return reserve(ref, sourceIds,
         () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
@@ -422,7 +527,7 @@ export function createForeverLearningProvider({
           // The lease waits leave the chat at least one request's time before the limit.
           leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
           const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
-            { current: true, retentionDays });
+            { current: true, retentionDays, firstUpload });
           const bodyJson = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, acceptedLogs);
           saved = await replaceReservation(ref, sourceIds,
             { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson }, classRef);
@@ -504,7 +609,7 @@ export function createForeverLearningProvider({
     };
   };
 
-  const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
+  const replyToTurn = async (turn: ChatTurn): Promise<TurnResult> => {
     const classRef = learnerRef(db, turn.conversation, turn.owner);
     if (turn.conversation.type !== "learner" || turn.assistant?.provider !== FOREVERLEARNING_PROVIDER_ID
         || !turn.learner || !classRef) {
@@ -534,6 +639,24 @@ export function createForeverLearningProvider({
     } catch (e) {
       throw withTurnState(e, moved.dropSession ? withoutSession(kept, turnKey) : kept);
     }
+  };
+
+  const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
+    const classRef = learnerRef(db, turn.conversation, turn.owner);
+    let result: TurnResult;
+    try {
+      result = await replyToTurn(turn);
+    } catch (e) {
+      // The drain commits these only when it settles the failure quietly.
+      const coded = asChatError(e);
+      const failedWrites = classRef ? await safeAttentionWrites(unitOf(turn), classRef) : [];
+      if (failedWrites.length > 0) {
+        coded.classWrites = failedWrites;
+      }
+      throw coded;
+    }
+    const classWrites = classRef ? await safeAttentionWrites(unitOf(turn), classRef) : [];
+    return classWrites.length > 0 ? { ...result, classWrites } : result;
   };
 
   // A retry only marks the saved reservation's resend mode and clears the delivery; the drain's next
@@ -599,15 +722,17 @@ export function createForeverLearningProvider({
 
   // A log or answer whose session cannot be prepared now is left for a later doc to try again, waiting
   // for the lease no longer than one request takes; a user or interactive doc's turn prepares its own.
-  const switchActivity = async ({ conversation, owner, doc, learnerId, routed }: ActivityDoc) => {
+  const switchActivity = async ({ conversation, owner, doc, learnerId, routed, assistant }: ActivityDoc) => {
     const kind = doc.get("kind");
     const activityId = String(doc.get("activityId"));
     const recordKey = recordKeyOf(owner, activityId);
     const turnDoc = kind === "user" || kind === "interactive";
     const recent = Date.now() - (prepareFailedAt.get(recordKey) ?? -Infinity) < FL_PREPARE_RETRY_MS;
     try {
+      const classRef = classOf(conversation, owner);
       await activitySwitch({
-        classRef: classOf(conversation, owner), sessionDocRef: sessionRef(db.doc(conversation.parentPath)), owner,
+        classRef, sessionDocRef: sessionRef(db.doc(conversation.parentPath)), owner,
+        firstUpload: routed ? await firstUploadFor(classRef, assistant ?? null, doc.data(), activityId) : undefined,
         kind, activityId, client, userId: learnerId, retentionDays, routed: routed && !recent,
         budget: turnDoc ? newBudget() : { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) },
       });
@@ -677,5 +802,6 @@ export function createForeverLearningProvider({
     beforeTurn,
     atIdle,
     lostEvent,
+    lostWrites,
   };
 }

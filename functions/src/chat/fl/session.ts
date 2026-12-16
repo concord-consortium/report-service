@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 
+import type { ClassWrite } from "../provider";
 import { FlClient, FlRequestError, Prepared, isRefusal } from "./client";
 import { FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { LeaseBudget, newLeaseBudget, withClassLease } from "./lease";
@@ -26,6 +27,8 @@ export interface ActivitySession {
   preparedAt?: number;
   // when the session's stored answers were first uploaded, or last read again
   firstUploadAt?: number;
+  // the session's first Attention signals are queued
+  firstUploadQueued?: boolean;
   // the Idempotency-Keys of tutor requests that still count, each added before its request is sent
   tutorRequests?: string[];
   // the event ids (eventId of the log doc id) of logs whose Attention signals ForeverLearning accepted
@@ -48,6 +51,11 @@ export interface ClassFlState {
   activities?: Record<string, ActivitySession>;
   closes?: Record<string, PendingClose>;
 }
+
+export const firstUploadQueuedWrite = (recordKey: string): ClassWrite => ({
+  path: "", data: { providerState: { foreverlearning: { activities: { [recordKey]: { firstUploadQueued: true } } } } },
+  mergeFields: [flPath("activities", recordKey, "firstUploadQueued")],
+});
 
 export const classFlStateOf = (snap: DocumentSnapshot): ClassFlState => snap.get(FIELD) ?? {};
 
@@ -87,7 +95,11 @@ export interface Openness {
   // a stale session stays open while its activity is the conversation's current one
   current: boolean;
   retentionDays: number;
+  // queues a new session's first Attention signals, in the transaction that stores it
+  firstUpload?: FirstUpload;
 }
+
+export type FirstUpload = (tx: Transaction, sessionId: string) => void;
 
 export function isOpen(record: ActivitySession | undefined, state: ClassFlState, now: number,
                        { current, retentionDays }: Openness): record is ActivitySession & { sessionId: string } {
@@ -216,6 +228,10 @@ export async function openActivitySession(classRef: DocumentReference, client: F
         }
         if (prepared.expiresAt) {
           fresh.expiresAt = prepared.expiresAt;
+        }
+        if (openness.firstUpload) {
+          openness.firstUpload(tx, prepared.sessionId);
+          fresh.firstUploadQueued = true;
         }
         tx.update(classRef, flPath("activities", recordKey), fresh);
         return prepared.sessionId;

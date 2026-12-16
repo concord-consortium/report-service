@@ -1,5 +1,6 @@
 import { DeliveryFailure } from "./fl/errors";
 import { PermanentUnitError } from "./permanent-error";
+import type { ClassWrite } from "./provider";
 
 // The errorCode values the backend writes on a parent with status:"error". AP shows any code
 // verbatim and never branches on it, so a new code is an addition, not a contract change.
@@ -20,6 +21,8 @@ export type ChatErrorCode =
 export class ChatTurnError extends Error {
   // the provider state a quiet settle saves
   turnState?: Record<string, unknown>;
+  // the class writes a quiet settle commits
+  classWrites?: ClassWrite[];
   constructor(public readonly code: ChatErrorCode, message: string) {
     super(message);
     this.name = "ChatTurnError";
@@ -41,6 +44,12 @@ export function errorCodeOf(e: unknown): ChatErrorCode {
 export function turnStateOf(e: unknown): Record<string, unknown> | undefined {
   const state = (e as { turnState?: unknown } | null)?.turnState;
   return state !== null && typeof state === "object" && !Array.isArray(state) ? state as Record<string, unknown> : undefined;
+}
+
+// The class writes a failed turn carries for a quiet settle to commit, when it carries any.
+export function classWritesOf(e: unknown): ClassWrite[] | undefined {
+  const writes = (e as { classWrites?: unknown } | null)?.classWrites;
+  return Array.isArray(writes) ? writes as ClassWrite[] : undefined;
 }
 
 // A coded error or a delivery failure as it is; anything else as PROVIDER_ERROR with the same message.
