@@ -4,6 +4,8 @@ import { PermanentUnitError } from "../permanent-error";
 export interface ApCatalogPage {
   page_id: string;
   task_ids: string[];
+  target_ids?: string[];    // the page's advertised guidance targets
+  operations?: string[];    // the directive ops the page allows
 }
 
 export interface ApCatalogActivity {

@@ -1,4 +1,4 @@
-import { Highlight, Reply } from "../provider";
+import { Reply } from "../provider";
 import { DeliveryFailure } from "./errors";
 import { AcceptedActivity } from "./interval";
 import { validateResponse } from "./validate";
@@ -22,21 +22,16 @@ interface ResponsePacket {
   learner_message?: { text: string } | null;
   directives?: Directive[];
   in_reply_to?: { trigger_kind?: string; accepted_activity?: AcceptedActivity | null };
-  delivery?: { surface?: string };
+  delivery?: { surface?: string; interactive_id?: string | null };
 }
 
 export interface ReplyParts {
   reply: Reply;
   record: Record<string, unknown>;
   accepted: AcceptedActivity | null;
+  // the schema-checked ap.response.v1 packet, whose directives the caller maps against what it advertised
+  packet: ResponsePacket;
 }
-
-const highlightOf = (d: Directive): Highlight | null => {
-  if (d.op !== "highlight" && d.op !== "focus") {
-    return null;
-  }
-  return d.label ? { label: d.label, op: d.op } : null;
-};
 
 // What the receipt relay needs of each directive to bind a receipt: a tour binds to its first
 // step's interactive, and each step to its own target's.
@@ -63,10 +58,6 @@ export function toReply(packet: unknown, requestId: string, sessionId: string, p
   const p = packet as ResponsePacket;
   const directives = p.directives ?? [];
   const reply: Reply = { userText: p.disposition === "reply" ? p.learner_message?.text ?? null : null };
-  const highlights = directives.map(highlightOf).filter((h): h is Highlight => h !== null);
-  if (highlights.length > 0) {
-    reply.highlights = highlights;
-  }
   if (p.disposition === "reply") {
     reply.needsReservation = true;
   }
@@ -80,8 +71,10 @@ export function toReply(packet: unknown, requestId: string, sessionId: string, p
     record: {
       requestId, sessionId, pageVisitId, disposition: p.disposition,
       triggerKind: p.in_reply_to?.trigger_kind ?? null,
+      deliveryInteractiveId: p.delivery?.interactive_id ?? null,
       directives: Object.fromEntries(directives.map(d => [d.directive_id, recordOf(d)])),
     },
     accepted: p.in_reply_to?.accepted_activity ?? null,
+    packet: p,
   };
 }

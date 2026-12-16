@@ -537,13 +537,13 @@ Tests (`drain.test.ts`, emulator, a stub provider registered as `fake` beside th
 - `functions/src/chat/interactive-packet.test.ts` (new).
 - REPORT-214's ForeverLearning provider: calls into `interactive-packet.ts`; applies `mapDirectives`.
 - REPORT-214's `fl/catalog.ts`: `ApCatalogPage` widened by addition (below), and its test.
-- REPORT-214's `fl/packet.ts`: `ContextInput` gains optional `trigger`, `interactiveContext` and `feedbackContext`, defaulting to REPORT-214's R15 and R17 values (`{kind: "learner_text", origin: "chat"}`, `null`, `[]`), so its own callers and tests are unchanged.
+- REPORT-214's `fl/packet.ts`: `turnPlace` lifted out of `buildContext`; `ContextInput` gains optional `place`, `trigger`, `interactiveContext` and `feedbackContext`, defaulting to REPORT-214's R15 and R17 values (`{kind: "learner_text", origin: "chat"}`, `null`, `[]`), so its own callers and tests are unchanged.
 - REPORT-214's packet tests and stub: new cases and fixtures.
 - REPORT-214's `fl/reply.ts` and `fl/receipts.ts` (R12b): `ResponsePacket.delivery` gains `interactive_id?: string | null` and the reply record gains `deliveryInteractiveId` (the packet's `delivery.interactive_id`, required by `ap.response.v1` as a string or null); `bindingOf` returns `{interactive_id: record.deliveryInteractiveId ?? null, basis: null}` for `component === "message"`, so a record without the field binds `null` as before. Tests in `fl/reply.test.ts` and `fl/receipts.emulator.test.ts`.
 
 **Estimated diff size**: ~290 lines (module ~100, catalog, packet, reply, relay and provider ~60, tests ~130)
 
-What this step uses from REPORT-214: `buildContext`, whose `ContextInput` this step widens as above (REPORT-214 builds R15's fixed trigger and R17's `null` and `[]` itself, and its `doc` is any unit doc, an `interactive` doc included, since each carries `activityUrl` and `pageVisitId`); the catalog page `catalogPlace` returns for the turn's page (`target_ids`, `operations`), which this step lifts out of `buildContext`: the provider calls `catalogPlace` once and passes the place in, so `interactiveParts` and the packet see the same page; `toReply`'s schema-validated `ap.response.v1` packet, which `ReplyParts` gains as `packet` (today it returns only the reply, record and accepted interval), and reply record; for a resend of a saved request, which skips `buildBody`, the advertised targets come from the saved body's `interactive_context.capabilities.target_ids`; `FlClient.chat`; and `DeliveryFailure` and the states `fl/errors.ts` maps codes to.
+What this step uses from REPORT-214: `buildContext`, whose `ContextInput` this step widens as above (REPORT-214 builds R15's fixed trigger and R17's `null` and `[]` itself, and its `doc` is any unit doc, an `interactive` doc included, since each carries `activityUrl` and `pageVisitId`); the catalog page `catalogPlace` returns for the turn's page (`target_ids`, `operations`), which this step lifts out of `buildContext` as `turnPlace` (the staging IDs and `catalogPlace`, returning a `TurnPlace`): the provider calls it once and passes it in as `ContextInput.place`, so `interactiveParts` and the packet see the same page; `toReply`'s schema-validated `ap.response.v1` packet, which `ReplyParts` gains as `packet` (today it returns only the reply, record and accepted interval), and reply record; the advertised targets are read back from the sent body's `interactive_context` (`advertisedBy`) on every send, so a resend of a saved request, which skips `buildBody`, is checked against what its own body offered; `FlClient.chat`; and `DeliveryFailure` and the states `fl/errors.ts` maps codes to.
 
 `fl/catalog.ts`: `ApCatalogPage` declares only `page_id` and `task_ids`, though the session catalog lists `model_urls`, `target_ids` and `operations` on every page (lists of strings; `operations` from `highlight`, `focus` and `tour`; both empty on a page with no interactive, as REPORT-214's `__fixtures__/probes/catalog.json` shows). This step adds, by addition:
 
@@ -560,6 +560,8 @@ Optional, so REPORT-214's code and fixtures that build pages without them still 
 
 ```ts
 // interactive-packet.ts
+// The parts of a ForeverLearning context packet an interactive's turn adds: its interactive_context and
+// feedback_context, the targets it advertised, and the trigger a typed or interactive turn sends.
 import { Page } from "./types";
 import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
@@ -572,8 +574,7 @@ export const MAX_MODEL_URL = 1024;
 export interface InteractiveParts {
   interactiveContext: Record<string, unknown> | null;
   feedbackContext: FeedbackItem[];
-  advertised: Advertised | null;
-  dropped: number;                 // leaves the snapshot left out, for the operational log (F6)
+  dropped: number;                 // leaves the snapshot left out, for the operational log
   contextUnreadable: boolean;      // contextJson present but not a JSON object, for the operational log
 }
 
@@ -595,8 +596,8 @@ export function embedUrl(page: Page, refId: string): string | null {
 function declaredTargetIds(targets: unknown): Set<string> {
   const ids = new Set<string>();
   for (const t of Array.isArray(targets) ? targets : []) {
-    if (t && typeof t === "object" && typeof (t as any).id === "string") {
-      ids.add((t as any).id);
+    if (t && typeof t === "object" && typeof t.id === "string") {
+      ids.add(t.id);
     }
   }
   return ids;
@@ -605,9 +606,23 @@ function declaredTargetIds(targets: unknown): Set<string> {
 const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
-// R8 and R9 from a doc's interactive map (rules-checked) and the catalog's entry for the page.
+// What an interactive_context offered ForeverLearning, read back from a sent body so a reply is checked
+// against what its own body advertised, a resent one included.
+export function advertisedBy(interactiveContext: any): Advertised | null {
+  if (!interactiveContext) {
+    return null;
+  }
+  return {
+    interactiveId: interactiveContext.interactive_id,
+    targetIds: stringList(interactiveContext.capabilities?.target_ids),
+    operations: stringList(interactiveContext.capabilities?.operations),
+  };
+}
+
+// The interactive_context and feedback_context from a doc's interactive map (rules-checked) and the
+// catalog's entry for the page.
 export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null): InteractiveParts {
-  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], advertised: null, dropped: 0, contextUnreadable: false };
+  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
   if (!map) {
     return none;
   }
@@ -629,13 +644,12 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
       capabilities: { target_ids: targetIds, operations },
     },
     feedbackContext: feedbackItems(context),
-    advertised: { interactiveId: map.interactiveId, targetIds, operations },
     dropped,
     contextUnreadable: "contextJson" in map && context === undefined,
   };
 }
 
-// R7: the trigger and prompt for a user or interactive unit. An interactive-origin trigger always names its
+// The trigger and prompt for a user or interactive unit. An interactive-origin trigger always names its
 // target, which ForeverLearning requires but does not need to find in the catalog.
 export function turnTrigger(kind: "user" | "interactive", doc: any) {
   const text = String(doc.text ?? "").trim();
@@ -655,7 +669,7 @@ export function turnTrigger(kind: "user" | "interactive", doc: any) {
 
 Provider changes (REPORT-214's ForeverLearning provider):
 - `user` and `interactive` units, with `doc = turn.unit.docs[0].data()` (both functions take plain data, not a snapshot): `interactiveParts(doc.interactive, page, catalogPage)`, `turnTrigger(turn.unit.kind, doc)`; the packet carries `interactive_context` (or `null`) and `feedback_context`; operational logs (no source asks for them): `dropped > 0` logs `[chat] snapshot dropped ${dropped} values for ${interactive_id} in ${parentPath}`, and `contextUnreadable` logs `[chat] unreadable contextJson for ${interactive_id} in ${parentPath}`.
-- Outcomes: on a `user` or `interactive` unit a `disposition: "no_reply"` keeps REPORT-214's `userText: null` reply, which carries no `needsReservation` (`fl/reply.ts`) and, since silence carries no directives, no `highlights` or `tours` (R12a). A reply returns `mapDirectives(packet.directives, advertised)`'s `highlights` and `tours` in place of `toReply`'s label-only highlights (REPORT-214's reply record keeps every directive for its relay, unchanged), and logs `[chat] dropped directive ${directiveId} (${reason}) in ${parentPath}` for each dropped one.
+- Outcomes: on a `user` or `interactive` unit a `disposition: "no_reply"` keeps REPORT-214's `userText: null` reply, which carries no `needsReservation` (`fl/reply.ts`) and, since silence carries no directives, no `highlights` or `tours` (R12a). A reply returns `mapDirectives(packet.directives, advertisedBy(sent body's interactive_context))`'s `highlights` and `tours` in place of `toReply`'s label-only highlights (REPORT-214's reply record keeps every directive for its relay, unchanged), and logs `[chat] dropped directive ${directiveId} (${reason}) in ${parentPath}` for each dropped one.
 
 Tests:
 - `interactive-packet.test.ts` (pure): `embedUrl` on activity 14384's page 164319 (from REPORT-214's `fl/__fixtures__/activity-14384.json`, the production activity JSON its packet tests already use) returns the catalog's `model_url` for `106719-MwInteractive` and `null` for an unknown `ref_id` and a hidden embed; a ManagedInteractive returns its library `base_url`; `interactiveParts` with the catalog page read from `__fixtures__/probes/catalog.json` advertises only declared ids the catalog lists in the catalog's order, one with `visible: false` included, skips a `targets` entry that is a string or has a numeric `id`, gives `operations` `[]` when none are advertised and when the catalog page has no `target_ids`, `interactiveContext: null` for an unknown `ref_id`, an empty snapshot with `contextUnreadable: true` for `contextJson: "{"`, and an empty snapshot with `contextUnreadable: false` with no `contextJson`; `turnTrigger` gives `learner_text`/`chat` with no target, `learner_text`/`interactive` with text, `learner_help` with whitespace only and with `text: ""`, and on every interactive trigger `target` `{interactive_id, target_id}` from the doc, including `hazbot-help-button`, which no catalog lists.

@@ -9,7 +9,9 @@ import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { BASE, FIXTURES, assistants, entry, fakeOpenAI, flHarness, serveActivities, ts } from "./emulator-harness";
+import {
+  BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
+} from "./emulator-harness";
 import { bodyHash } from "./reservation";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { STAGING_MAP_PATH } from "./staging-map";
@@ -483,6 +485,135 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "failed", code: "RESPONSE_INVALID" });
     expect(await replies(o.messagesCol)).toHaveLength(0);
+  });
+
+  describe("interactive turns", () => {
+    const BASIS = { state_epoch: "epoch-1", state_cursor: "4" };
+    const focus = (id: string, targetId: string) => ({
+      directive_id: id, tier: "observe", basis: BASIS, evidence_refs: ["page 164319"], op: "focus",
+      target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: targetId }, label: `Look at ${targetId}`,
+    });
+    const tour = {
+      directive_id: "tour-wind", tier: "observe", basis: BASIS, evidence_refs: ["page 164319"], op: "tour",
+      steps: [
+        { step_id: "s-terrain", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-button" },
+          caption: "Open Terrain Setup.", advance: "learner_next" },
+        { step_id: "s-wind", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-wind" },
+          caption: "Set the wind here.", advance: "learner_next" },
+      ],
+    };
+    const replyWith = (change: (packet: any) => void) =>
+      ({ sseText: editedSse("replays/hosted-new-http-1.sse", change) });
+
+    it("sends the interactive's context and trigger, and writes its advertised directives in order", async () => {
+      const o = student().offering("201");
+      const { deps } = depsFor();
+      stub.script("chat", replyWith(p => {
+        p.directives = [focus("focus-spark", "spark-button"), focus("focus-wind", "terrain-wind"), tour];
+      }));
+
+      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
+
+      const body = bodyOf(chats()[0]);
+      expect(validateContext(body.context)).toEqual({ ok: true, errors: [] });
+      expect(body.prompt).toBe("Where is the wind control?");
+      expect(body.context.trigger).toEqual({
+        kind: "learner_text", origin: "interactive", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-wind" },
+      });
+      expect(body.context.interactive_context).toMatchObject({
+        interactive_id: WILDFIRE_INTERACTIVE, basis: BASIS,
+        capabilities: { target_ids: ["terrain-button", "terrain-wind"], operations: ["highlight", "focus", "tour"] },
+        snapshot: { windSpeed: 12 },
+      });
+      expect(body.context.feedback_context).toEqual([
+        { source: "interactive", text: "Try a higher wind", run_id: null, rule_id: null },
+      ]);
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.data()).toMatchObject({
+        sourceMessageId: "i1",
+        highlights: [{
+          label: "Look at terrain-wind", op: "focus", interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-wind",
+          directiveId: "focus-wind", basis: { stateEpoch: "epoch-1", stateCursor: "4" }, order: 1,
+        }],
+        tours: [{
+          tourId: "tour-wind", basis: { stateEpoch: "epoch-1", stateCursor: "4" }, order: 2,
+          steps: [
+            { interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-button", text: "Open Terrain Setup.", advance: "button",
+              receiptStepId: "s-terrain" },
+            { interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-wind", text: "Set the wind here.", advance: "button",
+              receiptStepId: "s-wind" },
+          ],
+        }],
+      });
+    });
+
+    it("drops every directive on a typed turn with no interactive context", async () => {
+      const o = student().offering("202");
+      const { deps } = depsFor();
+      stub.script("chat", replyWith(p => {
+        p.directives = [focus("focus-wind", "terrain-wind")];
+      }));
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(bodyOf(chats()[0]).context.interactive_context).toBeNull();
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.get("highlights")).toBeUndefined();
+      expect(reply.get("userText")).toEqual(expect.any(String));
+    });
+
+    it.each(["interactive", "chat"])("writes a silent reply with no directives for a no_reply to replyTo %s", async replyTo => {
+      const o = student().offering(`203-${replyTo}`);
+      const { deps } = depsFor();
+      stub.script("chat", { sseText: editedSse("replays/local-v3-no-reply.sse", p => {
+        p.directives = [focus("focus-wind", "terrain-wind")];
+      }) });
+
+      await handleMessageCreate(await o.sendInteractive("i1", { replyTo }), o.conversation, deps);
+
+      const [reply] = await replies(o.messagesCol);
+      const data = reply.data();
+      expect(data.userText).toBeNull();
+      for (const key of ["needsReservation", "highlights", "tours", "errorCode"]) {
+        expect(Object.keys(data)).not.toContain(key);
+      }
+    });
+
+    it("answers a refused interactive-surface turn with an error reply and no delivery", async () => {
+      const o = student().offering("204");
+      const { deps } = depsFor();
+      stub.script("chat", { json: "synthetic/refusal-429-capacity-limit.json", status: 429 });
+
+      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
+
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.data()).toMatchObject({ userText: null, errorCode: "DEVELOPER_CAPACITY_LIMIT", sourceMessageId: "i1" });
+      const parent = (await o.parentRef.get()).data() as any;
+      expect(parent.delivery).toBeUndefined();
+      expect(parent.status).toBe("idle");
+      expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
+    });
+
+    it("answers an interactive-surface turn on a closed class session SESSION_CLOSED, and records a typed one's delivery", async () => {
+      const { classRef, offering } = student();
+      const o = offering("205");
+      const { deps } = depsFor();
+      await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+      await classRef.set({ providerState: { foreverlearning: { closed: true } } }, { merge: true });
+      stub.requests.length = 0;
+
+      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(0);
+      const quiet = (await replies(o.messagesCol)).find(r => r.get("sourceMessageId") === "i1");
+      expect(quiet?.data()).toMatchObject({ userText: null, errorCode: "SESSION_CLOSED" });
+      expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+      expect((await o.messagesCol.where("kind", "==", "delivery").get()).empty).toBe(true);
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+      expect((await o.parentRef.get()).get("delivery")).toMatchObject({ messageId: "u1", state: "closed", code: "SESSION_CLOSED" });
+      expect((await o.messagesCol.where("kind", "==", "delivery").get()).size).toBe(1);
+    });
   });
 
   it("starts a new investigation when the conversation moves from another provider", async () => {

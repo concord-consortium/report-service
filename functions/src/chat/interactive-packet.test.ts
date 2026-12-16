@@ -1,0 +1,177 @@
+import { catalogPlace } from "./fl/catalog";
+import { betweenTurnActivity, newInterval } from "./fl/interval";
+import { buildContext } from "./fl/packet";
+import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
+import { validateContext } from "./fl/validate";
+import { FEEDBACK_ITEMS_KEY } from "./interactive-context";
+import { MAX_ADVERTISED_TARGETS, advertisedBy, embedUrl, interactiveParts, turnTrigger } from "./interactive-packet";
+import { Page } from "./types";
+
+const activity = loadActivity(14384);
+const page = pageOf(activity, 164319);
+const catalogPage = catalogPlace(catalogFixture(), "14384", "164319").page;
+const WILDFIRE = "106719-MwInteractive";
+const MODEL_URL = (catalogFixture().registry.activities.find(a => a.activity_id === "14384") as any)
+  .pages.find((p: any) => p.page_id === "164319").model_urls[0];
+
+const basis = { stateEpoch: "epoch-1", stateCursor: "3" };
+const map = (over: Record<string, unknown> = {}) => ({
+  interactiveId: WILDFIRE,
+  basis,
+  targets: [
+    { id: "terrain-wind", label: "Wind", visible: true },
+    { id: "restart-button", label: "Restart", visible: false },
+    { id: "not-in-catalog", label: "Other", visible: true },
+  ],
+  contextJson: JSON.stringify({ windSpeed: 12, [FEEDBACK_ITEMS_KEY]: ["Try a higher wind"] }),
+  ...over,
+});
+
+// A copy of the page with one embed changed.
+const withEmbed = (refId: string, change: (e: any) => void): Page => {
+  const copy = JSON.parse(JSON.stringify(page));
+  for (const section of copy.sections) {
+    for (const e of section.embeddables) {
+      if (e.ref_id === refId) {
+        change(e);
+      }
+    }
+  }
+  return copy;
+};
+
+describe("embedUrl", () => {
+  it("returns an MwInteractive's url, which is the catalog's model_url", () => {
+    expect(MODEL_URL).toEqual(expect.stringMatching(/^https:\/\/wildfire\.concord\.org\//));
+    expect(embedUrl(page, WILDFIRE)).toBe(MODEL_URL);
+  });
+
+  it("returns a ManagedInteractive's library base_url", () => {
+    expect(embedUrl(page, "374902-ManagedInteractive"))
+      .toBe("https://models-resources.concord.org/question-interactives/open-response/");
+  });
+
+  it("returns null for an unknown ref_id and for a hidden embed", () => {
+    expect(embedUrl(page, "999-MwInteractive")).toBeNull();
+    expect(embedUrl(withEmbed(WILDFIRE, e => { e.is_hidden = true; }), WILDFIRE)).toBeNull();
+  });
+
+  it("returns null for a url longer than the cap", () => {
+    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = `https://x.org/${"a".repeat(1100)}`; }), WILDFIRE)).toBeNull();
+  });
+});
+
+describe("interactiveParts", () => {
+  it("advertises only declared ids the catalog lists, in the catalog's order, with the page's operations", () => {
+    const parts = interactiveParts(map(), page, catalogPage);
+    expect(advertisedBy(parts.interactiveContext)).toEqual({
+      interactiveId: WILDFIRE, targetIds: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour"],
+    });
+    expect(parts.interactiveContext).toEqual({
+      interactive_id: WILDFIRE,
+      model_url: MODEL_URL,
+      basis: { state_epoch: "epoch-1", state_cursor: "3" },
+      snapshot: { windSpeed: 12 },
+      capabilities: { target_ids: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour"] },
+    });
+    expect(parts.feedbackContext).toEqual([{ source: "interactive", text: "Try a higher wind", run_id: null, rule_id: null }]);
+    expect(parts.dropped).toBe(0);
+    expect(parts.contextUnreadable).toBe(false);
+  });
+
+  it("skips a targets entry that is a string or has a numeric id", () => {
+    const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage);
+    expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["spark-button"]);
+  });
+
+  it("caps the advertised targets", () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
+    const wide = { ...catalogPage, target_ids: ids };
+    const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide);
+    expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, MAX_ADVERTISED_TARGETS));
+  });
+
+  it("gives no operations when nothing is advertised or the catalog page lists no targets", () => {
+    expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage).interactiveContext))
+      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
+    const bare = { page_id: "164319", task_ids: ["page:164319"] };
+    expect(advertisedBy(interactiveParts(map(), page, bare).interactiveContext))
+      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
+  });
+
+  it("gives no interactive context with no map or an unknown ref_id", () => {
+    const none = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
+    expect(interactiveParts(undefined, page, catalogPage)).toEqual(none);
+    expect(interactiveParts(map({ interactiveId: "999-MwInteractive" }), page, catalogPage)).toEqual(none);
+  });
+
+  it("marks an unparsable contextJson unreadable, and a missing one not", () => {
+    const broken = interactiveParts(map({ contextJson: "{" }), page, catalogPage);
+    expect(broken.interactiveContext?.snapshot).toEqual({});
+    expect(broken.contextUnreadable).toBe(true);
+    const { contextJson: _c, ...noContext } = map();
+    const missing = interactiveParts(noContext, page, catalogPage);
+    expect(missing.interactiveContext?.snapshot).toEqual({});
+    expect(missing.contextUnreadable).toBe(false);
+  });
+
+  it("counts the snapshot values left out", () => {
+    const wide = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`k${String(i).padStart(2, "0")}`, i]));
+    expect(interactiveParts(map({ contextJson: JSON.stringify(wide) }), page, catalogPage).dropped).toBe(2);
+  });
+});
+
+describe("advertisedBy", () => {
+  it("advertises nothing for no interactive context, and no lists for a context without capabilities", () => {
+    expect(advertisedBy(null)).toBeNull();
+    expect(advertisedBy({ interactive_id: "x" })).toEqual({ interactiveId: "x", targetIds: [], operations: [] });
+  });
+});
+
+describe("turnTrigger", () => {
+  const doc = (text?: string) => ({ text, targetId: "hazbot-help-button", interactive: { interactiveId: "hazbot" } });
+
+  it("gives a typed message learner_text from the chat with no target", () => {
+    expect(turnTrigger("user", { text: "  why?  " })).toEqual({ prompt: "why?", trigger: { kind: "learner_text", origin: "chat" } });
+  });
+
+  it("gives an interactive's text learner_text from the interactive, naming its target", () => {
+    expect(turnTrigger("interactive", doc("why?"))).toEqual({
+      prompt: "why?",
+      trigger: { kind: "learner_text", origin: "interactive", target: { interactive_id: "hazbot", target_id: "hazbot-help-button" } },
+    });
+  });
+
+  it.each([["whitespace", "   "], ["an empty text", ""], ["no text", undefined]])(
+    "gives an interactive with %s learner_help", (_label, text) => {
+      expect(turnTrigger("interactive", doc(text))).toEqual({
+        prompt: "",
+        trigger: { kind: "learner_help", origin: "interactive", target: { interactive_id: "hazbot", target_id: "hazbot-help-button" } },
+      });
+    });
+});
+
+describe("the context packet with an interactive's parts", () => {
+  const packetFor = (kind: "user" | "interactive", doc: Record<string, any>) => {
+    const parts = interactiveParts(doc.interactive, page, catalogPage);
+    const { trigger } = turnTrigger(kind, doc);
+    return buildContext({
+      catalog: catalogFixture(), activity, page, lessonId: "https://authoring.concord.org/api/v1/activities/14384.json",
+      doc: { activityId: 14384, pageId: 164319, pageVisitId: "pv-1", activityUrl: "https://authoring.concord.org/sequences/855", ...doc },
+      trace: { clientRequestId: "req-1", investigationId: "inv-1", turn: 1 },
+      between: betweenTurnActivity(newInterval("epoch-1")),
+      trigger, interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
+    });
+  };
+
+  it.each<[string, "user" | "interactive", Record<string, any>]>([
+    ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }],
+    ["a textless Help turn", "interactive", { targetId: "hazbot-help-button", interactive: map() }],
+    ["a turn whose target is advertised", "interactive", { text: "where?", targetId: "terrain-wind", interactive: map() }],
+  ])("validates %s against ap.context.v1", (_label, kind, doc) => {
+    const packet = packetFor(kind, doc);
+    expect(validateContext(packet)).toEqual({ ok: true, errors: [] });
+    expect(packet.interactive_context).not.toBeNull();
+    expect(packet.feedback_context).toHaveLength(1);
+  });
+});

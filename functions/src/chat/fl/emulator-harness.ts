@@ -58,6 +58,24 @@ export const serveActivities = (extra: Record<string, string> = {}) => {
   };
 };
 
+// A recorded reply stream with its display packet changed by `change`.
+export const editedSse = (rel: string, change: (packet: any) => void): string =>
+  fs.readFileSync(path.join(FIXTURES, rel), "utf8").split("\n\n").map(block => {
+    if (!block.startsWith("data: {\"type\":\"content\"")) {
+      return block;
+    }
+    const event = JSON.parse(block.slice("data: ".length));
+    if (event.part !== "display") {
+      return block;
+    }
+    const packet = JSON.parse(event.text);
+    change(packet);
+    return `data: ${JSON.stringify({ ...event, text: JSON.stringify(packet) })}`;
+  }).join("\n\n");
+
+// The Wildfire model on activity 14384's page 164319, as an interactive doc's map names it.
+export const WILDFIRE_INTERACTIVE = "106719-MwInteractive";
+
 export const fakeOpenAI = () => {
   const turns: ChatTurn[] = [];
   const provider: TutorProvider = {
@@ -129,7 +147,21 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
         await messagesCol.doc(id).set(docFor(kind, activityId, pageId));
         return messagesCol.doc(id).get();
       };
-      return { conversation, parentRef, messagesCol, owner, docFor, send };
+      // An interactive doc on page 164319 from the Wildfire model, declaring two of the catalog's targets.
+      const sendInteractive = async (id: string, fields: Record<string, unknown> = {}) => {
+        await messagesCol.doc(id).set({
+          ...docFor("user", 14384, 164319, "Where is the wind control?"), kind: "interactive", replyTo: "interactive",
+          targetId: "terrain-wind",
+          interactive: {
+            interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
+            targets: [{ id: "terrain-wind", label: "Wind", visible: true }, { id: "terrain-button", label: "Terrain", visible: true }],
+            contextJson: JSON.stringify({ windSpeed: 12, aiFeedbackItems: ["Try a higher wind"] }),
+          },
+          ...fields,
+        });
+        return messagesCol.doc(id).get();
+      };
+      return { conversation, parentRef, messagesCol, owner, docFor, send, sendInteractive };
     };
     return { uid, classRef, offering };
   };

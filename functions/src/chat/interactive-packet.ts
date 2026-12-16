@@ -1,0 +1,105 @@
+// The parts of a ForeverLearning context packet an interactive's turn adds: its interactive_context and
+// feedback_context, the targets it advertised, and the trigger a typed or interactive turn sends.
+import { Page } from "./types";
+import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
+import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
+import { Advertised } from "./directives";
+import { ApCatalogPage } from "./fl/catalog";
+
+export const MAX_ADVERTISED_TARGETS = 16;
+export const MAX_MODEL_URL = 1024;
+
+export interface InteractiveParts {
+  interactiveContext: Record<string, unknown> | null;
+  feedbackContext: FeedbackItem[];
+  dropped: number;                 // leaves the snapshot left out, for the operational log
+  contextUnreadable: boolean;      // contextJson present but not a JSON object, for the operational log
+}
+
+// The embed's URL as authored: an MwInteractive's url, a ManagedInteractive's library base_url.
+export function embedUrl(page: Page, refId: string): string | null {
+  for (const section of getVisibleSections(page)) {
+    for (const e of getVisibleEmbeddables(section) as any[]) {
+      if (e.ref_id === refId) {
+        const url = e.type === "ManagedInteractive" ? e.library_interactive?.data?.base_url : e.url;
+        return typeof url === "string" && url !== "" && url.length <= MAX_MODEL_URL ? url : null;
+      }
+    }
+  }
+  return null;
+}
+
+// The ids of the interactive's declared targets. targets is client-written and the rules check only that it is
+// a list, so each entry's shape is checked here.
+function declaredTargetIds(targets: unknown): Set<string> {
+  const ids = new Set<string>();
+  for (const t of Array.isArray(targets) ? targets : []) {
+    if (t && typeof t === "object" && typeof t.id === "string") {
+      ids.add(t.id);
+    }
+  }
+  return ids;
+}
+
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+
+// What an interactive_context offered ForeverLearning, read back from a sent body so a reply is checked
+// against what its own body advertised, a resent one included.
+export function advertisedBy(interactiveContext: any): Advertised | null {
+  if (!interactiveContext) {
+    return null;
+  }
+  return {
+    interactiveId: interactiveContext.interactive_id,
+    targetIds: stringList(interactiveContext.capabilities?.target_ids),
+    operations: stringList(interactiveContext.capabilities?.operations),
+  };
+}
+
+// The interactive_context and feedback_context from a doc's interactive map (rules-checked) and the
+// catalog's entry for the page.
+export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null): InteractiveParts {
+  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
+  if (!map) {
+    return none;
+  }
+  const modelUrl = embedUrl(page, map.interactiveId);
+  if (!modelUrl) {
+    return none;
+  }
+  const declared = declaredTargetIds(map.targets);
+  const targetIds = stringList(catalogPage?.target_ids).filter(t => declared.has(t)).slice(0, MAX_ADVERTISED_TARGETS);
+  const operations = targetIds.length > 0 ? stringList(catalogPage?.operations) : [];
+  const context = parseContext(map.contextJson);
+  const { snapshot, dropped } = flattenContext(context);
+  return {
+    interactiveContext: {
+      interactive_id: map.interactiveId,
+      model_url: modelUrl,
+      basis: { state_epoch: map.basis.stateEpoch, state_cursor: map.basis.stateCursor },
+      snapshot,
+      capabilities: { target_ids: targetIds, operations },
+    },
+    feedbackContext: feedbackItems(context),
+    dropped,
+    contextUnreadable: "contextJson" in map && context === undefined,
+  };
+}
+
+// The trigger and prompt for a user or interactive unit. An interactive-origin trigger always names its
+// target, which ForeverLearning requires but does not need to find in the catalog.
+export function turnTrigger(kind: "user" | "interactive", doc: any) {
+  const text = String(doc.text ?? "").trim();
+  if (kind === "user") {
+    return { prompt: text, trigger: { kind: "learner_text", origin: "chat" } };
+  }
+  return {
+    prompt: text,
+    trigger: {
+      kind: text ? "learner_text" : "learner_help",
+      origin: "interactive",
+      target: { interactive_id: doc.interactive.interactiveId, target_id: doc.targetId },
+    },
+  };
+}

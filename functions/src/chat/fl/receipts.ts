@@ -30,7 +30,7 @@ const own = (map: Record<string, any> | undefined, key: string) =>
 function bindingOf(record: Record<string, any>, component: string, stepId: string,
                    status: string): Binding | "unsupported" | null {
   if (component === "message") {
-    return { interactive_id: null, basis: null };
+    return { interactive_id: record.deliveryInteractiveId ?? null, basis: null };
   }
   const directive = own(record.directives, component);
   if (!directive) {

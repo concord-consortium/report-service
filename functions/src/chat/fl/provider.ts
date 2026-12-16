@@ -2,8 +2,10 @@ import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 
 import { ChatTurnError } from "../codes";
+import { mapDirectives } from "../directives";
 import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
 import { findPage } from "../find-page";
+import { advertisedBy, interactiveParts, turnTrigger } from "../interactive-packet";
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
@@ -15,7 +17,7 @@ import { FL_CHAT_TIMEOUT_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { DeliveryFailure, SessionRefused } from "./errors";
 import { Interval, acceptInterval, betweenTurnActivity, newInterval } from "./interval";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
-import { buildContext } from "./packet";
+import { buildContext, turnPlace } from "./packet";
 import { toReply } from "./reply";
 import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
 import { classSessionOf, markClassSessionClosed, openClassSession } from "./session";
@@ -112,8 +114,20 @@ export function createForeverLearningProvider({
     const page = findPage(activity, turn.pageKey);
     const catalog = await cachedCatalog(sessionId,
       () => withClassLease(classRef, FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
+    const stagingMap = await loadStagingMap();
+    const place = turnPlace({ catalog, doc, lessonId, stagingMap });
+    const parts = interactiveParts(doc.interactive, page, place.place.page);
+    const interactiveId = doc.interactive?.interactiveId;
+    if (parts.dropped > 0) {
+      console.warn(`[chat] snapshot dropped ${parts.dropped} values for ${interactiveId} in ${turn.conversation.parentPath}`);
+    }
+    if (parts.contextUnreadable) {
+      console.warn(`[chat] unreadable contextJson for ${interactiveId} in ${turn.conversation.parentPath}`);
+    }
+    const { prompt, trigger } = turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
     const context = buildContext({
-      catalog, activity, page, doc, lessonId, stagingMap: await loadStagingMap(),
+      catalog, activity, page, doc, lessonId, stagingMap, place, trigger,
+      interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
       trace: { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 },
       between: betweenTurnActivity(state.interval),
     });
@@ -124,7 +138,7 @@ export function createForeverLearningProvider({
     }
     // The prompt is sent unchecked: one ForeverLearning refuses, such as a blank one, comes back as
     // DEVELOPER_INVALID_REQUEST, which is failed, so the student can continue past it.
-    return JSON.stringify({ session_id: sessionId, prompt: String(doc.text ?? "").trim(), context });
+    return JSON.stringify({ session_id: sessionId, prompt, context });
   };
 
   const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
@@ -199,7 +213,20 @@ export function createForeverLearningProvider({
     const sent = sentState(reservation.bodyJson, state);
 
     const pageVisitId = String(turn.unit.docs[0].get("pageVisitId") ?? "");
-    const { reply, record, accepted } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
+    const { reply, record, accepted, packet } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
+    // A no_reply is silent, so it carries no directives.
+    if (packet.disposition === "reply") {
+      const mapped = mapDirectives(packet.directives ?? [], advertisedBy(JSON.parse(reservation.bodyJson).context?.interactive_context));
+      if (mapped.highlights.length > 0) {
+        reply.highlights = mapped.highlights;
+      }
+      if (mapped.tours.length > 0) {
+        reply.tours = mapped.tours;
+      }
+      for (const { directiveId, reason } of mapped.dropped) {
+        console.warn(`[chat] dropped directive ${directiveId} (${reason}) in ${turn.conversation.parentPath}`);
+      }
+    }
     if (collected.sessionEnded) {
       await markClassSessionClosed(classRef, sessionId);
     }
