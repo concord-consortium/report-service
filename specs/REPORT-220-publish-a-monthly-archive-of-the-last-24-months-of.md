@@ -100,6 +100,12 @@ The checks are on the job's own copy and build, not on the data's content (Doug,
 - Attached in place from S3 with DuckDB 2.0.1 and the reader policy's permissions: both files attached in about 4 seconds, their `snapshot_info` rows matched, and the counts above read back.
 - Afterwards the job timeout was set to 5 hours (a new job definition revision, which the schedule rule now targets for 06:00 UTC on 2027-01-01), the lifecycle rule and the access stack were added (see Prerequisites and Access), and the smoke run's `smoke-test.json` was removed from `usage-data/`.
 
+### Rerun after review (2026-12-15)
+
+- Batch job `ac03a6b4-25bc-4733-af82-e64ee69e6cc5`, image 0.0.7 (job definition revision 9, which the schedule targets), window 2024/12 to 2026/11, 2 hours 12 minutes, upload included.
+- `logs-24mo.duckdb` is 52.5 GB, 44% smaller than the 93.3 GB file before `id` was dropped and the compression declared. `events` holds 863,014,502 rows from 819,147 files and `sessions` 9,769,887, read back in place from S3 with DuckDB 1.5.5, along with matching `snapshot_info` rows; all 19 sample-query blocks ran.
+- Every `events` string column uses its declared compression except `activity` in 9 of 7,130 row groups (1.1 million rows, about 46 MB), stored uncompressed: a row group holding an `activity` value larger than one 256 KB block can't use `dict_fsst`, and DuckDB 2.0.1 falls back for that segment. The data is unaffected, and zstd for the whole column would cost far more.
+
 ## Technical Notes
 
 - **REPORT-209 sources.** global oob `streams/sprint-31-misc/report-209-sql/hbs/`: `schema.sql`, `load-unit.sql.tmpl`, `load-all.sh`, `portal-*.sql`, `lara-*.sql`, `portal-load.sql`, `lara-load.sql`, `logs-model.sql`, `portal-model.sql`, `lara-model.sql`, and `../export.sh`. Copy what is needed into this repo; the job must not depend on oob. Never start from the archive's database files: they hold raw learner keys and CODAP document titles.
