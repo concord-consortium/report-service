@@ -23,6 +23,8 @@ export interface SessionDoc {
   deliveryProvider?: DeliveryProvider;
   // set by an accepted retry: the message goes back through the provider that sent it
   resend?: Resend;
+  // the run each interactive's last event turn was for, by interactive_id
+  eventRuns?: Record<string, string>;
 }
 
 export interface Resend {

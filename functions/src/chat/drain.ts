@@ -7,7 +7,7 @@
 import * as admin from "firebase-admin";
 
 import { AssistantEntry, AssistantIndex, resolveAssistant } from "./assistants";
-import { ChatErrorCode, asProviderError, errorCodeOf } from "./codes";
+import { ChatErrorCode, asProviderError, errorCodeOf, turnStateOf } from "./codes";
 import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, placeOf } from "./conversation";
 import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending, unconfirmedPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
@@ -17,7 +17,9 @@ import { reservationRef } from "./fl/reservation";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
-import { ChatTurn, ChatUnit, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider } from "./provider";
+import {
+  ChatTurn, ChatUnit, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
+} from "./provider";
 import { DEFAULT_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
 import {
@@ -58,9 +60,11 @@ export interface DrainContext {
 // Take the next processing unit off the ordered pending list: a lone user or interactive doc, or the
 // leading run of coalesced logs or of answers. (Logs adjacent in the pending list are combined into one
 // billed turn.) A run ends at the first doc of another kind or for which `sameUnit(first, doc)` is false,
-// and is capped at MAX_COALESCED_LOGS so a burst can't fan into one huge turn; the overflow drains next.
+// after a doc for which `endsAfter(doc)` is true, and at MAX_COALESCED_LOGS so a burst can't fan into one
+// huge turn; the overflow drains next.
 export function extractUnit(
-  pending: MsgSnap[], sameUnit: (first: MsgSnap, next: MsgSnap) => boolean = () => true
+  pending: MsgSnap[], sameUnit: (first: MsgSnap, next: MsgSnap) => boolean = () => true,
+  endsAfter: (doc: MsgSnap) => boolean = () => false
 ): ChatUnit {
   const first = pending[0];
   const kind = first.get("kind");
@@ -74,7 +78,7 @@ export function extractUnit(
       break;
     }
     run.push(d);
-    if (run.length >= MAX_COALESCED_LOGS) {
+    if (run.length >= MAX_COALESCED_LOGS || endsAfter(d)) {
       break;
     }
   }
@@ -84,14 +88,51 @@ export function extractUnit(
 // A unit whose doc asks for a reply: it gets an assistant doc, and a retry resends it.
 const isAsked = (unit: ChatUnit) => unit.kind === "user" || unit.kind === "interactive";
 
-// A unit someone started, which counts toward its provider's maxTurnsPerDrain whatever its outcome.
-const countsTowardCap = (unit: ChatUnit) => unit.kind === "user" || unit.kind === "interactive";
+// A unit someone or something started, which counts toward its provider's maxTurnsPerDrain whatever its
+// outcome.
+const countsTowardCap = (unit: ChatUnit, event: EventTrigger | null) => isAsked(unit) || event !== null;
 
-// A doc whose turn no student waits for in the chat: a failure gets an error reply, never a delivery,
-// a notice or a skip.
+// A doc whose turn no student waits for in the chat: a failure gets an error reply (none for an event
+// turn), never a delivery, a notice or a skip. Only an event turn sends a request for a log.
 const isQuietDoc = (data: Record<string, any> | undefined) =>
-  data?.kind === "interactive" && data?.replyTo === "interactive";
+  (data?.kind === "interactive" && data?.replyTo === "interactive") || data?.kind === "log";
 const isQuiet = (unit: ChatUnit) => unit.kind === "interactive" && isQuietDoc(unit.docs[0].data());
+
+const nonEmptyString = (v: unknown): v is string => typeof v === "string" && v !== "";
+
+// The first completed log of a run on an interactive, which starts an event turn. An empty
+// interactive_id could not be an eventRuns key, so such a log never starts one.
+export function startsEvent(doc: MsgSnap, eventRuns: Record<string, string>): boolean {
+  const interactiveId = doc.get("interactive_id");
+  const runId = doc.get("runId");
+  return doc.get("kind") === "log" && doc.get("observation")?.completedRun === true
+    && nonEmptyString(runId) && nonEmptyString(interactiveId) && eventRuns[interactiveId] !== runId;
+}
+
+// A doc's createdAt as a Date: the rules allow a timestamp or a number of epoch milliseconds, and
+// anything else is taken as now.
+export function createdAtDate(value: unknown, now: () => Date = () => new Date()): Date {
+  if (value instanceof admin.firestore.Timestamp) {
+    return value.toDate();
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Date(value);
+  }
+  return now();
+}
+
+const eventOf = (doc: MsgSnap): EventTrigger => ({
+  docId: doc.id,
+  opportunityId: `opportunity-${doc.id}`,
+  interactiveId: doc.get("interactive_id"),
+  runId: doc.get("runId"),
+  observation: doc.get("observation"),
+  occurredAt: createdAtDate(doc.get("createdAt")),
+});
+
+// The eventRuns entry a log names, when it names a run on an interactive.
+const eventRunOf = (data: Record<string, any>): Record<string, string> | null =>
+  nonEmptyString(data.interactive_id) && nonEmptyString(data.runId) ? { [data.interactive_id]: data.runId } : null;
 
 // The allowlisted authoring host a learner doc's activityUrl names, which routes the unit to its
 // assistant entry; undefined when the URL does not parse or names another host.
@@ -233,22 +274,39 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }, { merge: true });
   };
 
-  // Ends a quiet turn in one batch: an error reply, the in-flight delivery and the saved request gone,
-  // and the cursor past the doc. The conversation is left to settle idle.
-  const settleQuietly = async (doc: MsgSnap, code: string) => {
+  // Ends a quiet turn in one batch: an error reply (none for an event turn, which records its run and
+  // any provider state its error carries), the in-flight delivery and the saved request gone, and the
+  // cursor past the doc. The conversation is left to settle idle.
+  const settleQuietly = async (doc: MsgSnap, code: string, saved?: DeliverySession) => {
     const data = doc.data();
     const place = placeOf(conversation, data);
     const batch = db.batch();
-    batch.set(messagesCol.doc(), {
-      kind: "assistant",
-      userText: null,
-      errorCode: code,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      activityId: place ? pageIdValue(place.activityId) : data.activityId ?? null,
-      pageId: place ? pageIdValue(place.pageKey) : data.pageId ?? null,
-      sourceMessageId: doc.id,
-      ...owner,
-    });
+    if (data.kind === "log") {
+      const run = eventRunOf(data);
+      if (run) {
+        batch.set(sessionDocRef, { eventRuns: run }, { merge: true });
+        session = { ...session, eventRuns: { ...session.eventRuns, ...run } };
+      }
+      if (saved) {
+        addSessionWrite(batch, sessionDocRef, saved.fields, saved.providerId, saved.state);
+        session = {
+          ...session, ...saved.fields,
+          providerState: { ...session.providerState, [saved.providerId]: saved.state },
+          providerEntries: { ...session.providerEntries, [saved.providerId]: saved.fields.assistantId },
+        };
+      }
+    } else {
+      batch.set(messagesCol.doc(), {
+        kind: "assistant",
+        userText: null,
+        errorCode: code,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        activityId: place ? pageIdValue(place.activityId) : data.activityId ?? null,
+        pageId: place ? pageIdValue(place.pageKey) : data.pageId ?? null,
+        sourceMessageId: doc.id,
+        ...owner,
+      });
+    }
     batch.delete(reservationRef(parentRef));
     batch.set(parentRef, {
       delivery: admin.firestore.FieldValue.delete(),
@@ -258,6 +316,18 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     await batch.commit();
     lastSnap = doc;
     console.error(`[chat] quiet failure ${code} on ${data.kind} ${doc.id}`);
+  };
+
+  // Whether a log at the head of the queue routes to an entry and provider that take event turns.
+  const takesEvents = async (head: MsgSnap): Promise<boolean> => {
+    const place = placeOf(conversation, head.data());
+    const host = activityHost(head.get("activityUrl"));
+    if (!learnerPath || head.get("kind") !== "log" || !place || !host) {
+      return false;
+    }
+    index = index ?? await ctx.loadAssistants();
+    const entry = resolveAssistant(index, host, place.activityId);
+    return entry?.eventTurns === true && ctx.providers.get(entry.provider)?.eventTurns === true;
   };
 
   // Read once per drain, then kept in step with each commit.
@@ -369,8 +439,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   // perfectly good reply.
   let skippedError: string | undefined;
   let skippedCode: ChatErrorCode | undefined;
-  // Counted turns (countsTowardCap) each provider has run in this invocation. Log and answer units never
-  // count: a provider can take them in without calling anything.
+  // Counted turns (countsTowardCap) each provider has run in this invocation.
   const turns = new Map<string, number>();
   const countTurn = (providerId: string) => {
     turns.set(providerId, (turns.get(providerId) ?? 0) + 1);
@@ -459,13 +528,20 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       continue;
     }
 
-    const unit = extractUnit(pending, sameUnit);
+    // A log run is cut after the first completed log of a run only where its entry and provider take
+    // event turns. A run never crosses an activity or page, so its head routes it.
+    const eventRuns = session.eventRuns ?? {};
+    const eventsOn = await takesEvents(head);
+    const unit = extractUnit(pending, sameUnit, eventsOn ? d => startsEvent(d, eventRuns) : undefined);
     const last = unit.docs[unit.docs.length - 1];
-    const quiet = isQuiet(unit);
+    const event = eventsOn && unit.kind === "log" && startsEvent(last, eventRuns) ? eventOf(last) : null;
+    const eventRun = event && eventRunOf(last.data());
+    const quiet = isQuiet(unit) || event !== null;
     // Log and answer units reach no provider call when they cannot be routed, so they are stepped over.
     const runUnit = unit.kind === "log" || unit.kind === "answer";
 
     let committed;
+    let deliverySession: DeliverySession | undefined;
     let calledProviderId: string | undefined;
     let pendingRecorded: { requestId?: string } | undefined;
     try {
@@ -517,7 +593,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         continue;
       }
       const cap = provider.maxTurnsPerDrain;
-      if (countsTowardCap(unit) && cap !== undefined && (turns.get(providerId) ?? 0) >= cap) {
+      if (countsTowardCap(unit, event) && cap !== undefined && (turns.get(providerId) ?? 0) >= cap) {
         await handOff(ctx);
         return;
       }
@@ -528,11 +604,12 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       providerTurns++;
       // A provider's state continues while its entry does; the stored transcript always continues.
       const turnState = providerStateFor(session, providerId, entryId);
-      const deliverySession: DeliverySession = {
+      const turnSession: DeliverySession = {
         fields: { ...sessionIdentity(conversation), owner, assistantId: entryId, provider: providerId },
         providerId,
         state: turnState,
       };
+      deliverySession = turnSession;
       const turn: ChatTurn = {
         conversation,
         unit,
@@ -543,23 +620,26 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         parent: parentNow,
         session,
         state: turnState,
+        event,
         learner: learnerNow && {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
         markPending: async (requestId?: string) => {
-          await recordPending(ctx, unit, deliverySession, requestId);
+          await recordPending(ctx, unit, turnSession, requestId);
           pendingRecorded = { requestId };
         },
       };
       const result: TurnResult = unit.kind === "answer" && provider.onAnswers
         ? { reply: null, ...await asProviderError(() => provider.onAnswers!(turn)) }
         : await asProviderError(() => provider.processTurn(turn));
-      committed = { place, assistant, providerId, result, learnerNow, deliverySession };
+      committed = { place, assistant, providerId, result, learnerNow, deliverySession: turnSession };
     } catch (e) {
-      // A quiet turn's failure, whatever its kind, is answered with an error reply and the drain goes on.
+      // A quiet turn's failure, whatever its kind, settles without holding the queue and the drain goes on.
       if (quiet) {
-        await settleQuietly(last, e instanceof DeliveryFailure ? e.code : errorCodeOf(e));
+        const turnState = turnStateOf(e);
+        await settleQuietly(last, e instanceof DeliveryFailure ? e.code : errorCodeOf(e),
+          event && turnState && deliverySession ? { ...deliverySession, state: turnState } : undefined);
         if (calledProviderId) {
           countTurn(calledProviderId);
         }
@@ -582,7 +662,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (!(e instanceof PermanentUnitError)) {
         throw e;
       }
-      if (countsTowardCap(unit) && calledProviderId) {
+      if (countsTowardCap(unit, event) && calledProviderId) {
         countTurn(calledProviderId);
       }
       // Poison pill: this unit fails identically forever, and the cursor only advances on success, so
@@ -618,7 +698,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     try {
       const writeBatch = db.batch();
       const serverCol = parentRef.collection("server");
-      if (isAsked(unit) && turnResult.reply) {
+      if ((isAsked(unit) || event) && turnResult.reply) {
         const replyRef = messagesCol.doc();
         const reply: Record<string, any> = {
           kind: "assistant",
@@ -657,6 +737,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         }
       }
       addSessionWrite(writeBatch, sessionDocRef, sessionFields, turnProviderId, turnResult.state);
+      if (eventRun) {
+        writeBatch.set(sessionDocRef, { eventRuns: eventRun }, { merge: true });
+      }
       if (session.resend) {
         writeBatch.set(sessionDocRef, { resend: admin.firestore.FieldValue.delete() }, { mergeFields: ["resend"] });
       }
@@ -698,6 +781,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       providerState: { ...session.providerState, [turnProviderId]: turnResult.state },
       providerEntries: { ...session.providerEntries, [turnProviderId]: sessionFields.assistantId },
       resend: undefined,
+      ...(eventRun ? { eventRuns: { ...session.eventRuns, ...eventRun } } : {}),
     };
     if (turnLearner && turnResult.learnerState) {
       turnLearner.doc = {
@@ -705,7 +789,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         providerState: { ...turnLearner.doc.providerState, [turnProviderId]: turnResult.learnerState },
       };
     }
-    if (countsTowardCap(unit) && calledProviderId) {
+    if (countsTowardCap(unit, event) && calledProviderId) {
       countTurn(calledProviderId);
     }
     // A successful turn supersedes an earlier skip: the conversation is demonstrably working again.

@@ -18,6 +18,8 @@ export type ChatErrorCode =
 
 // A failed turn that a retry may fix: the drain propagates it and leaves the cursor in place.
 export class ChatTurnError extends Error {
+  // the provider state a quiet settle saves
+  turnState?: Record<string, unknown>;
   constructor(public readonly code: ChatErrorCode, message: string) {
     super(message);
     this.name = "ChatTurnError";
@@ -33,6 +35,12 @@ export function errorCodeOf(e: unknown): ChatErrorCode {
     return e.code;
   }
   return "INTERNAL_ERROR";
+}
+
+// The provider state a failed turn carries for a quiet settle to save, when it carries one.
+export function turnStateOf(e: unknown): Record<string, unknown> | undefined {
+  const state = (e as { turnState?: unknown } | null)?.turnState;
+  return state !== null && typeof state === "object" && !Array.isArray(state) ? state as Record<string, unknown> : undefined;
 }
 
 // Runs a provider call: a coded error or a delivery failure passes through, anything else becomes

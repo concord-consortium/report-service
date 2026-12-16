@@ -5,7 +5,7 @@
 //     is unset, and run under:
 //       firebase emulators:exec --only firestore --project report-service-dev "npx jest --runInBand src/chat"
 import * as admin from "firebase-admin";
-import { WAKE_COLLECTION, extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
+import { WAKE_COLLECTION, createdAtDate, extractUnit, processAndDrain, acquireLock, DrainContext } from "./drain";
 import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
@@ -79,6 +79,11 @@ describe("extractUnit (coalescing)", () => {
     ]);
   });
 
+  it("ends a log run after a doc endsAfter marks", () => {
+    const logs = ["l1", "l2", "l3"].map(id => fakeSnap(id, "log"));
+    expect(extractUnit(logs, undefined, d => d.id === "l2").docs.map(d => d.id)).toEqual(["l1", "l2"]);
+  });
+
   it("caps a coalesced log run at MAX_COALESCED_LOGS (20) — overflow drains next turn", () => {
     const logs = Array.from({ length: 25 }, (_, i) => fakeSnap(`l${i}`, "log"));
     const u = extractUnit(logs);
@@ -89,6 +94,19 @@ describe("extractUnit (coalescing)", () => {
 
 // A fake snapshot whose .data() returns a log doc (buildLogBatchEnvelope reads .data()).
 const fakeLogSnap = (data: any) => ({ data: () => data } as any);
+
+describe("createdAtDate", () => {
+  const now = new Date(5);
+  it.each<[string, unknown, Date]>([
+    ["a Timestamp", admin.firestore.Timestamp.fromMillis(1796408533668), new Date(1796408533668)],
+    ["an int", 1796408533668, new Date(1796408533668)],
+    ["a float", 1796408533668.5, new Date(1796408533668.5)],
+    ["a string", "1796408533668", now],
+    ["an infinite number", Infinity, now],
+  ])("reads %s", (_label, value, expected) => {
+    expect(createdAtDate(value, () => now)).toEqual(expected);
+  });
+});
 
 describe("buildLogBatchEnvelope", () => {
   it("emits valid JSON for a normal log run", () => {
@@ -862,6 +880,279 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     expect(await acquireLock(parentRef, { run_key: "x" }, () => false)).toBe(false);
     expect((await parentRef.get()).data()).toEqual({ run_key: "anon-run-0123456789", status: "idle" });
   });
+  describe("event turns", () => {
+    const completed = { current: true, completedRun: true, runActive: false, learnerRequestActive: false,
+      typing: false, guidanceActive: false };
+    const eventLog = (owner: any, at: number, runId: string | undefined, interactiveId: unknown = "i1",
+                      over: Record<string, any> = {}) => ({
+      ...learnerLog(owner, 5, 1, at), observation: completed, interactive_id: interactiveId,
+      ...(runId === undefined ? {} : { runId }), ...over,
+    });
+    const plainLog = (owner: any, at: number, pageId = 1) => learnerLog(owner, 5, pageId, at);
+    const eventEntry = (over: Record<string, any> = {}): AssistantConfigDoc => {
+      const doc = entryDoc("fake", 5, over.pageIds);
+      doc.assistants[0] = { ...doc.assistants[0], eventTurns: true, ...over };
+      return doc;
+    };
+    const eventProvider = (respond?: (turn: ChatTurn) => TurnResult, over: Record<string, any> = {}) => {
+      const fake = fakeProvider(respond);
+      return { ...fake, registry: createProviderRegistry({ fake: () => ({ ...fake.provider, eventTurns: true, ...over }) }) };
+    };
+    const unitsOf = (turns: ChatTurn[]) => turns.map(t => ({ ids: t.unit.docs.map(d => d.id), event: t.event?.docId ?? null }));
+    const sessionOf = async (parentRef: any) => (await parentRef.collection("server").doc("session").get()).data();
+    const wakesFor = async (uid: string) => (await db.collection(WAKE_COLLECTION).get()).docs
+      .filter(d => d.get("conversation.uid") === uid);
+
+    const seedABC = async (setup: any) => {
+      await setup.messagesCol.doc("A").set(plainLog(setup.owner, BASE + 1));
+      await setup.messagesCol.doc("B").set(eventLog(setup.owner, BASE + 2, "r1"));
+      await setup.messagesCol.doc("C").set(plainLog(setup.owner, BASE + 3));
+    };
+
+    it("cuts a log run after the first completed log of a run and writes the event turn's reply", async () => {
+      const setup = await learnerSetup("77");
+      await seedABC(setup);
+      const fake = eventProvider(turn => ({ reply: turn.event ? { userText: "noticed" } : null, state: {} }));
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["A", "B"], event: "B" }, { ids: ["C"], event: null }]);
+      expect(fake.turns[0].event).toMatchObject({
+        docId: "B", opportunityId: "opportunity-B", interactiveId: "i1", runId: "r1", observation: completed,
+        occurredAt: new Date(BASE + 2),
+      });
+      expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
+        userText: "noticed", sourceMessageId: "B", activityId: 5, pageId: 1,
+      })]);
+      expect((await sessionOf(setup.parentRef)).eventRuns).toEqual({ i1: "r1" });
+    });
+
+    it("writes nothing for an event turn's null reply and settles idle", async () => {
+      const setup = await learnerSetup("77");
+      await seedABC(setup);
+      const fake = eventProvider(() => ({ reply: null, state: {} }));
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "C" });
+    });
+
+    it.each<[string, Record<string, any> | null, boolean]>([
+      ["the entry's eventTurns absent", {}, true],
+      ["the entry's eventTurns false", { eventTurns: false }, true],
+      ["a provider without eventTurns", null, false],
+    ])("takes the run whole with no event, %s", async (_label, entryOver, providerEvents) => {
+      const setup = await learnerSetup("77");
+      await seedABC(setup);
+      const fake = providerEvents
+        ? eventProvider(() => ({ reply: { userText: "dropped" }, state: {} }))
+        : eventProvider(() => ({ reply: { userText: "dropped" }, state: {} }), { eventTurns: undefined });
+      const config = entryOver === null ? eventEntry() : entryDoc("fake", 5);
+      if (entryOver && "eventTurns" in entryOver) {
+        config.assistants[0] = { ...config.assistants[0], ...entryOver };
+      }
+
+      await processAndDrain(learnerCtx(setup, fake.registry, config));
+
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["A", "B", "C"], event: null }]);
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+    });
+
+    it.each<[string, Record<string, any>]>([
+      ["an uncompleted run", { observation: { ...completed, completedRun: false } }],
+      ["a completed run with no runId", { runId: undefined }],
+      ["a completed run with an empty runId", { runId: "" }],
+      ["a completed run with no interactive_id", { interactive_id: undefined }],
+      ["a completed run with a numeric interactive_id", { interactive_id: 7 }],
+    ])("does not cut at %s, and settles idle", async (_label, over) => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("A").set(plainLog(setup.owner, BASE + 1));
+      const b: Record<string, any> = eventLog(setup.owner, BASE + 2, "r1", "i1");
+      for (const [k, v] of Object.entries(over)) {
+        if (v === undefined) {
+          delete b[k];
+        } else {
+          b[k] = v;
+        }
+      }
+      await setup.messagesCol.doc("B").set(b);
+      await setup.messagesCol.doc("C").set(plainLog(setup.owner, BASE + 3));
+      const fake = eventProvider();
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["A", "B", "C"], event: null }]);
+      expect((await setup.parentRef.get()).get("status")).toBe("idle");
+    });
+
+    it("starts one event turn per run of an interactive", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner, parentRef } = setup;
+      await messagesCol.doc("B1").set(eventLog(owner, BASE + 1, "r1"));
+      await messagesCol.doc("B2").set(eventLog(owner, BASE + 2, "r1"));
+      await messagesCol.doc("B3").set(eventLog(owner, BASE + 3, "r1"));
+      await messagesCol.doc("B4").set(eventLog(owner, BASE + 4, "r2"));
+      const fake = eventProvider(() => ({ reply: null, state: {} }), { maxTurnsPerDrain: undefined });
+      const ctx = learnerCtx(setup, fake.registry, eventEntry());
+
+      await processAndDrain(ctx);
+
+      expect(unitsOf(fake.turns).filter(u => u.event)).toEqual([
+        { ids: ["B1"], event: "B1" }, { ids: ["B2", "B3", "B4"], event: "B4" },
+      ]);
+      expect((await sessionOf(parentRef)).eventRuns).toEqual({ i1: "r2" });
+
+      await parentRef.set({ status: "generating" }, { merge: true });
+      await messagesCol.doc("B5").set(eventLog(owner, BASE + 5, "r2"));
+      await messagesCol.doc("B6").set(eventLog(owner, BASE + 6, "r1", "i2"));
+      await processAndDrain(ctx);
+      expect(unitsOf(fake.turns.slice(2))).toEqual([{ ids: ["B5", "B6"], event: "B6" }]);
+      expect((await sessionOf(parentRef)).eventRuns).toEqual({ i1: "r2", i2: "r1" });
+    });
+
+    it("counts an event turn toward the turn cap, with the logs before it in its unit", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner, conversation } = setup;
+      await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+      await messagesCol.doc("p1").set(plainLog(owner, BASE + 2, 2));
+      await messagesCol.doc("p2").set(plainLog(owner, BASE + 3, 2));
+      await messagesCol.doc("l1").set(plainLog(owner, BASE + 4));
+      await messagesCol.doc("l2").set(plainLog(owner, BASE + 5));
+      await messagesCol.doc("e1").set(eventLog(owner, BASE + 6, "r1"));
+      const fake = eventProvider(undefined, { maxTurnsPerDrain: 1 });
+      const ctx = learnerCtx(setup, fake.registry, eventEntry());
+
+      await processAndDrain(ctx);
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["u1"], event: null }, { ids: ["p1", "p2"], event: null }]);
+      expect(await wakesFor(conversation.uid as string)).toHaveLength(1);
+
+      await processAndDrain(ctx);
+      expect(unitsOf(fake.turns.slice(2))).toEqual([{ ids: ["l1", "l2", "e1"], event: "e1" }]);
+    });
+
+    it("steps over a completed log on a page outside the entry's pageIds, with no event", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("B").set({ ...eventLog(setup.owner, BASE + 1, "r1"), pageId: 2 });
+      const fake = eventProvider();
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry({ pageIds: [1] })));
+
+      expect(fake.turns).toHaveLength(0);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
+      expect((await sessionOf(setup.parentRef))?.eventRuns).toBeUndefined();
+    });
+
+    it.each<[string, () => Error & { turnState?: Record<string, unknown> }]>([
+      ["a delivery failure", () => new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST")],
+      ["a permanent error", () => new PermanentUnitError("bad context", "CONTEXT_INVALID")],
+      ["a coded transient error", () => new ChatTurnError("PROVIDER_ERROR", "upstream")],
+    ])("settles %s on an event turn quietly, saving its run and the state it carries", async (_label, error) => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner, parentRef } = setup;
+      await parentRef.set({ error: "an earlier skip", errorCode: "PAGE_NOT_FOUND" }, { merge: true });
+      await messagesCol.doc("A").set(plainLog(owner, BASE + 1));
+      await messagesCol.doc("B").set(eventLog(owner, BASE + 2, "r1"));
+      const fake = eventProvider(() => {
+        const e = error();
+        e.turnState = { buffered: ["A", "B"] };
+        throw e;
+      });
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(await messagesCol.where("kind", "in", ["assistant", "delivery"]).get().then((q: any) => q.size)).toBe(0);
+      const parent = (await parentRef.get()).data() as any;
+      expect(parent).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
+      expect(parent.error).toBeUndefined();
+      expect(parent.errorCode).toBeUndefined();
+      expect(parent.delivery).toBeUndefined();
+      const session = await sessionOf(parentRef);
+      expect(session.eventRuns).toEqual({ i1: "r1" });
+      expect(session.providerState.fake).toEqual({ buffered: ["A", "B"] });
+    });
+
+    it("carries a quiet event settle's run and state into the rest of the drain", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner } = setup;
+      await messagesCol.doc("B1").set(eventLog(owner, BASE + 1, "r1"));
+      await messagesCol.doc("B2").set(eventLog(owner, BASE + 2, "r1"));
+      await messagesCol.doc("C").set(plainLog(owner, BASE + 3));
+      let calls = 0;
+      const fake = eventProvider(() => {
+        if (calls++ === 0) {
+          const e = new ChatTurnError("PROVIDER_ERROR", "upstream");
+          e.turnState = { buffered: ["B1"] };
+          throw e;
+        }
+        return { reply: null, state: {} };
+      }, { maxTurnsPerDrain: undefined });
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(unitsOf(fake.turns)).toEqual([{ ids: ["B1"], event: "B1" }, { ids: ["B2", "C"], event: null }]);
+      expect(fake.turns[1].state).toEqual({ buffered: ["B1"] });
+    });
+
+    it("settles a failed event turn with no state on its error without touching the provider's state", async () => {
+      const setup = await learnerSetup("77");
+      await setup.parentRef.collection("server").doc("session").set({
+        provider: "fake", assistantId: "entry-1", providerState: { fake: { kept: true } }, providerEntries: { fake: "entry-1" },
+      });
+      await setup.messagesCol.doc("B").set(eventLog(setup.owner, BASE + 1, "r1"));
+      const fake = eventProvider(() => {
+        throw new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST");
+      });
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      const session = await sessionOf(setup.parentRef);
+      expect(session.providerState.fake).toEqual({ kept: true });
+      expect(session.eventRuns).toEqual({ i1: "r1" });
+    });
+
+    it("settles a dead drain's pending event turn quietly, with no reply", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("B").set(eventLog(owner, BASE + 1, "r1"));
+      await parentRef.set({
+        delivery: { id: "d-old", messageId: "B", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+      }, { merge: true });
+      const fake = eventProvider();
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(fake.turns).toHaveLength(0);
+      expect(await messagesCol.where("kind", "in", ["assistant", "delivery"]).get().then((q: any) => q.size)).toBe(0);
+      expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
+      expect((await sessionOf(parentRef)).eventRuns).toEqual({ i1: "r1" });
+    });
+
+    it("hands the event turn an int createdAt as a Date", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("B").set({ ...eventLog(setup.owner, BASE + 1, "r1"), createdAt: 1796408533668 });
+      const fake = eventProvider();
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(fake.turns[0].event?.occurredAt).toEqual(new Date(1796408533668));
+    });
+
+    it("keeps an observation log on OpenAI's old path a silent log turn", async () => {
+      const { parentRef, messagesCol, pageId } = freshPaths();
+      await parentRef.set({ run_key: "anon-run-0123456789", status: "generating",
+        conversationId: "conv_test", promptInstalled: true });
+      await messagesCol.doc("B").set({ kind: "log", action: "RunCompleted", createdAt: ts(BASE + 1),
+        run_key: "anon-run-0123456789", observation: completed, runId: "r1", interactive_id: "i1" });
+      const openai = makeFakeOpenAI();
+
+      await processAndDrain(ctxFor(parentRef, messagesCol, openai, pageId));
+
+      expect(openai.calls.responses).toBe(1);
+      expect((await messagesCol.where("kind", "==", "assistant").get()).empty).toBe(true);
+    });
+  });
+
   describe("interactive turns, answer units and quiet failures", () => {
     const interactive = (owner: any, at: number, over: Record<string, any> = {}) => ({
       ...learnerUser(owner, 5, 1, at), kind: "interactive", text: "why?", replyTo: "interactive",

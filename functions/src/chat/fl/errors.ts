@@ -3,6 +3,8 @@ export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "cl
 // A turn whose outcome the conversation must record as a delivery: the drain writes it on the
 // parent with a notice and stops draining; it is never stepped over.
 export class DeliveryFailure extends Error {
+  // the provider state a quiet settle saves
+  turnState?: Record<string, unknown>;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
     super(`ForeverLearning delivery ${state} (${code})`);

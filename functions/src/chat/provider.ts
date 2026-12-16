@@ -12,6 +12,25 @@ export interface ChatUnit {
   docs: QueryDocumentSnapshot[];
 }
 
+export interface EventObservation {
+  current: boolean;
+  completedRun: boolean;
+  runActive: boolean;
+  learnerRequestActive: boolean;
+  typing: boolean;
+  guidanceActive: boolean;
+}
+
+// An event turn: the unit's last log is the first completed log of its run.
+export interface EventTrigger {
+  docId: string;
+  opportunityId: string;          // `opportunity-${docId}`, stable across resends
+  interactiveId: string;          // the log's interactive_id, the key in the session doc's eventRuns
+  runId: string;
+  observation: EventObservation;
+  occurredAt: Date;               // the log doc's createdAt
+}
+
 export interface LearnerContext {
   learnerId: string;
   // the class doc's providerState[the turn's provider id] ?? {}
@@ -35,6 +54,8 @@ export interface ChatTurn {
   // from the session's
   state: Record<string, unknown>;
   learner: LearnerContext | null;
+  // set when the unit is an event turn
+  event: EventTrigger | null;
   // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known
   markPending(requestId?: string): Promise<void>;
 }
@@ -108,6 +129,8 @@ export interface RecoveryResult {
 export interface TutorProvider {
   // absent: no cap below the drain's own turn limit
   readonly maxTurnsPerDrain?: number;
+  // absent: the provider is never given an event turn
+  readonly eventTurns?: boolean;
   processTurn(turn: ChatTurn): Promise<TurnResult>;
   // called for an answer unit in place of processTurn; absent: the unit only advances the cursor
   onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs">>;

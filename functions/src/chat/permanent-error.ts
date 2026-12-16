@@ -15,6 +15,8 @@
 import type { ChatErrorCode } from "./codes";
 
 export class PermanentUnitError extends Error {
+  // the provider state a quiet settle saves
+  turnState?: Record<string, unknown>;
   constructor(message: string, public readonly code?: ChatErrorCode) {
     super(message);
     this.name = "PermanentUnitError";

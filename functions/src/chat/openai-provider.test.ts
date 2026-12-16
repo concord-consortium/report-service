@@ -51,6 +51,7 @@ const turnFor = (over: Partial<ChatTurn>): ChatTurn => ({
   session: {},
   state: {},
   learner: null,
+  event: null,
   markPending: async () => undefined,
   ...over,
 });
