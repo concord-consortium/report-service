@@ -9,7 +9,7 @@ import { FlClient, FlRequestError, isOpportunity, isRefusal } from "./client";
 import {
   FL_CHAT_TIMEOUT_MS, FL_EVENT_RECHECK_MAX_MS, FL_EVENT_RECHECK_MS, FL_REQUEST_TIMEOUT_MS,
 } from "./constants";
-import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
+import { DeliveryFailure, RequestInProgress, SessionRefused, unreadableReply } from "./errors";
 import { withClassLease } from "./lease";
 import { unmarkTutorRequest } from "./session";
 
@@ -170,15 +170,13 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
   }
   const resend = c.resend as { key: string; bodyJson: string };
   try {
-    let known: string | null = null;
-    const answer = await leased(timeoutMs => client.chat(learnerId, resend.key, resend.bodyJson, async id => {
-      known = id;
-    }, { timeoutMs }));
+    const answer = await leased(timeoutMs => client.chat(learnerId, resend.key, resend.bodyJson, async () => undefined,
+      { timeoutMs }));
     if (isOpportunity(answer)) {
       logCheck(c, answer.opportunity.request_id, `receipt ${answer.opportunity.status}`);
       return answer.opportunity.status === "suppressed" ? { outcome: "done", suppressed: true } : { outcome: "done" };
     }
-    logCheck(c, answer.requestId ?? known, "stored reply");
+    logCheck(c, answer.requestId, "stored reply");
     return (answer.packet as { disposition?: unknown })?.disposition === "no_reply"
       ? { outcome: "done" }
       : { outcome: "release", requestId: answer.requestId };
@@ -191,6 +189,10 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
       logCheck(c, e.requestId ?? null, "key reused");
       console.error(`[fl] event recovery ${c.conversation} session ${c.sessionId}: the resend's key was refused as reused`);
       return { outcome: "done" };
+    }
+    if (unreadableReply(e)) {
+      logCheck(c, e.requestId, "unreadable reply");
+      return { outcome: "release", requestId: e.requestId };
     }
     // An open outcome is checked again; any other refusal ends the check.
     const refused = e instanceof SessionRefused || (e instanceof DeliveryFailure && !outcomeOpen(e));

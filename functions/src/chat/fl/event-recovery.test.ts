@@ -155,11 +155,15 @@ describe("check in its resend form", () => {
       ({ opportunity: { request_id: "req_7", status: "retired" } as any })).client)).toEqual({ outcome: "done" });
   });
 
-  it("ends on a stored no_reply and on a receipt", async () => {
-    expect((await run(resending(async () =>
-      ({ requestId: "req_7", packet: { disposition: "no_reply" }, sessionEnded: false })).client)).outcome).toBe("done");
-    expect((await run(resending(async () =>
-      ({ opportunity: { request_id: "req_7", status: "suppressed" } as any })).client)).outcome).toBe("done");
+  it("ends on a stored no_reply", async () => {
+    expect(await run(resending(async () =>
+      ({ requestId: "req_7", packet: { disposition: "no_reply" }, sessionEnded: false })).client)).toEqual({ outcome: "done" });
+  });
+
+  it("releases a stored reply whose display part does not parse", async () => {
+    expect(await run(resending(async () => {
+      throw new DeliveryFailure("failed", "RESPONSE_INVALID", "req_7");
+    }).client)).toEqual({ outcome: "release", requestId: "req_7" });
   });
 
   it.each<[string, string, Error]>([

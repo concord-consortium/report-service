@@ -1697,7 +1697,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(await run({ kind: "user" })).toEqual({ fake: 1, openai: 0 });
     });
 
-    it("steps over an answer unit with no onAnswers without counting a provider turn or loading the learner", async () => {
+    it("steps over an answer unit with no onAnswers without loading the learner", async () => {
       const setup = await learnerSetup("77");
       await setup.messagesCol.doc("a1").set(answer(setup.owner, BASE + 1, "q1"));
       const fake = fakeProvider();
@@ -1712,6 +1712,20 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(parent.error).toBeUndefined();
       expect(fake.turns).toHaveLength(0);
       expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+    });
+
+    it("does not count an answer unit stepped over toward its provider's cap", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("a1").set(answer(setup.owner, BASE + 1, "q1"));
+      await setup.messagesCol.doc("u2").set(learnerUser(setup.owner, 5, 1, BASE + 2));
+      const fake = fakeProvider();
+      const providers = createProviderRegistry({ fake: () => ({ ...fake.provider, maxTurnsPerDrain: 1 }) });
+
+      await processAndDrain(learnerCtx(setup, providers, entryDoc("fake", 5)));
+
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u2"]);
+      expect(await wakesFor(setup.conversation.uid as string)).toHaveLength(0);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "u2" });
     });
 
     it("takes answer units without processTurn on OpenAI, moving the cursor past them", async () => {

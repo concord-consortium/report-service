@@ -40,8 +40,8 @@ const MAX_DRAIN_TURNS = 100;
 // Steps that call no provider (stepped-over docs, recovery controls, scans past non-pending docs) have
 // their own budget; reaching it hands the rest to a wake rather than failing the conversation.
 const MAX_DRAIN_SKIPS = 500;
-// cap logs, and runs of answer docs, coalesced into one billed turn so a client burst can't blow up
-// the OpenAI request; the overflow drains as the next turn.
+// Caps logs coalesced into one billed turn, and runs of answer docs, so a client burst can't make one huge unit;
+// the overflow drains next.
 const MAX_COALESCED_LOGS = 20;
 
 export const WAKE_COLLECTION = "chatWakes";

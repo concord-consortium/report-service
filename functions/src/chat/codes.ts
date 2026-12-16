@@ -1,9 +1,9 @@
 import { DeliveryFailure } from "./fl/errors";
-import { PermanentUnitError } from "./permanent-error";
+import { PermanentUnitError, TurnFailure } from "./permanent-error";
 import type { ClassWrite } from "./provider";
 
-// The errorCode values the backend writes on a parent with status:"error". AP shows any code
-// verbatim and never branches on it, so a new code is an addition, not a contract change.
+// The errorCode values the backend writes, on a parent with status:"error" or on an error reply's assistant
+// doc. AP shows any code verbatim and never branches on it, so a new code is an addition, not a contract change.
 export type ChatErrorCode =
   | "ACTIVITY_FETCH_FAILED"
   | "PAGE_NOT_FOUND"
@@ -18,11 +18,7 @@ export type ChatErrorCode =
   | "TEXT_REQUIRED";
 
 // A failed turn that a retry may fix: the drain propagates it and leaves the cursor in place.
-export class ChatTurnError extends Error {
-  // the provider state a quiet settle saves
-  turnState?: Record<string, unknown>;
-  // the class writes a quiet settle commits
-  classWrites?: ClassWrite[];
+export class ChatTurnError extends TurnFailure {
   constructor(public readonly code: ChatErrorCode, message: string) {
     super(message);
     this.name = "ChatTurnError";

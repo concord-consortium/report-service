@@ -59,8 +59,8 @@ export const serveActivities = (extra: Record<string, string> = {}) => {
   };
 };
 
-// A recorded reply stream with its display packet changed by `change`.
-export const editedSse = (rel: string, change: (packet: any) => void): string =>
+// A recorded reply stream with its display part's text replaced by `change` of it.
+export const displayEditedSse = (rel: string, change: (text: string) => string): string =>
   fs.readFileSync(path.join(FIXTURES, rel), "utf8").split("\n\n").map(block => {
     if (!block.startsWith("data: {\"type\":\"content\"")) {
       return block;
@@ -69,10 +69,16 @@ export const editedSse = (rel: string, change: (packet: any) => void): string =>
     if (event.part !== "display") {
       return block;
     }
-    const packet = JSON.parse(event.text);
-    change(packet);
-    return `data: ${JSON.stringify({ ...event, text: JSON.stringify(packet) })}`;
+    return `data: ${JSON.stringify({ ...event, text: change(event.text) })}`;
   }).join("\n\n");
+
+// A recorded reply stream with its display packet changed by `change`.
+export const editedSse = (rel: string, change: (packet: any) => void): string =>
+  displayEditedSse(rel, text => {
+    const packet = JSON.parse(text);
+    change(packet);
+    return JSON.stringify(packet);
+  });
 
 // The Wildfire model on activity 14384's page 164319, as an interactive doc's map names it.
 export const WILDFIRE_INTERACTIVE = "106719-MwInteractive";

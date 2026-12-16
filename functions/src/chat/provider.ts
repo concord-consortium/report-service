@@ -63,8 +63,6 @@ export interface ChatTurn {
   markPending(requestId?: string, state?: Record<string, unknown>): Promise<void>;
 }
 
-export { Highlight, Tour } from "./directives";
-
 export interface Reply {
   userText: string | null;
   highlights?: Highlight[];

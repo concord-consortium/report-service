@@ -15,11 +15,15 @@
 import type { ChatErrorCode } from "./codes";
 import type { ClassWrite } from "./provider";
 
-export class PermanentUnitError extends Error {
+// A failed turn, with what it carries for the drain to keep when it settles the failure quietly.
+export abstract class TurnFailure extends Error {
   // the provider state a quiet settle saves
   turnState?: Record<string, unknown>;
   // the class writes a quiet settle commits
   classWrites?: ClassWrite[];
+}
+
+export class PermanentUnitError extends TurnFailure {
   constructor(message: string, public readonly code?: ChatErrorCode) {
     super(message);
     this.name = "PermanentUnitError";

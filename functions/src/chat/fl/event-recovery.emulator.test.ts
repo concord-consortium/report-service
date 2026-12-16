@@ -5,7 +5,7 @@ import * as admin from "firebase-admin";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
-import { assistants, editedSse, flHarness, serveActivities } from "./emulator-harness";
+import { assistants, displayEditedSse, editedSse, flHarness, serveActivities } from "./emulator-harness";
 import { EventCheck, classLease, eventChecksOf } from "./event-recovery";
 import { reservationRef } from "./reservation";
 import { FlStub, startFlStub } from "./stub";
@@ -474,6 +474,61 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     });
     expect(await replies(o.messagesCol)).toHaveLength(0);
     expect((await o.parentRef.get()).get("status")).toBe("idle");
+  });
+
+  describe("with a committed reply whose display part does not parse", () => {
+    const REPLY_ID = "req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95";
+    const unparsed = () => ({ sseText: displayEditedSse("replays/hosted-new-http-1.sse", () => "not json") });
+
+    it("records the check by request id, and a later check releases the reply", async () => {
+      const s = student();
+      const o = s.offering("447");
+      const { deps } = depsFor(events);
+      stub.script("chat", unparsed());
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+      const check = await onlyCheck(s.classRef);
+      expect(check).toMatchObject({ requestId: REPLY_ID, sessionId: bodyOf(chats()[0]).session_id });
+      expect(check.resend).toBeUndefined();
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+      expect((await o.parentRef.get()).get("status")).toBe("idle");
+      await age(s.classRef, check);
+      stub.requests.length = 0;
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(calls("recover").map(r => JSON.parse(r.body))).toEqual([{ request_id: REPLY_ID }]);
+      expect(calls("delivery").map(r => JSON.parse(r.body).status)).toEqual(["reserved", "stale"]);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("records the check by request id when it answers the resend after a lost chat", async () => {
+      const s = student();
+      const o = s.offering("448");
+      const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
+      stub.script("chat", { hang: true }, unparsed());
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(2);
+      const check = await onlyCheck(s.classRef);
+      expect(check.requestId).toBe(REPLY_ID);
+      expect(check.resend).toBeUndefined();
+    });
+
+    it("records the check by request id when it answers the resend /recover asked for as recoverable", async () => {
+      const s = student();
+      const o = s.offering("449");
+      const { deps } = depsFor(events);
+      stub.script("chat", { cutAfter: "metadata" }, unparsed());
+      stub.script("recover", { recover: "recoverable" });
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(2);
+      expect((await onlyCheck(s.classRef)).requestId).toBe(REPLY_ID);
+    });
   });
 
   describe("through the drain", () => {

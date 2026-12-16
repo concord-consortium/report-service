@@ -66,8 +66,8 @@ async function lockAndDrain(
   return "drained";
 }
 
-// Handles one created message doc. user, log, interactive, answer and recovery docs drain the queue, which takes each in
-// order; a learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
+// Handles one created message doc. A doc of one of QUEUED_KINDS drains the queue, which takes each in order; a
+// learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
   if (!doc) {

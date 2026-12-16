@@ -27,7 +27,7 @@ import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
   FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
-import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
+import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed, unreadableReply } from "./errors";
 import { checkFromRequest, claimCheck, eventChecksOf, outcomeOpen, recordCheck, runCheck } from "./event-recovery";
 import {
   ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, eventInterval, fitToBytes, forSession,
@@ -51,7 +51,7 @@ import {
   ActivitySession, FirstUpload, classFlStateOf, firstUploadQueuedWrite, isOpen, isStale, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses,
   unmarkTutorRequest,
 } from "./session";
-import { CatalogIds, StagingIdMap, catalogTaskId } from "./staging-map";
+import { StagingIdMap, catalogTaskId } from "./staging-map";
 import { validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -623,7 +623,8 @@ export function createForeverLearningProvider({
 
     // An event turn's answer after a failure that may have hidden one: a chat with no HTTP answer is sent
     // once more under its key, and its own refusal ends the turn; an unknown outcome with a request id is
-    // asked of /recover. Anything else, and any failure after /recover, ends the turn with the first failure.
+    // asked of /recover. Anything else, and any failure after /recover but an unreadable reply to its
+    // resend, ends the turn with the first failure.
     const recoverEvent = async (saved: Reservation, e: unknown): Promise<ChatAnswer> => {
       if (!(e instanceof DeliveryFailure) || final.has(e)) {
         throw e;
@@ -679,6 +680,9 @@ export function createForeverLearningProvider({
         try {
           return await resendSame(saved);
         } catch (err) {
+          if (unreadableReply(err)) {
+            throw err;
+          }
           // The resend refused outright was not accepted, so there is nothing left to check.
           if (err instanceof SessionRefused || (err instanceof DeliveryFailure && !outcomeOpen(err))) {
             settled = true;
@@ -778,7 +782,8 @@ export function createForeverLearningProvider({
     } catch (e) {
       const failure = e instanceof ChatTurnError && e.code === "SESSION_BUSY" ? await busy(ref, keepsKey) : e;
       const open = failure instanceof DeliveryFailure && failure.state === "unknown" && failure.requestId;
-      if (event && current && !settled && (open || (unanswered && outcomeOpen(failure)))) {
+      // An unreadable reply was committed, so it is checked later like an open outcome, which releases it.
+      if (event && current && !settled && (open || unreadableReply(failure) || (unanswered && outcomeOpen(failure)))) {
         const checkId = resendAtDoor ? null : (failure as DeliveryFailure).requestId ?? null;
         await recordCheck(classRef, checkFromRequest(current.bodyJson, checkId, current.sessionId,
           started, current.key, turn.conversation.parentPath, current.recordKey)).catch(err => {

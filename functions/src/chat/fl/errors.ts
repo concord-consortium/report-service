@@ -1,14 +1,10 @@
-import type { ClassWrite } from "../provider";
+import { TurnFailure } from "../permanent-error";
 
 export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
 
 // A turn whose outcome the conversation must record as a delivery: the drain writes it on the
 // parent with a notice and stops draining; it is never stepped over.
-export class DeliveryFailure extends Error {
-  // the provider state a quiet settle saves
-  turnState?: Record<string, unknown>;
-  // the class writes a quiet settle commits
-  classWrites?: ClassWrite[];
+export class DeliveryFailure extends TurnFailure {
   // set on a chat refused before any stream began
   atDoor?: boolean;
   // set on a chat that got no HTTP answer at all
@@ -22,6 +18,11 @@ export class DeliveryFailure extends Error {
     Object.setPrototypeOf(this, DeliveryFailure.prototype);
   }
 }
+
+// A reply ForeverLearning committed under its request id that could not be read: a display part that
+// does not parse, or a packet that fails ap.response.v1.
+export const unreadableReply = (e: unknown): e is DeliveryFailure & { requestId: string } =>
+  e instanceof DeliveryFailure && e.code === "RESPONSE_INVALID" && !!e.requestId;
 
 // A chat answered 409 because another request in its session is unsettled: the same body under the
 // same key may be sent again once.
