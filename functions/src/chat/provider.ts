@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 
 import { AssistantEntry } from "./assistants";
 import { Conversation } from "./conversation";
+import { Highlight, Tour } from "./directives";
 import { SessionDoc } from "./session";
 
 type QueryDocumentSnapshot = admin.firestore.QueryDocumentSnapshot;
@@ -38,10 +39,7 @@ export interface ChatTurn {
   markPending(requestId?: string): Promise<void>;
 }
 
-export interface Highlight {
-  label: string;
-  op?: "highlight" | "focus";
-}
+export { Highlight, Tour } from "./directives";
 
 export interface Reply {
   userText: string | null;
@@ -50,6 +48,8 @@ export interface Reply {
   needsReservation?: boolean;
   // kept in the transcript, never shown as a new message
   historyOnly?: boolean;
+  tours?: Tour[];
+  errorCode?: string;
 }
 
 export interface TurnResult {

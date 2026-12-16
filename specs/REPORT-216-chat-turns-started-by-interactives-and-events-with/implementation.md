@@ -320,7 +320,7 @@ The module and these cases were compiled with the functions' TypeScript (4.9.5, 
 ```ts
 // directives.ts
 // ForeverLearning's directives (ap.response.v1), checked against what the turn advertised and written in
-// the shapes the Activity Player reads: AP-156 C7's highlights and LARA-235's tour runner format.
+// the shapes the Activity Player reads for highlights and for its tour runner.
 export interface StateBasis {
   stateEpoch: string;
   stateCursor: string;
@@ -341,7 +341,7 @@ export interface TourStep {
   targetId: string;
   text: string;
   advance: "button";
-  receiptStepId: string;          // ForeverLearning's step_id; AP-157 reports it as the receipt's stepId
+  receiptStepId: string;          // ForeverLearning's step_id, reported back as the receipt's stepId
 }
 
 export interface Tour {

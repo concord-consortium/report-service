@@ -1,0 +1,49 @@
+{
+  "schema_version": "ap.response_packet.v1",
+  "disposition": "reply",
+  "reason": "requested_help",
+  "learner_message": {
+    "format": "text_bold",
+    "text": "You\u2019re asking where to adjust the wind setting in the model.\n\nClick **Terrain**, open the terrain setup panel, and choose the **wind** control. Adjust the wind speed there, then continue with the model setup."
+  },
+  "directives": [
+    {
+      "directive_id": "wind-speed-location",
+      "tier": "observe",
+      "basis": {
+        "state_epoch": "51b40453-8d26-4609-a93a-fe540648b927",
+        "state_cursor": "0"
+      },
+      "evidence_refs": [
+        "activity 14384, page 164319 task 374889",
+        "interactive snapshot: terrain-wind capability"
+      ],
+      "op": "focus",
+      "target": {
+        "interactive_id": "probe-interactive",
+        "target_id": "terrain-wind"
+      },
+      "label": "Wind speed control"
+    }
+  ],
+  "in_reply_to": {
+    "client_request_id": "8a09d594-3c58-4e42-8148-6860c59329e0",
+    "investigation_id": "2cea7d4d-e8cb-4d0c-9f28-9e45fd57ddab",
+    "page_id": "164319",
+    "trigger_kind": "learner_text",
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "accepted_activity": {
+      "capture_epoch": "51b40453-8d26-4609-a93a-fe540648b927",
+      "to_revision": "0"
+    }
+  },
+  "delivery": {
+    "surface": "chat",
+    "page_id": "164319",
+    "interactive_id": null,
+    "fallback": "history_only"
+  }
+}
