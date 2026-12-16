@@ -1,0 +1,471 @@
+// Later checks of an unsettled event turn, against a stub ForeverLearning. Runs under
+// `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
+import * as admin from "firebase-admin";
+
+import { clearActivityCache } from "../fetch-activity";
+import { handleMessageCreate } from "../handle-create";
+import { clearCatalogCache } from "./catalog";
+import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { EventCheck, classLease, eventChecksOf } from "./event-recovery";
+import { reservationRef } from "./reservation";
+import { FlStub, startFlStub } from "./stub";
+
+const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
+const describeEmu = HAS_EMULATOR ? describe : describe.skip;
+
+jest.setTimeout(30000);
+
+describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]", () => {
+  let db: admin.firestore.Firestore;
+  let stub: FlStub;
+  let restoreFetch: () => void;
+
+  beforeAll(() => {
+    if (!admin.apps.length) {
+      admin.initializeApp({ projectId: "report-service-dev" });
+    }
+    db = admin.firestore();
+  });
+
+  beforeEach(async () => {
+    stub = await startFlStub();
+    restoreFetch = serveActivities();
+  });
+
+  afterEach(async () => {
+    restoreFetch();
+    await stub.close();
+    clearActivityCache();
+    clearCatalogCache();
+    jest.restoreAllMocks();
+  });
+
+  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-recheck-uid");
+  const events = { config: assistants({ eventTurns: true }) };
+  const routes = () => stub.requests.map(r => r.route);
+  const calls = (route: string) => stub.requests.filter(r => r.route === route);
+  const checksOf = async (classRef: admin.firestore.DocumentReference) => eventChecksOf(await classRef.get());
+  const onlyCheck = async (classRef: admin.firestore.DocumentReference): Promise<EventCheck> => {
+    const all = Object.values(await checksOf(classRef));
+    expect(all).toHaveLength(1);
+    return all[0];
+  };
+  // Moves the session's check as if `agoMs` had passed since the turn and its next check were due.
+  const age = async (classRef: admin.firestore.DocumentReference, c: EventCheck, agoMs = 70_000) => {
+    await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "eventChecks", c.sessionId),
+      { ...c, turnAt: Date.now() - agoMs, dueAt: Date.now() - 1 });
+  };
+  const inProgress = { json: "synthetic/refusal-409-request-in-progress.json", status: 409 };
+  const inProgressNoId = { body: { error: true, code: "REQUEST_IN_PROGRESS", message: "in progress" }, status: 409 };
+
+  // An event turn whose stream drops past its metadata, with /recover answering in_progress.
+  const unsettled = async (offeringId: string) => {
+    const s = student();
+    const o = s.offering(offeringId);
+    const { deps, provider } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" });
+    stub.script("recover", { recover: "in_progress" });
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+    stub.requests.length = 0;
+    return { s, o, deps, provider, check: await onlyCheck(s.classRef) };
+  };
+
+  it("records the check with the request's binding when /recover answers in_progress", async () => {
+    const { o, check } = await unsettled("401");
+
+    expect(check).toMatchObject({
+      requestId: expect.stringMatching(/^req_/), conversation: o.conversation.parentPath, checks: 0,
+      binding: { page_visit_id: "pv-164319", interactive_id: null, basis: null },
+    });
+    expect(check.resend).toBeUndefined();
+    expect(check.dueAt - check.turnAt).toBe(67_000);
+  });
+
+  it("makes no call before the check is due, and one /recover once it is; committed reserves and reports stale", async () => {
+    const { s, o, deps, check } = await unsettled("402");
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+    expect(routes()).not.toContain("recover");
+
+    await age(s.classRef, check);
+    await handleMessageCreate(await o.sendLog("l2"), o.conversation, deps);
+
+    expect(calls("recover").map(r => JSON.parse(r.body))).toEqual([{ request_id: check.requestId }]);
+    expect(calls("delivery").map(r => JSON.parse(r.body))).toEqual(["reserved", "stale"].map(status => ({
+      request_id: check.requestId, component: "message", step_id: "", status, binding: check.binding,
+    })));
+    expect(routes()).not.toContain("requests");
+    expect(await checksOf(s.classRef)).toEqual({});
+    expect(await replies(o.messagesCol)).toHaveLength(0);
+  });
+
+  it("moves a check that stays to its next wait", async () => {
+    const { s, o, deps, check } = await unsettled("403");
+    await age(s.classRef, check);
+    stub.script("recover", { recover: "in_progress" });
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+    const after = await onlyCheck(s.classRef);
+    expect(after.checks).toBe(1);
+    expect(after.dueAt - Date.now()).toBeGreaterThan(190_000);
+    expect(after.claimedUntil).toBeUndefined();
+  });
+
+  it("keeps a committed check when stale goes unanswered, and a later check's stale ends it", async () => {
+    const { s, o, deps, check } = await unsettled("404");
+    await age(s.classRef, check);
+    stub.script("delivery", { json: "probes/delivery-reserved.json" }, { body: { error: true }, status: 503 });
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+    const kept = await onlyCheck(s.classRef);
+    expect(kept).toMatchObject({ committed: true, requestId: check.requestId });
+    await age(s.classRef, kept);
+    stub.requests.length = 0;
+
+    await handleMessageCreate(await o.sendLog("l2"), o.conversation, deps);
+
+    expect(routes()).not.toContain("recover");
+    expect(calls("delivery").map(r => JSON.parse(r.body).status)).toEqual(["reserved", "stale"]);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
+  it("checks a session's unsettled turn before its next event turn, and sends none while it stays", async () => {
+    const { s, o, deps } = await unsettled("405");
+    stub.script("recover", { recover: "in_progress" });
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+    await handleMessageCreate(await o.sendEventLog("e2", { runId: "run-2" }), o.conversation, deps);
+
+    expect(routes().filter(r => r === "chat" || r === "recover")).toEqual(["recover"]);
+    expect(await replies(o.messagesCol)).toHaveLength(0);
+    const state = (await o.parentRef.collection("server").doc("session").get()).get("providerState.foreverlearning");
+    expect(state.buffer.entries.map((e: any) => e.event.event_id)).toEqual(expect.arrayContaining(["l1", "e2"]));
+    expect((await onlyCheck(s.classRef)).checks).toBe(1);
+  });
+
+  it("sends the next event turn once the check before it settles", async () => {
+    const { s, o, deps } = await unsettled("406");
+    stub.script("recover", { recover: "retired" });
+
+    await handleMessageCreate(await o.sendEventLog("e2", { runId: "run-2" }), o.conversation, deps);
+
+    expect(routes().filter(r => r === "chat" || r === "recover")).toEqual(["recover", "chat"]);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
+  describe("a typed turn on a session the check holds", () => {
+    it("makes the check in place of the wait, and its same-key resend is answered once the lock clears", async () => {
+      const { s, o, deps } = await unsettled("411");
+      stub.lock();
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(routes().filter(r => r === "chat" || r === "recover" || r === "delivery"))
+        .toEqual(["chat", "recover", "chat", "delivery", "delivery"]);
+      const [first, again] = chats();
+      expect(again.body).toBe(first.body);
+      expect(again.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("records an unknown delivery after a second 409 while /recover is still in_progress", async () => {
+      const { o, deps } = await unsettled("412");
+      stub.lock();
+      stub.script("recover", { recover: "in_progress" });
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(routes().filter(r => r === "chat" || r === "recover")).toEqual(["chat", "recover", "chat"]);
+      expect((await o.parentRef.get()).get("delivery")).toMatchObject({ messageId: "u1", state: "unknown" });
+    });
+  });
+
+  it("asks two concurrent idle drains' checks of ForeverLearning once", async () => {
+    const { s, o, provider, check } = await unsettled("421");
+    await age(s.classRef, check);
+    stub.script("recover", { recover: "in_progress", delayMs: 300 });
+    const idle = () => provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false, startedAt: Date.now() });
+
+    await Promise.all([idle(), idle()]);
+
+    expect(calls("recover")).toHaveLength(1);
+  });
+
+  it("leaves a due check to the wake when the drain hands a waiting turn on", async () => {
+    const { s, o, provider, check } = await unsettled("424");
+    await age(s.classRef, check);
+
+    await provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: true, startedAt: Date.now() });
+
+    expect(routes()).not.toContain("recover");
+    expect((await onlyCheck(s.classRef)).checks).toBe(0);
+  });
+
+  it("hands a call the time its wait for the class lease left", async () => {
+    const classRef = student().classRef;
+    await classRef.set({ providerState: { foreverlearning: { lease: { holder: "other", expiresAt: Date.now() + 1_200 } } } });
+
+    const given = await classLease(classRef, 3_000)(async timeoutMs => timeoutMs);
+
+    expect(given).toBeGreaterThan(0);
+    expect(given).toBeLessThanOrEqual(1_800);
+  });
+
+  it("checks against its own session after the activity's record moves to a new one", async () => {
+    const { s, o, deps, check } = await unsettled("422");
+    await age(s.classRef, check);
+    const field = Object.keys((await s.classRef.get()).get("providerState.foreverlearning.activities"))[0];
+    await s.classRef.update(`providerState.foreverlearning.activities.${field}.sessionId`, "another-session");
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+    expect(calls("recover").map(r => r.path)).toEqual(
+      [`/v1/activity-player/sessions/${encodeURIComponent(check.sessionId)}/recover`]);
+  });
+
+  it("ends a check 24 hours after its turn with no call, and warns", async () => {
+    const { s, o, deps, check } = await unsettled("423");
+    await age(s.classRef, check, 24 * 3_600_000 + 1_000);
+    const warn = jest.spyOn(console, "warn");
+
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+    expect(routes()).not.toContain("recover");
+    expect(calls("delivery")).toHaveLength(0);
+    expect(await checksOf(s.classRef)).toEqual({});
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("ended unsettled after 24 hours"));
+  });
+
+  it("records a check when the resend /recover asked for as recoverable is cut short", async () => {
+    const s = student();
+    const o = s.offering("432");
+    const { deps } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" }, { cutAfter: "metadata" });
+    stub.script("recover", { recover: "recoverable" });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+  });
+
+  it("leaves no check when /recover answers retired", async () => {
+    const s = student();
+    const o = s.offering("433");
+    const { deps } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" });
+    stub.script("recover", { recover: "retired" });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
+  it("commits the unit's logs, past the observation, while its event turn is in flight", async () => {
+    const s = student();
+    const o = s.offering("434");
+    const { deps } = depsFor(events);
+    stub.script("chat", { sse: "replays/hosted-new-http-1.sse", delayMs: 1_500 });
+    await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+    const turn = handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+    const session = o.parentRef.collection("server").doc("session");
+    let during: any;
+    for (let i = 0; i < 40 && !during; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if ((await o.parentRef.get()).get("delivery.code") === "REQUEST_PENDING") {
+        during = (await session.get()).get("providerState.foreverlearning.buffer");
+      }
+    }
+    await turn;
+
+    expect(during.entries.map((e: any) => e.event.event_id)).toEqual(["l1", "e1"]);
+    expect(during.nextCursor).toBe(4);
+  });
+
+  it("leaves no check for an event turn answered 409 twice with no request_id", async () => {
+    const s = student();
+    const o = s.offering("431");
+    const { deps } = depsFor(events);
+    stub.script("chat", inProgressNoId, inProgressNoId);
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
+  describe("in its resend form", () => {
+    // An event turn whose chat gets no HTTP answer and whose resend is answered 409 in progress.
+    const lostUnanswered = async (offeringId: string) => {
+      const s = student();
+      const o = s.offering(offeringId);
+      const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
+      stub.script("chat", { hang: true }, inProgressNoId);
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+      const sent = chats()[0];
+      stub.requests.length = 0;
+      return { s, o, deps, sent, check: await onlyCheck(s.classRef) };
+    };
+
+    it("is recorded with the saved body and key and the conversation's path", async () => {
+      const { o, sent, check } = await lostUnanswered("441");
+
+      expect(check).toMatchObject({
+        requestId: null, conversation: o.conversation.parentPath,
+        resend: { key: sent.headers["idempotency-key"], bodyJson: sent.body },
+      });
+    });
+
+    it("resends the saved body under the saved key, asks no /recover, and reserves and reports the stored reply stale", async () => {
+      const { s, o, deps, sent, check } = await lostUnanswered("442");
+      await age(s.classRef, check);
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(1);
+      expect(chats()[0].body).toBe(sent.body);
+      expect(chats()[0].headers["idempotency-key"]).toBe(sent.headers["idempotency-key"]);
+      expect(routes()).not.toContain("recover");
+      const stored = calls("delivery").map(r => JSON.parse(r.body));
+      expect(stored.map(b => b.status)).toEqual(["reserved", "stale"]);
+      expect(stored[0].request_id).toMatch(/^req_/);
+      expect(stored[0].binding.page_visit_id).toBe(bodyOf(sent).context.activity_context.page_visit_id);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("is recorded when the resend after a lost chat is answered 429", async () => {
+      const s = student();
+      const o = s.offering("444");
+      const { deps } = depsFor({ ...events, chatTimeoutMs: 300 });
+      stub.script("chat", { hang: true }, { body: { error: true, code: "RATE_LIMITED", message: "slow down" }, status: 429 });
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+      expect(await onlyCheck(s.classRef)).toMatchObject({ requestId: null, resend: { bodyJson: chats()[0].body } });
+    });
+
+    it("is not made in a typed turn answered 409, which waits and resends as without a check", async () => {
+      const { s, o, deps } = await lostUnanswered("443");
+      stub.script("chat", inProgress);
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(chats().map(r => bodyOf(r).context.trigger.kind)).toEqual(["learner_text", "learner_text"]);
+      expect(routes()).not.toContain("recover");
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+      expect((await onlyCheck(s.classRef)).checks).toBe(0);
+    });
+  });
+
+  describe("through the drain", () => {
+    it("records the check of a dead drain's pending event turn and settles it", async () => {
+      const s = student();
+      const o = s.offering("461");
+      const { deps } = depsFor(events);
+      stub.script("chat", { cutAfter: "metadata" });
+      stub.script("recover", { recover: "retired" });
+      await handleMessageCreate(await o.sendEventLog("e0"), o.conversation, deps);
+      const sent = chats()[0];
+      await o.sendEventLog("e1", { runId: "run-2", createdAt: admin.firestore.Timestamp.fromMillis(Date.now()) });
+      await reservationRef(o.parentRef).set({
+        version: 1, sourceIds: ["e1"], sessionId: bodyOf(sent).session_id, key: "k-dead", bodyJson: sent.body, bodyHash: "h",
+      });
+      await o.parentRef.set({
+        status: "generating", lockedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
+        delivery: { id: "d-dead", messageId: "e1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_dead" },
+      }, { merge: true });
+      await o.parentRef.collection("server").doc("session")
+        .set({ deliveryProvider: { deliveryId: "d-dead", provider: "foreverlearning" } }, { merge: true });
+
+      await handleMessageCreate(await o.sendLog("l1", { createdAt: admin.firestore.Timestamp.fromMillis(Date.now()) }),
+        o.conversation, deps);
+
+      expect(await onlyCheck(s.classRef)).toMatchObject({
+        requestId: "req_dead", sessionId: bodyOf(sent).session_id,
+        binding: { page_visit_id: bodyOf(sent).context.activity_context.page_visit_id, interactive_id: null, basis: null },
+      });
+      expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+    });
+
+    it("records the check of an event turn whose reply cannot be saved, and a later log keeps its logs", async () => {
+      const s = student();
+      const o = s.offering("462");
+      const { deps } = depsFor(events);
+      const commit = admin.firestore.WriteBatch.prototype.commit;
+      let failed = false;
+      jest.spyOn(admin.firestore.WriteBatch.prototype, "commit").mockImplementation(async function (this: any) {
+        const caller = (new Error().stack ?? "").split("\n").find(line => line.includes("/src/chat/") && !line.includes(".test.ts")) ?? "";
+        if (!failed && caller.includes("/drain.ts") && chats().some(r => r.end !== undefined)
+            && (await o.parentRef.get()).get("delivery.code") === "REQUEST_PENDING") {
+          failed = true;
+          throw new Error("commit failed");
+        }
+        return commit.call(this);
+      });
+      await o.messagesCol.doc("l9").set({ ...o.docFor("log", 14384, 164319), createdAt: admin.firestore.Timestamp.fromMillis(9e12) });
+
+      await handleMessageCreate(await o.sendEventLog("e1", { createdAt: admin.firestore.Timestamp.fromMillis(Date.now()) }),
+        o.conversation, deps);
+
+      expect(failed).toBe(true);
+      expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+      expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("l9");
+      const buffer = (await o.parentRef.collection("server").doc("session").get()).get("providerState.foreverlearning.buffer");
+      expect(buffer.entries.map((e: any) => e.event.event_id)).toEqual(["e1", "l9"]);
+      expect(buffer.entries[1].event.observation_cursor).toBe("3");
+    });
+  });
+
+  describe("an event turn a dead drain lost", () => {
+    // A saved request for e1 as a drain that died after sending it leaves one.
+    const deadRequest = async (offeringId: string, requestId?: string) => {
+      const s = student();
+      const o = s.offering(offeringId);
+      const { provider, deps } = depsFor(events);
+      stub.script("chat", { cutAfter: "metadata" });
+      stub.script("recover", { recover: "retired" });
+      await handleMessageCreate(await o.sendEventLog("e0"), o.conversation, deps);
+      const sent = chats()[0];
+      await reservationRef(o.parentRef).set({
+        version: 1, sourceIds: ["e1"], sessionId: bodyOf(sent).session_id, key: "k-dead", bodyJson: sent.body,
+        bodyHash: "h", ...(requestId ? { requestId } : {}),
+      });
+      return { s, o, provider, sent };
+    };
+
+    it("is checked by the delivery's request id", async () => {
+      const { s, o, provider, sent } = await deadRequest("451", "req_saved");
+
+      await provider.lostEvent!({ conversation: o.conversation, owner: o.owner, requestId: "req_dead", turnAt: 1_000 });
+
+      expect(await onlyCheck(s.classRef)).toMatchObject({
+        requestId: "req_dead", sessionId: bodyOf(sent).session_id, turnAt: 1_000,
+        binding: { page_visit_id: bodyOf(sent).context.activity_context.page_visit_id, interactive_id: null, basis: null },
+      });
+    });
+
+    it("is checked by the saved request's id when the delivery has none", async () => {
+      const { s, o, provider } = await deadRequest("452", "req_saved");
+
+      await provider.lostEvent!({ conversation: o.conversation, owner: o.owner, turnAt: 1_000 });
+
+      expect((await onlyCheck(s.classRef)).requestId).toBe("req_saved");
+    });
+
+    it("is checked in its resend form when no request id was recorded", async () => {
+      const { s, o, provider, sent } = await deadRequest("453");
+
+      await provider.lostEvent!({ conversation: o.conversation, owner: o.owner, turnAt: 1_000 });
+
+      expect(await onlyCheck(s.classRef)).toMatchObject({ requestId: null, resend: { key: "k-dead", bodyJson: sent.body } });
+    });
+  });
+});

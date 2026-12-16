@@ -199,6 +199,7 @@ function sessionIdentity(conversation: Conversation) {
 
 export async function processAndDrain(ctx: DrainContext): Promise<void> {
   const { conversation, parentRef, messagesCol } = ctx;
+  const startedAt = Date.now();
   const db = admin.firestore();
   const FieldPath = admin.firestore.FieldPath;
   const learnerPath = isLearnerConversation(conversation);
@@ -375,10 +376,22 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     const idleTracker = tracker
       ?? (learnerPath && session.activityCurrent !== undefined ? ctx.providers.get(FOREVERLEARNING_PROVIDER_ID) : null);
     if (idleTracker?.atIdle) {
-      await idleTracker.atIdle({ conversation, owner, turnPending }).catch(e => {
+      await idleTracker.atIdle({ conversation, owner, turnPending, startedAt }).catch(e => {
         console.warn(`[chat] idle work on ${parentRef.path} failed: ${e?.message ?? e}`);
       });
     }
+  };
+
+  // Lets the provider that sent an event turn whose outcome was lost check it later.
+  const lostEvent = async (provider: TutorProvider | null, doc: MsgSnap, requestId?: string) => {
+    if (!provider?.lostEvent) {
+      return;
+    }
+    await provider.lostEvent({
+      conversation, owner, requestId, turnAt: createdAtDate(doc.get("createdAt")).getTime(),
+    }).catch(e => {
+      console.warn(`[chat] lost event turn ${doc.id} on ${parentRef.path} was not recorded: ${e?.message ?? e}`);
+    });
   };
 
   // A transient provider error propagates and leaves the control unconsumed, so the next trigger retries
@@ -421,6 +434,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
   if (p0.delivery?.code === "REQUEST_PENDING") {
     const message = await messagesCol.doc(p0.delivery.messageId).get();
     if (message.exists && isQuietDoc(message.data())) {
+      if (message.get("kind") === "log") {
+        const recorded = session.deliveryProvider;
+        const provider = recorded && recorded.deliveryId === p0.delivery.id ? ctx.providers.get(recorded.provider) : null;
+        await lostEvent(provider, message as MsgSnap, p0.delivery.requestId);
+      }
       await settleQuietly(message as MsgSnap, (await unconfirmedPending(ctx, p0.delivery.requestId)).code);
       worked = true;
       parentHeld = (await parentRef.get()).data() ?? {};
@@ -670,8 +688,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           learnerId: learnerNow.doc.learnerId,
           state: learnerNow.doc.providerState?.[providerId] ?? {},
         },
-        markPending: async (requestId?: string) => {
-          await recordPending(ctx, unit, turnSession, requestId);
+        markPending: async (requestId?: string, state?: Record<string, unknown>) => {
+          await recordPending(ctx, unit, state ? { ...turnSession, state } : turnSession, requestId);
           pendingRecorded = { requestId };
         },
       };
@@ -814,7 +832,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       const landed = (await parentRef.get()).data() ?? {};
       if (landed.lastProcessedMessageId !== last.id || landed.delivery) {
         console.error(`[chat] ${parentRef.path}: turn ${last.id} was answered but not saved`, e);
-        const failure = await unconfirmedPending(ctx, (pendingRecorded as { requestId?: string }).requestId);
+        const lost = pendingRecorded as { requestId?: string };
+        const failure = await unconfirmedPending(ctx, lost.requestId);
+        if (event) {
+          await lostEvent(ctx.providers.get(turnProviderId), last, lost.requestId);
+        }
         if (quiet) {
           await settleQuietly(last, failure.code);
           countTurn(turnProviderId);

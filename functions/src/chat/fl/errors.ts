@@ -9,6 +9,8 @@ export class DeliveryFailure extends Error {
   atDoor?: boolean;
   // set on a chat that got no HTTP answer at all
   noAnswer?: boolean;
+  // the HTTP status of a refusal at the door
+  httpStatus?: number;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
     super(`ForeverLearning delivery ${state} (${code})`);
@@ -65,6 +67,7 @@ export function refusalFailure(status: number, code: string | undefined, request
   }
   const failure = doorFailure(status, code, requestId);
   failure.atDoor = true;
+  failure.httpStatus = status;
   return failure;
 }
 

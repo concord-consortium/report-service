@@ -56,8 +56,9 @@ export interface ChatTurn {
   learner: LearnerContext | null;
   // set when the unit is an event turn
   event: EventTrigger | null;
-  // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known
-  markPending(requestId?: string): Promise<void>;
+  // records the turn's request as dispatched (unknown, REQUEST_PENDING) until its outcome is known, with
+  // the provider state a drain that dies keeps when given
+  markPending(requestId?: string, state?: Record<string, unknown>): Promise<void>;
 }
 
 export { Highlight, Tour } from "./directives";
@@ -144,6 +145,18 @@ export interface TutorProvider {
   // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
   // or at the delivery fence, and before a hand-off (turnPending)
   atIdle?(input: IdleInput): Promise<void>;
+  // called before the drain settles an event turn whose outcome was lost: a dead drain's, or one
+  // answered but not saved
+  lostEvent?(input: LostEvent): Promise<void>;
+}
+
+export interface LostEvent {
+  conversation: Conversation;
+  owner: Record<string, any>;
+  // the pending delivery's request id, when it has one
+  requestId?: string;
+  // the triggering log's time
+  turnAt: number;
 }
 
 export interface ActivityDoc {
@@ -161,6 +174,8 @@ export interface IdleInput {
   owner: Record<string, any>;
   // a counted turn is still queued for a later invocation
   turnPending: boolean;
+  // ms, when the drain started
+  startedAt: number;
 }
 
 // Builds each provider on first use only: a function holds only the secrets it declares, so a

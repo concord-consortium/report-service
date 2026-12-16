@@ -29,6 +29,10 @@ export const FL_PREPARE_RETRY_MS = 30_000;
 // tenths of it.
 export const FL_ATTENTION_RETENTION_DAYS_DEFAULT = 30;
 export const CHAT_FUNCTION_TIMEOUT_S = 120;
+// The wait before each later check of an unsettled event turn, the last repeated, and how long after
+// the turn checks go on (ForeverLearning refuses receipts after 24 hours).
+export const FL_EVENT_RECHECK_MS = [67_000, 193_000, 251_000, 317_000];
+export const FL_EVENT_RECHECK_MAX_MS = 24 * 3_600_000;
 // How long an event turn may take with its recovery: a result fetch or resend after a lost answer
 // still ends before the function timeout.
 export const FL_EVENT_TURN_DEADLINE_MS = (CHAT_FUNCTION_TIMEOUT_S - 10) * 1000;

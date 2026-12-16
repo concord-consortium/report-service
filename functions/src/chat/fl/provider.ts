@@ -13,7 +13,9 @@ import {
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
-import { ActivityDoc, ChatTurn, IdleInput, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider } from "../provider";
+import {
+  ActivityDoc, ChatTurn, IdleInput, LostEvent, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider,
+} from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
 import { activitySwitch } from "./activity-switch";
@@ -24,6 +26,7 @@ import {
   FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
+import { checkFromRequest, claimCheck, eventChecksOf, outcomeOpen, recordCheck, runCheck } from "./event-recovery";
 import {
   ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, eventInterval, fitToBytes, forSession,
   sentBuffer,
@@ -201,11 +204,16 @@ export function createForeverLearningProvider({
     const final = new WeakSet<Error>();
     let acceptedLogs: ReadonlySet<string> = new Set();
     let current: Reservation | undefined;
+    // an event turn's chat got no HTTP answer, so a request id may never be known
+    let unanswered = false;
+    // /recover answered an outcome that holds nothing on the session
+    let settled = false;
 
     // A chat that must end by `until` has its timeout cut to what is left once it holds the lease.
     const chat = (saved: Reservation, leaseBudget: LeaseBudget, until?: number) =>
       withClassLease(classRef, "lease", FL_CHAT_TIMEOUT_MS, leaseBudget, async () => {
-        await turn.markPending(saved.requestId);
+        await turn.markPending(saved.requestId,
+          event ? (moved.dropSession ? withoutSession(kept, turnKey) : kept) as unknown as Record<string, unknown> : undefined);
         const timeoutMs = until === undefined ? undefined : Math.max(1, Math.min(FL_CHAT_TIMEOUT_MS, until - Date.now()));
         return client.chat(userId, saved.key, saved.bodyJson, onRequestId, { timeoutMs });
       });
@@ -215,6 +223,21 @@ export function createForeverLearningProvider({
       const failure = await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, leaseBudget, e);
       failure.atDoor = e.atDoor;
       return failure;
+    };
+
+    // Checks the session's /recover-form event check by `end`, its receipts left to atIdle; false when
+    // there is none, it is in resend form or committed, or another drain holds it.
+    const checkInPlaceOfWait = async (checked: string, end: number) => {
+      const stored = eventChecksOf(await classRef.get())[checked];
+      if (!stored || stored.requestId === null || stored.committed) {
+        return false;
+      }
+      const claimed = await claimCheck(classRef, checked, Date.now());
+      if (!claimed) {
+        return false;
+      }
+      await runCheck(client, classRef, userId, claimed, end, { receipts: false, cut: true });
+      return true;
     };
 
     // One request, sent once more under the same key after a 409 in progress, its failure mapped.
@@ -227,9 +250,11 @@ export function createForeverLearningProvider({
             throw e;
           }
           // Another request in the session is unsettled: the same body goes once more under the same
-          // key, inside the turn's budget.
-          await sleep(FL_IN_PROGRESS_RETRY_MS);
+          // key, inside the turn's budget, after a wait or a check of the session's unsettled event turn.
           const end = Math.min(started + FL_TURN_BUDGET_MS, until ?? Infinity);
+          if (!await checkInPlaceOfWait(saved.sessionId, end)) {
+            await sleep(FL_IN_PROGRESS_RETRY_MS);
+          }
           if (end - Date.now() <= 0) {
             const failure = unconfirmed(e.requestId);
             final.add(failure);
@@ -278,6 +303,7 @@ export function createForeverLearningProvider({
       }
       const left = limit - Date.now();
       if (e.noAnswer) {
+        unanswered = true;
         if (left <= 0) {
           throw e;
         }
@@ -307,6 +333,7 @@ export function createForeverLearningProvider({
       } catch (err) {
         throw e;
       }
+      settled = !["committed", "in_progress", "recoverable"].includes(recovery.status);
       const remaining = limit - Date.now();
       try {
         if (recovery.status === "committed" && remaining >= FL_REQUEST_TIMEOUT_MS) {
@@ -357,11 +384,21 @@ export function createForeverLearningProvider({
     // A quiet unit refused at the door on a session its status check found closed is sent once more, as
     // a new request on a new session for its activity, inside the turn's limit.
     const send = async () => {
+      const classSnap = await classRef.get();
+      const mine = built.sessions?.[turnKey] ?? classFlStateOf(classSnap).activities?.[turnKey]?.sessionId;
+      if (event && mine && eventChecksOf(classSnap)[mine]) {
+        const claimed = await claimCheck(classRef, mine, Date.now());
+        const outcome = claimed ? await runCheck(client, classRef, userId, claimed, limit) : "stay";
+        if (outcome !== "done") {
+          throw new ChatTurnError("PROVIDER_ERROR", "an earlier event turn on this session is unsettled");
+        }
+      }
       let saved = await reserveTurn();
       let leaseBudget = budget;
       let until: number | undefined;
       for (let second = false; ; second = true) {
         current = saved;
+        unanswered = false;
         try {
           let got: ChatAnswer;
           try {
@@ -398,6 +435,13 @@ export function createForeverLearningProvider({
       sendResult = await send();
     } catch (e) {
       const failure = e instanceof ChatTurnError && e.code === "SESSION_BUSY" ? await busy(ref, keepsKey) : e;
+      const open = failure instanceof DeliveryFailure && failure.state === "unknown" && failure.requestId;
+      if (event && current && !settled && (open || (unanswered && outcomeOpen(failure)))) {
+        await recordCheck(classRef, checkFromRequest(current.bodyJson, (failure as DeliveryFailure).requestId ?? null, current.sessionId,
+          started, current.key, turn.conversation.parentPath)).catch(err => {
+          console.warn(`[fl] event recovery ${turn.conversation.parentPath}: the check was not recorded: ${err?.message ?? err}`);
+        });
+      }
       // A request ForeverLearning never accepted stops counting toward its session's end.
       if (current?.recordKey && neverAccepted(failure)) {
         await unmarkTutorRequest(classRef, current.recordKey, current.sessionId, current.key);
@@ -587,11 +631,39 @@ export function createForeverLearningProvider({
     }
   };
 
-  // A drain handing a waiting turn to a wake leaves the closes to it, and a busy lease leaves them to the
-  // next drain, so they never delay a turn.
-  const atIdle = async ({ conversation, owner, turnPending }: IdleInput) => {
+  // The conversation's due checks of unsettled event turns, one after another inside `deadline`.
+  const runDueChecks = async (classRef: DocumentReference, conversation: string, deadline: number) => {
+    const snap = await classRef.get();
+    const learnerId = snap.get("learnerId");
+    const due = Object.values(eventChecksOf(snap))
+      .filter(c => c.conversation === conversation && c.dueAt <= Date.now());
+    for (const c of due) {
+      const now = Date.now();
+      const claimed = typeof learnerId === "string" ? await claimCheck(classRef, c.sessionId, now, now) : null;
+      if (claimed && await runCheck(client, classRef, learnerId, claimed, deadline) === "skipped") {
+        return;
+      }
+    }
+  };
+
+  // An event turn whose outcome a dead drain or a failed commit lost is checked later from its saved
+  // request: by the delivery's request id, else the saved one's, else in its resend form.
+  const lostEvent = async ({ conversation, owner, requestId, turnAt }: LostEvent) => {
+    const classRef = learnerRef(db, conversation, owner);
+    const saved = (await reservationRef(db.doc(conversation.parentPath)).get()).data();
+    if (!classRef || !saved?.bodyJson || !saved.sessionId) {
+      return;
+    }
+    await recordCheck(classRef, checkFromRequest(saved.bodyJson, requestId ?? saved.requestId ?? null, saved.sessionId,
+      turnAt, saved.key, conversation.parentPath));
+  };
+
+  // A drain handing a waiting turn to a wake leaves the checks and closes to it, and a busy lease leaves
+  // them to the next drain, so they never delay a turn.
+  const atIdle = async ({ conversation, owner, turnPending, startedAt }: IdleInput) => {
     const classRef = learnerRef(db, conversation, owner);
     if (classRef && !turnPending) {
+      await runDueChecks(classRef, conversation.parentPath, startedAt + FL_EVENT_TURN_DEADLINE_MS);
       await sendCloses(classRef, client, { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) });
     }
   };
@@ -604,5 +676,6 @@ export function createForeverLearningProvider({
     switchActivity,
     beforeTurn,
     atIdle,
+    lostEvent,
   };
 }

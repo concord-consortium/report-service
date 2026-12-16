@@ -142,6 +142,9 @@ export interface FlStub {
   script(route: Route, ...answers: Answer[]): void;
   // Replaces a route's default answer.
   setDefault(route: Route, answer: Answer): void;
+  // Every chat, delivery, end and discard answers 409 REQUEST_IN_PROGRESS until a /recover answers
+  // anything but in_progress.
+  lock(): void;
   close(): Promise<void>;
 }
 
@@ -154,6 +157,7 @@ export async function startFlStub(port = 0): Promise<FlStub> {
   // Every reply stream served, by its request id, for GET /v1/requests.
   const served = new Map<string, string>();
   const open = new Set<http.ServerResponse>();
+  let locked = false;
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -175,6 +179,11 @@ export async function startFlStub(port = 0): Promise<FlStub> {
         res.writeHead(404, { "Content-Type": "application/json" }).end("{\"error\":\"not found\"}");
         return;
       }
+      if (locked && (route === "chat" || route === "delivery" || route === "end" || route === "discard")) {
+        res.writeHead(409, { "Content-Type": "application/json" })
+          .end(read("synthetic/refusal-409-request-in-progress.json"));
+        return;
+      }
       const answer = queues.get(route)?.shift() ?? defaults[route];
       if ("hang" in answer) {
         return;
@@ -193,6 +202,9 @@ export async function startFlStub(port = 0): Promise<FlStub> {
           : { schema: "ap.opportunity_receipt.v1", status: answer.recover };
         // A suppressed opportunity accepts the interval of the last chat request sent.
         const lastChat = [...requests].reverse().find(r => r.route === "chat");
+        if (answer.recover !== "in_progress") {
+          locked = false;
+        }
         sendJson(200, {
           ...base, session_id: sessionId, request_id: asked,
           ...(answer.recover === "suppressed" && lastChat ? { accepted_activity: acceptedOf(lastChat.body) } : {}),
@@ -254,6 +266,9 @@ export async function startFlStub(port = 0): Promise<FlStub> {
     },
     setDefault: (route, answer) => {
       defaults[route] = answer;
+    },
+    lock: () => {
+      locked = true;
     },
     close: () => new Promise<void>(resolve => {
       for (const res of open) {

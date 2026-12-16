@@ -83,11 +83,12 @@ export interface FlClient {
   // Sends a saved body under its saved key; onRequestId runs as soon as the request's id is known.
   chat(userId: string, key: string, body: string, onRequestId: (id: string) => Promise<void>,
        opts?: { timeoutMs?: number }): Promise<ChatAnswer>;
-  recover(userId: string, sessionId: string, requestId: string): Promise<Recovery>;
+  recover(userId: string, sessionId: string, requestId: string, opts?: { timeoutMs?: number }): Promise<Recovery>;
   // The stored result of a request: a pending or mismatched result is unconfirmed, and a refusal goes
   // through the refusal table.
   requestResult(userId: string, requestId: string, opts?: { timeoutMs?: number }): Promise<CollectedTurn>;
-  delivery(userId: string, sessionId: string, request: ApDeliveryRequest): Promise<{ mayPresent: boolean }>;
+  delivery(userId: string, sessionId: string, request: ApDeliveryRequest,
+           opts?: { timeoutMs?: number }): Promise<{ mayPresent: boolean }>;
 }
 
 const readJson = async (res: Response): Promise<any> => {
@@ -230,9 +231,9 @@ export function createFlClient(config: FlConfig): FlClient {
       }
     },
 
-    async delivery(userId, sessionId, body) {
+    async delivery(userId, sessionId, body, opts = {}) {
       const json = await request("POST", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/delivery`,
-        userId, { body });
+        userId, { body, timeoutMs: opts.timeoutMs });
       // An answer cut short, or read past its timeout, says nothing about the reservation: an error
       // with no status, so the identical call is made again.
       if (typeof json?.may_present !== "boolean") {
@@ -241,9 +242,9 @@ export function createFlClient(config: FlConfig): FlClient {
       return { mayPresent: json.may_present };
     },
 
-    async recover(userId, sessionId, requestId) {
+    async recover(userId, sessionId, requestId, opts = {}) {
       const json = await request("POST", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/recover`, userId,
-        { body: { request_id: requestId } });
+        { body: { request_id: requestId }, timeoutMs: opts.timeoutMs });
       if (typeof json?.status !== "string") {
         throw new FlRequestError("ForeverLearning recover answered without a status");
       }

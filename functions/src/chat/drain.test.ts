@@ -1213,6 +1213,67 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect((await sessionOf(parentRef)).eventRuns).toEqual({ i1: "r1" });
     });
 
+    it("lets the provider that sent a dead drain's pending event turn record its check before the settle", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("B").set(eventLog(owner, BASE + 1, "r1"));
+      await parentRef.set({
+        delivery: { id: "d-old", messageId: "B", state: "unknown", code: "REQUEST_PENDING", requestId: "req_7" },
+      }, { merge: true });
+      await parentRef.collection("server").doc("session").set({ deliveryProvider: { deliveryId: "d-old", provider: "fake" } });
+      const lost: any[] = [];
+      const fake = eventProvider(undefined, {
+        lostEvent: async (input: any) => {
+          lost.push({ ...input, settled: (await parentRef.get()).get("lastProcessedMessageId") === "B" });
+        },
+      });
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(lost).toEqual([expect.objectContaining({ requestId: "req_7", turnAt: BASE + 1, settled: false })]);
+      expect((await parentRef.get()).data()).toMatchObject({ status: "idle", lastProcessedMessageId: "B" });
+    });
+
+    it("lets the provider record the check of an event turn whose reply cannot be saved", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("B").set(eventLog(setup.owner, BASE + 1, "r1"));
+      const lost: any[] = [];
+      const fake = eventProvider(() => ({ reply: { userText: "lost" }, state: {}, replyRecord: { unsaveable: undefined } }), {
+        lostEvent: async (input: any) => {
+          lost.push(input);
+        },
+      });
+      const process = fake.provider.processTurn;
+      fake.provider.processTurn = async turn => {
+        await turn.markPending("req_9");
+        return process(turn);
+      };
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(lost).toEqual([expect.objectContaining({ requestId: "req_9", turnAt: BASE + 1 })]);
+      expect(await assistantDocs(setup.messagesCol)).toHaveLength(0);
+      expect((await setup.parentRef.get()).get("status")).toBe("idle");
+    });
+
+    it("commits the state a pending event turn hands markPending", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("B").set(eventLog(setup.owner, BASE + 1, "r1"));
+      let during: any;
+      const fake = eventProvider(() => ({ reply: null, state: { after: true } }));
+      const process = fake.provider.processTurn;
+      fake.provider.processTurn = async turn => {
+        await turn.markPending("req_9", { pending: true });
+        during = (await sessionOf(setup.parentRef)).providerState.fake;
+        return process(turn);
+      };
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(during).toEqual({ pending: true });
+      expect((await sessionOf(setup.parentRef)).providerState.fake).toEqual({ after: true });
+    });
+
     it("hands the event turn an int createdAt as a Date", async () => {
       const setup = await learnerSetup("77");
       await setup.messagesCol.doc("B").set({ ...eventLog(setup.owner, BASE + 1, "r1"), createdAt: 1796408533668 });
