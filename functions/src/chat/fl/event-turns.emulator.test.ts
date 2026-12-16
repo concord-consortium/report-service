@@ -15,7 +15,7 @@ import {
   FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, flHarness, serveActivities,
 } from "./emulator-harness";
 import { markActivitySessionClosed, recordKeyOf } from "./session";
-import { FlStub, startFlStub } from "./stub";
+import { Answer, FlStub, startFlStub } from "./stub";
 import { validateContext } from "./validate";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -178,6 +178,35 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
     expect(next.events.map((e: any) => [e.event_id, Number(e.observation_cursor)]))
       .toEqual([["l2", Number(first.to_revision) + 1]]);
   });
+
+  // A typed turn on activity 14384, then plain logs and a completed run's log drained as one unit on
+  // activity 14385, which has nothing buffered: the next typed turn there sends no accepted log again.
+  it.each<[string, Answer | undefined]>([
+    ["a reply", undefined],
+    ["a suppressed receipt", { json: "probes/opportunity-receipt-suppressed.json" }],
+  ])("sends no event logs again once %s accepts them as the first unit on a new activity's session",
+    async (_label, answer) => {
+      const o = student().offering("309");
+      const { deps } = depsFor(events);
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+      const onB = { activityId: 14385, pageId: 164327, pageVisitId: "pv-164327" };
+      await o.sendLog("l1", onB);
+      await o.sendLog("l2", onB);
+      if (answer) {
+        stub.script("chat", answer);
+      }
+
+      await handleMessageCreate(await o.sendEventLog("e1", onB), o.conversation, deps);
+      await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+      expect(chats()).toHaveLength(3);
+      const [first, event, next] = chats().map(r => bodyOf(r).context.between_turn_activity);
+      expect(event.capture_epoch).not.toBe(first.capture_epoch);
+      expect(event.events.map((e: any) => e.event_id)).toEqual(["l1", "l2", "e1", "opportunity-e1"]);
+      expect(next.capture_epoch).toBe(event.capture_epoch);
+      expect(next.from_revision).toBe(event.to_revision);
+      expect(next.events).toEqual([]);
+    });
 
   it("sends nothing for a completed run where the entry does not take event turns", async () => {
     const o = student().offering("308");

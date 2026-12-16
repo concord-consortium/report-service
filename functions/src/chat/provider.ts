@@ -15,6 +15,10 @@ export interface ChatUnit {
 // A doc kind that asks for a reply: its unit gets an assistant doc, and a retry resends it.
 export const isAskedKind = (kind: unknown): kind is "user" | "interactive" => kind === "user" || kind === "interactive";
 
+// A doc whose reply goes to its interactive's surface, not the chat.
+export const repliesOnInteractive = (data: Record<string, any> | undefined) =>
+  data?.kind === "interactive" && data?.replyTo === "interactive";
+
 export interface EventObservation {
   current: boolean;
   completedRun: boolean;
@@ -26,13 +30,16 @@ export interface EventObservation {
 
 // An event turn: the unit's last log is the first completed log of its run.
 export interface EventTrigger {
-  docId: string;
-  opportunityId: string;          // eventId(`opportunity-${docId}`), stable across resends
-  interactiveId: string;          // the log's interactive_id, the key in the session doc's eventRuns
+  opportunityId: string;          // eventId(`opportunity-${the log's doc id}`), stable across resends
   runId: string;
   observation: EventObservation;
   occurredAt: Date;               // the log doc's createdAt
 }
+
+// A turn no student waits for in the chat: an event turn, or one replying on its interactive's surface.
+// A failure gets an error reply (none for an event turn), never a delivery, a notice, a skip or a retry.
+export const isQuietTurn = (unit: ChatUnit, event: EventTrigger | null) =>
+  event !== null || repliesOnInteractive(unit.docs[0].data());
 
 export interface LearnerContext {
   learnerId: string;

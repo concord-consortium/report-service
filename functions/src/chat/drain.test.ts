@@ -1003,7 +1003,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       const fake = fakeProvider(respond);
       return { ...fake, registry: createProviderRegistry({ fake: () => ({ ...fake.provider, eventTurns: true, ...over }) }) };
     };
-    const unitsOf = (turns: ChatTurn[]) => turns.map(t => ({ ids: t.unit.docs.map(d => d.id), event: t.event?.docId ?? null }));
+    const unitsOf = (turns: ChatTurn[]) => turns.map(t => ({ ids: t.unit.docs.map(d => d.id), event: t.event ? t.unit.docs[t.unit.docs.length - 1].id : null }));
     const sessionOf = async (parentRef: any) => (await parentRef.collection("server").doc("session").get()).data();
 
     const seedABC = async (setup: any) => {
@@ -1021,8 +1021,7 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
       expect(unitsOf(fake.turns)).toEqual([{ ids: ["A", "B"], event: "B" }, { ids: ["C"], event: null }]);
       expect(fake.turns[0].event).toMatchObject({
-        docId: "B", opportunityId: "opportunity-B", interactiveId: "i1", runId: "r1", observation: completed,
-        occurredAt: new Date(BASE + 2),
+        opportunityId: "opportunity-B", runId: "r1", observation: completed, occurredAt: new Date(BASE + 2),
       });
       expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
         userText: "noticed", sourceMessageId: "B", activityId: 5, pageId: 1,
@@ -1684,6 +1683,51 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(parent.delivery).toBeUndefined();
       expect(parent.status).toBe("idle");
       expect(await docsOfKind(setup.messagesCol, "delivery")).toHaveLength(0);
+    });
+
+    it("settles an interactive-surface turn quietly when its reply cannot be saved and no request was pending", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner, conversation } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1));
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+      const fake = fakeProvider(() => ({ reply: { userText: "lost" }, state: {}, replyRecord: { unsaveable: undefined } }));
+
+      await processAndDrain(learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5)));
+
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["i1"]);
+      expect(await assistantDocs(messagesCol)).toEqual([expect.objectContaining({
+        userText: null, errorCode: "INTERNAL_ERROR", sourceMessageId: "i1",
+      })]);
+      const parent = (await setup.parentRef.get()).data() as any;
+      expect(parent.lastProcessedMessageId).toBe("i1");
+      expect(parent.delivery).toBeUndefined();
+      expect(await wakesFor(conversation.uid as string)).toHaveLength(1);
+    });
+
+    it("leaves a quiet head unit unsettled when the hand-off at the turn cap fails", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, owner } = setup;
+      await messagesCol.doc("u1").set(learnerUser(owner, 5, 1, BASE + 1));
+      await messagesCol.doc("i2").set(interactive(owner, BASE + 2));
+      const fake = fakeProvider();
+      const collection = db.collection.bind(db);
+      const refused = jest.spyOn(db, "collection").mockImplementation((path: string) => {
+        if (path === WAKE_COLLECTION) {
+          throw new Error("wake refused");
+        }
+        return collection(path);
+      });
+
+      try {
+        await expect(processAndDrain(learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5))))
+          .rejects.toThrow("wake refused");
+      } finally {
+        refused.mockRestore();
+      }
+
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["u1"]);
+      expect((await assistantDocs(messagesCol)).map((d: any) => d.sourceMessageId)).toEqual(["u1"]);
+      expect((await setup.parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
     });
 
     it("settles a dead drain's pending interactive-surface turn quietly, leaving its controls stale", async () => {

@@ -589,6 +589,9 @@ describe("chat rules: interactive turns, event observations and answer docs", ()
     ["a log doc with an observation and no runId", learnerDoc("log", {
       observation: observation({ runActive: false }), completeness: completeness(),
     })],
+    ["a log doc with only an observation", learnerDoc("log", { observation: observation() })],
+    ["a log doc with only a runId", learnerDoc("log", { runId: "run-1" })],
+    ["a log doc with only a completeness", learnerDoc("log", { completeness: completeness() })],
     ["a 128-character stateEpoch and a 20-character stateCursor", interactiveDoc({ interactive: interactiveMap({
       basis: { stateEpoch: "e".repeat(128), stateCursor: "1".repeat(20) } }) })],
     ["a log doc with an interactive map", learnerDoc("log", { interactive: interactiveMap() })],

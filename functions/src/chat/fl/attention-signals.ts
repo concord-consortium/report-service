@@ -33,7 +33,7 @@ export interface SignalMemory {
 
 export const newSignalMemory = (): SignalMemory => ({ pageVisits: [], runs: [], unknownLabels: [] });
 
-const MAX_ID = 64;
+export const MAX_ID = 64;
 export const MAX_UNKNOWN_LABELS = 32;
 export const MAX_PAGE_VISITS = 16;
 export const MAX_RUNS = 16;

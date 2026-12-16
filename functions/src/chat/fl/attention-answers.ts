@@ -4,7 +4,7 @@ import { getVisibleEmbeddables, getVisiblePages, getVisibleSections } from "../p
 import { Activity } from "../types";
 import { eventId } from "./activity-buffer";
 import { QueuedSignal } from "./attention-queue";
-import { Signal, SignalValue } from "./attention-signals";
+import { MAX_ID, Signal, SignalValue } from "./attention-signals";
 
 // A saved answer as the student sees it, never with whether it is right: the text an Activity Player
 // `answer` doc carries, and what a restore read makes of a stored answer.
@@ -79,6 +79,16 @@ export function cutAnswer(text: string): { answer?: string; over_length?: true }
   return end > 0 ? { answer: text.slice(0, end), over_length: true } : { over_length: true };
 }
 
+// An answer_saved signal names its question by id, so an answer whose question id is too long for a
+// signal is not sent at all.
+export function questionIdFits(questionId: string, answerId: string): boolean {
+  if (questionId.length <= MAX_ID) {
+    return true;
+  }
+  console.warn(`[fl] answer ${answerId} left out: its question id is over ${MAX_ID} characters`);
+  return false;
+}
+
 function answerSaved(id: string, occurredAt: Date, actor: "user" | "system", questionId: string, origin: string,
                      fields: AnswerFields, savedBeforeMs: number): Signal {
   const out: Record<string, SignalValue> = { question_id: questionId, origin, saved_before_ms: savedBeforeMs };
@@ -139,7 +149,7 @@ export async function restoreRead({ db, source, owner, activity, pageIds, taskOf
     const embed = embeds.get(refId);
     const questionId = embed && taskOf(embed.pageId, refId);
     const fields = embed && answerFields(data, embed.authoredState);
-    if (!questionId || !fields) {
+    if (!questionId || !fields || !questionIdFits(questionId, doc.id)) {
       continue;
     }
     const updatedAt = doc.updateTime.toMillis();

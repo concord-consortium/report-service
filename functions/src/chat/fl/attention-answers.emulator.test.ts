@@ -1,13 +1,15 @@
 // Runs under `npm run test:emulator`; self-skips without FIRESTORE_EMULATOR_HOST.
+import * as fs from "fs";
 import * as admin from "firebase-admin";
+import * as path from "path";
 
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import * as attentionUpload from "./attention-upload";
-import { answerHash } from "./attention-answers";
+import { answerHash, answersQuestionIdToRefId } from "./attention-answers";
 import { ATTENTION_QUEUE } from "./attention-queue";
 import { clearCatalogCache } from "./catalog";
-import { assistants, flHarness, serveActivities } from "./emulator-harness";
+import { FIXTURES, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -140,6 +142,34 @@ describeEmu("saved answers in Attention [emulator]", () => {
     const restored = docs.filter(d => d.get("signal.fields.origin") === "restored");
     expect(restored.map(d => [d.get("signal.fields.question_id"), d.get("signal.fields.answer")]))
       .toEqual([["374892-ManagedInteractive", "kept"]]);
+  });
+
+  it("queues no answer, restored or forwarded, whose question id is over 64 characters", async () => {
+    const longQuestionId = `managed_interactive${"_padding".repeat(6)}_374894`;
+    const longRef = answersQuestionIdToRefId(longQuestionId);
+    expect(longRef.length).toBeGreaterThan(64);
+    const renamed = (rel: string) => fs.readFileSync(path.join(FIXTURES, rel), "utf8")
+      .split(`"${OPEN_RESPONSE}"`).join(`"${longRef}"`);
+    restoreFetch();
+    restoreFetch = serveActivities({
+      "https://authoring.concord.org/api/v1/activities/14384.json": renamed("activity-14384.json"),
+    });
+    stub.setDefault("catalog", { body: JSON.parse(renamed("probes/catalog.json")) });
+    const s = student();
+    const o = s.offering("617");
+    await storeAnswer(o, longRef, openResponse("restored"), { question_id: longQuestionId });
+    await storeAnswer(o, "374892-ManagedInteractive", openResponse("kept"));
+    const { deps } = depsFor(stateOn());
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await sendAnswer(o, longRef, "forwarded");
+
+    await handleMessageCreate(await sendAnswer(o, CHOICE, "Dead grasses"), o.conversation, deps);
+
+    const docs = await queueOf(s.classRef);
+    expect(docs.find(d => d.get("signal.type") === "activity_opened")!.get("signal.fields.restored_answers")).toBe(1);
+    const answersQueued = docs.filter(d => d.get("signal.type") === "answer_saved");
+    expect(answersQueued.map(d => [d.get("signal.fields.question_id"), d.get("signal.fields.origin")]).sort())
+      .toEqual([["374892-ManagedInteractive", "restored"], [CHOICE, "saved"]]);
   });
 
   it("restores only the pages the entry's pageIds lists, and queues no forwarded answer from another page", async () => {

@@ -20,7 +20,7 @@ import { pickOwnerFields, sameOwner } from "./owner";
 import { PermanentUnitError } from "./permanent-error";
 import {
   ChatTurn, ChatUnit, ClassWrite, EventTrigger, ProviderRegistry, RecoveryDisposition, TurnResult, TutorProvider,
-  isAskedKind,
+  isAskedKind, isQuietTurn, repliesOnInteractive,
 } from "./provider";
 import { DEFAULT_PROVIDER_ID, FOREVERLEARNING_PROVIDER_ID } from "./provider-ids";
 import { consumeControl, runRecovery } from "./recovery";
@@ -94,12 +94,9 @@ export function extractUnit(
 // outcome.
 const countsTowardCap = (unit: ChatUnit, event: EventTrigger | null) => isAskedKind(unit.kind) || event !== null;
 
-// A doc whose turn no student waits for in the chat: a failure gets an error reply (none for an event
-// turn), never a delivery, a notice or a skip. A log counts as quiet because only an event turn sends a
-// request for one.
-const isQuietDoc = (data: Record<string, any> | undefined) =>
-  (data?.kind === "interactive" && data?.replyTo === "interactive") || data?.kind === "log";
-const isQuiet = (unit: ChatUnit) => unit.kind === "interactive" && isQuietDoc(unit.docs[0].data());
+// A doc whose turn would be quiet (isQuietTurn). A log counts because only an event turn sends a request
+// for one.
+const isQuietDoc = (data: Record<string, any> | undefined) => repliesOnInteractive(data) || data?.kind === "log";
 
 const nonEmptyString = (v: unknown): v is string => typeof v === "string" && v !== "";
 
@@ -129,9 +126,7 @@ export function createdAtDate(value: unknown, now: () => Date = () => new Date()
 }
 
 const eventOf = (doc: MsgSnap): EventTrigger => ({
-  docId: doc.id,
   opportunityId: eventId(`opportunity-${doc.id}`),
-  interactiveId: doc.get("interactive_id"),
   runId: doc.get("runId"),
   observation: doc.get("observation"),
   occurredAt: createdAtDate(doc.get("createdAt")),
@@ -636,7 +631,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     const last = unit.docs[unit.docs.length - 1];
     const event = eventsOn && unit.kind === "log" && startsEvent(last, eventRuns) ? eventOf(last) : null;
     const eventRun = event && eventRunOf(last.data());
-    const quiet = isQuiet(unit) || event !== null;
+    const quiet = isQuietTurn(unit, event);
     // Log and answer units reach no provider call when they cannot be routed, so they are stepped over.
     const runUnit = unit.kind === "log" || unit.kind === "answer";
 
@@ -644,6 +639,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     let deliverySession: DeliverySession | undefined;
     let calledProviderId: string | undefined;
     let pendingRecorded: { requestId?: string } | undefined;
+    let handingOff = false;
     try {
       const place = placeOf(conversation, unit.docs[0].data());
       if (!place) {
@@ -699,6 +695,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
       const cap = provider.maxTurnsPerDrain;
       if (countsTowardCap(unit, event) && cap !== undefined && (turns.get(providerId) ?? 0) >= cap) {
+        handingOff = true;
         await idleWork(true);
         await handOff(ctx);
         return;
@@ -743,6 +740,10 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         : await asProviderError(() => provider.processTurn(turn));
       committed = { place, assistant, providerId, result, learnerNow, deliverySession: turnSession };
     } catch (e) {
+      // The head unit was never sent, so a failed hand-off is the drain's failure, not the unit's.
+      if (handingOff) {
+        throw e;
+      }
       // A quiet turn's failure, whatever its kind, settles without holding the queue and the drain goes on.
       if (quiet) {
         const turnState = turnStateOf(e);
@@ -867,14 +868,21 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }, { merge: true });
       await writeBatch.commit();
     } catch (e) {
-      if (!pendingRecorded) {
+      if (!pendingRecorded && !quiet) {
         throw e;
       }
       // A pending turn's request may have reached the provider, so a commit that did not land is an
-      // unconfirmed delivery; one that landed despite the error stands.
+      // unconfirmed delivery; one that landed despite the error stands. A quiet turn is never retried.
       const landed = (await parentRef.get()).data() ?? {};
       if (landed.lastProcessedMessageId !== last.id || landed.delivery) {
         console.error(`[chat] ${parentRef.path}: turn ${last.id} was answered but not saved`, e);
+        if (!pendingRecorded) {
+          await settleQuietly(last, errorCodeOf(e), undefined,
+            await lostWrites(last, { providerId: turnProviderId, docs: unit.docs }));
+          countTurn(turnProviderId);
+          worked = true;
+          continue;
+        }
         const lost = pendingRecorded as { requestId?: string };
         const failure = await unconfirmedPending(ctx, lost.requestId);
         if (event) {

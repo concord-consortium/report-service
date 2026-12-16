@@ -228,7 +228,7 @@ describe("opportunityObservedEvent", () => {
     ["learnerRequestActive", "learner_request_active"], ["typing", "typing"], ["guidanceActive", "guidance_active"],
   ];
   const trigger = (observation: EventObservation): EventTrigger => ({
-    docId: "d1", opportunityId: "opportunity-d1", interactiveId: WILDFIRE, runId: "run-7", observation,
+    opportunityId: "opportunity-d1", runId: "run-7", observation,
     occurredAt: new Date("2026-12-15T12:00:00Z"),
   });
   const allFalse = Object.fromEntries(FLAGS.map(([flag]) => [flag, false])) as unknown as EventObservation;

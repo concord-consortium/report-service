@@ -15,7 +15,7 @@ import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
 import {
   ActivityDoc, ChatTurn, ClassWrite, IdleInput, LostEvent, LostUnit, RecoveryRequest, RecoveryResult, TurnResult, TutorProvider,
-  isAskedKind,
+  isAskedKind, isQuietTurn,
 } from "../provider";
 import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
@@ -42,7 +42,8 @@ import {
 } from "./attention-queue";
 import { Signal, activityOpened, signalsForDoc } from "./attention-signals";
 import {
-  AnswerFields, Restore, answerHash, answerSignal, atOrBefore, entryTakesPage, questionEmbeds, restoreRead, restoredSignals,
+  AnswerFields, Restore, answerHash, answerSignal, atOrBefore, entryTakesPage, questionEmbeds, questionIdFits, restoreRead,
+  restoredSignals,
 } from "./attention-answers";
 import { ReplyParts, toReply } from "./reply";
 import {
@@ -315,6 +316,9 @@ export function createForeverLearningProvider({
         console.log(`[fl] answer ${d.id} names no question of a supported type that the catalog lists on its page`);
         continue;
       }
+      if (!questionIdFits(questionId, d.id)) {
+        continue;
+      }
       const fields: AnswerFields = data.cleared === true || typeof data.answerText !== "string" || data.answerText === ""
         ? { cleared: true } : { answerText: data.answerText, cleared: false };
       const hash = answerHash(fields);
@@ -541,7 +545,7 @@ export function createForeverLearningProvider({
                           kept: FlConversationState, moved: { dropSession: boolean }): Promise<TurnResult> => {
     const userId = (turn.learner as { learnerId: string }).learnerId;
     const event = turn.event;
-    const quiet = event !== null || (turn.unit.kind === "interactive" && turn.unit.docs[0].get("replyTo") === "interactive");
+    const quiet = isQuietTurn(turn.unit, event);
 
     const ref = reservationRef(db.doc(turn.conversation.parentPath));
     const sourceIds = turn.unit.docs.map(d => d.id);
@@ -936,7 +940,7 @@ export function createForeverLearningProvider({
     // take revisions above it.
     const kept = { ...state, buffer: { ...withLogs, nextCursor: withLogs.nextCursor + 1 } };
     try {
-      return await sendTurn(turn, classRef, state, kept, moved);
+      return await sendTurn(turn, classRef, { ...state, buffer }, kept, moved);
     } catch (e) {
       throw withTurnState(e, moved.dropSession ? withoutSession(kept, turnKey) : kept);
     }

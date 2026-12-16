@@ -282,6 +282,24 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(uploads()[2].headers["idempotency-key"]).not.toBe(uploads()[1].headers["idempotency-key"]);
   });
 
+  it("expires a saved batch 26 hours after its oldest signal, and later once a rebuild drops that signal", async () => {
+    const { s, sessionId, o } = await started("730");
+    const oldest = t;
+    await queueAnswers(s, o, sessionId, ["one", "two", "three"]);
+    stub.script("attention", { body: {}, status: 503 },
+      { body: { code: "DEVELOPER_INVALID_REQUEST", field: "events[0].fields.answer" }, status: 400 });
+    const expiries = async () => (await batchesOf(s)).map(d => (d.get("expireAt") as admin.firestore.Timestamp).toMillis());
+    const HOUR = 3_600_000;
+
+    await upload(s);
+    expect(await expiries()).toEqual([oldest + 26 * HOUR]);
+
+    later();
+    await upload(s);
+    expect(sent(2).events.map((e: any) => e.fields.question_id)).toEqual(["q1", "q2", "q3"]);
+    expect(await expiries()).toEqual([oldest + 1 + 26 * HOUR]);
+  });
+
   it("drops a batch a 400 names no signal of", async () => {
     const { s, sessionId, o } = await started("709");
     await queueAnswers(s, o, sessionId, ["one"]);
