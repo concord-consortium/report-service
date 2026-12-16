@@ -1,0 +1,80 @@
+{
+  "step": "7. The student writes an answer longer than 4,000 characters and moves to the next page",
+  "what_happens": "The answer is 4,400 characters long. The client holds it like any changed answer and uploads it at the page change. The signal carries the first 4,000 characters and over_length true. Nothing else of the answer is changed. The receipt is the same as for any written answer. The tutor is shown those 4,000 characters and is told that the answer is longer. If the student later edits the answer past its 4,000th character, the client uploads it again: the same text, with the time of the new save.",
+  "answer_saved_call": {
+    "call": "answerSaved({ questionId, text })",
+    "text_characters": 4400,
+    "answer": {
+      "queued": true,
+      "event_id": "ol1:e2",
+      "upload": "held",
+      "over_length": true
+    }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/attention/events",
+    "headers": {
+      "Content-Type": "application/json",
+      "FL-API-Version": "2026-12-01",
+      "X-User-Id": "ap:example-learner-1",
+      "Idempotency-Key": "ol1:b2:k1",
+      "Authorization": "Bearer <your Memory key>"
+    },
+    "body": {
+      "batch_id": "ol1:b2",
+      "stream_epoch": "ol1",
+      "events": [
+        {
+          "event_id": "ol1:e3",
+          "seq": 2,
+          "type": "page_opened",
+          "occurred_at": "2026-12-14T15:01:05.000Z",
+          "session_ref": "example-session-3",
+          "actor": "user",
+          "fields": {
+            "page_id": "example-page-2",
+            "time_on_previous_page_ms": 65000
+          }
+        },
+        {
+          "event_id": "ol1:e2",
+          "seq": 3,
+          "type": "answer_saved",
+          "occurred_at": "2026-12-14T15:00:45.000Z",
+          "session_ref": "example-session-3",
+          "actor": "user",
+          "fields": {
+            "answer": "Synthetic sentence 1: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 2: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 3: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 4: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 5: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 6: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 7: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 8: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 9: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 10: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 11: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 12: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 13: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 14: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 15: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 16: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 17: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 18: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 19: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 20: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 21: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 22: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 23: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 24: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 25: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 26: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 27: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 28: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 29: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 30: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 31: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 32: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 33: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 34: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 35: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 36: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 37: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 38: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 39: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 40: I changed one setting, ran the simulation again and wrote down what I saw. Synthetic sentence 41: I changed one setting, ran the simulation again and wrote down wha",
+            "origin": "saved",
+            "over_length": true,
+            "question_id": "example-question-3",
+            "saved_before_ms": 0
+          }
+        }
+      ]
+    }
+  },
+  "receipt": {
+    "status": 202,
+    "body": {
+      "accepted": 2,
+      "dropped_fields": 0,
+      "dropped_events": [],
+      "duplicate": false,
+      "safety": {
+        "level": "unknown",
+        "source": "screen",
+        "crisis_resources": null
+      },
+      "usage": {
+        "unit": "none",
+        "units": 0,
+        "charged": false,
+        "mode": "test",
+        "allowance_remaining": null
+      },
+      "request_id": "req_2bb43de2309b53470b558d7f5c9538dff4e9f5158cfd80786e547f53488c76bc"
+    }
+  }
+}

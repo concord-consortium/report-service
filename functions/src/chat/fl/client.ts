@@ -14,6 +14,14 @@ export interface FlConfig {
   fetchImpl?: typeof fetch;
   chatTimeoutMs?: number;
   requestTimeoutMs?: number;
+  memory?: { apiKey: string; assignmentId: string };
+}
+
+// body is undefined when the answer has no JSON body.
+export interface UploadAnswer {
+  status: number;
+  body: any;
+  retryAfterSeconds?: number;
 }
 
 export interface CollectedTurn {
@@ -89,6 +97,9 @@ export interface FlClient {
   requestResult(userId: string, requestId: string, opts?: { timeoutMs?: number }): Promise<CollectedTurn>;
   delivery(userId: string, sessionId: string, request: ApDeliveryRequest,
            opts?: { timeoutMs?: number }): Promise<{ mayPresent: boolean }>;
+  // POST /v1/attention/events on the Memory key with `body` as given; any HTTP answer is returned, and no
+  // answer, a timeout or no Memory key throws an FlRequestError.
+  uploadEvents(userId: string, key: string, body: string): Promise<UploadAnswer>;
 }
 
 const readJson = async (res: Response): Promise<any> => {
@@ -378,6 +389,41 @@ export function createFlClient(config: FlConfig): FlClient {
           throw new DeliveryFailure("failed", "RESPONSE_INVALID", requestId);
         }
         return { requestId, packet, sessionEnded };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async uploadEvents(userId, key, body) {
+      const memory = config.memory;
+      if (!memory?.apiKey || !memory.assignmentId) {
+        throw new FlRequestError("ForeverLearning Attention has no Memory key");
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+      try {
+        const res = await fetchImpl(`${base}/v1/attention/events`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${memory.apiKey}`,
+            "X-Assignment-Id": memory.assignmentId,
+            "X-User-Id": userId,
+            "FL-API-Version": FL_API_VERSION,
+            "Idempotency-Key": key,
+            "Content-Type": "application/json",
+          },
+          body,
+          signal: controller.signal,
+        });
+        const answerBody = await readJson(res);
+        const retryAfter = Number(res.headers.get("Retry-After"));
+        return {
+          status: res.status,
+          body: answerBody,
+          ...(res.headers.has("Retry-After") && Number.isFinite(retryAfter) ? { retryAfterSeconds: retryAfter } : {}),
+        };
+      } catch (e: any) {
+        throw new FlRequestError(`ForeverLearning /v1/attention/events failed: ${e?.name ?? e}`);
       } finally {
         clearTimeout(timer);
       }

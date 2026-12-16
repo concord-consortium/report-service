@@ -42,13 +42,19 @@ const authoringHost = defineString("AUTHORING_HOST");
 const flApiKey = defineSecret("FL_API_KEY");
 const flBaseUrl = defineString("FL_BASE_URL");
 const flAssignmentId = defineString("FL_ASSIGNMENT_ID");
+// Attention uploads go on the Memory key; retention is the days ForeverLearning keeps raw signals.
+const flMemoryKey = defineSecret("FL_MEMORY_KEY");
+const flMemoryAssignmentId = defineString("FL_MEMORY_ASSIGNMENT_ID");
+const flAttentionRetentionDays = defineString("FL_ATTENTION_RETENTION_DAYS");
 
 const loadAssistants = defaultAssistantLoader();
 const loadStagingMap = defaultStagingMapLoader();
 
 const flClient = () => createFlClient({
   baseUrl: flBaseUrl.value(), assignmentId: flAssignmentId.value(), apiKey: flApiKey.value(),
+  memory: { apiKey: flMemoryKey.value(), assignmentId: flMemoryAssignmentId.value() },
 });
+const retentionDays = () => Number(flAttentionRetentionDays.value()) || undefined;
 
 const deps: HandlerDeps = {
   providers: () => createProviderRegistry({
@@ -59,7 +65,7 @@ const deps: HandlerDeps = {
       defaultAuthoringHost: authoringHost.value() || undefined,
     }),
     [FOREVERLEARNING_PROVIDER_ID]: () => createForeverLearningProvider({
-      client: flClient(), db: admin.firestore(), loadStagingMap,
+      client: flClient(), db: admin.firestore(), loadStagingMap, retentionDays: retentionDays(),
     }),
   }),
   loadAssistants,
@@ -74,7 +80,7 @@ const LEARNER_MESSAGES = "sources/{source}/chats/{uid}/offerings/{offeringId}/me
 // records a drain failure instead of throwing it. The timeout bounds a ForeverLearning turn
 // (fl/constants.ts orders it against the turn and the stale-lock window).
 const tutorFunction = (failurePolicy = false) => functions
-  .runWith({ secrets: [openaiKey, flApiKey], timeoutSeconds: CHAT_FUNCTION_TIMEOUT_S, failurePolicy })
+  .runWith({ secrets: [openaiKey, flApiKey, flMemoryKey], timeoutSeconds: CHAT_FUNCTION_TIMEOUT_S, failurePolicy })
   .firestore;
 
 // onWrite rather than onCreate: changing a deployed function's event type in place is untested. Acts

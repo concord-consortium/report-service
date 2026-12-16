@@ -1051,6 +1051,8 @@ Tests:
 
 **Estimated diff size**: ~200 lines
 
+- **As built.** The Memory key and assignment reach the client as `FlConfig.memory`; `uploadEvents` throws an `FlRequestError` with no call when either is unset (the production `.env` holds the assignment id, and the `FL_MEMORY_KEY` secret must exist before a deploy). The examples come from ForeverLearning's knowledge service, release `concord-knowledge-matrix-1`, which now publishes them in place of `concord-integration-attention-v1.zip`; each file matches its published sha256. The stub answers an upload whose body matches no example with a `202` accepting every event.
+
 The client never logs a header. Tests: the request has exactly the headers above and the body bytes it was given; a `202` returns the receipt; `429` returns `retryAfterSeconds` from `Retry-After`; a fetch that never answers throws after the timeout. The stub, given `01-open-activity`'s request body, answers that file's receipt (`accepted` equal to the batch's signal count).
 
 ---

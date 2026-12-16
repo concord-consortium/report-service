@@ -14,7 +14,8 @@ const sse = (text: string) => new Response(text, { status: 200, headers: { "Cont
 const json = (body: string, status = 200) => new Response(body, { status, headers: { "Content-Type": "application/json" } });
 
 const setup = (answer: (call: Call) => Promise<Response> | Response,
-               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number } = {}) => {
+               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number; memory?: { apiKey: string; assignmentId: string } } = {},
+               ) => {
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const call = { url, init };
@@ -456,5 +457,66 @@ describe("event-turn requests", () => {
     const { client } = setup(hangs, { requestTimeoutMs: 60_000 });
     expect(await caught(client.requestResult("u", "req_1", { timeoutMs: 100 })))
       .toMatchObject({ state: "unknown", requestId: "req_1" });
+  });
+});
+
+describe("uploadEvents", () => {
+  afterEach(() => jest.restoreAllMocks());
+  const MEMORY = { apiKey: "memory_key_1", assignmentId: "asg_memory" };
+  const example = JSON.parse(read("attention/ap-example-attention-01-open-activity.json"));
+  const bytes = JSON.stringify(example.request.body);
+
+  it("sends the body as given on the Memory key and assignment, with exactly the upload's headers", async () => {
+    const { client, calls } = setup(() => json(JSON.stringify(example.receipt.body), 202), { memory: MEMORY });
+
+    const answer = await client.uploadEvents("ap-learner", "b1:k1", bytes);
+
+    expect(answer).toEqual({ status: 202, body: example.receipt.body });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://fl.test/v1/attention/events");
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].init.body).toBe(bytes);
+    expect(headersOf(calls[0])).toEqual({
+      "Authorization": "Bearer memory_key_1", "X-Assignment-Id": "asg_memory", "X-User-Id": "ap-learner",
+      "FL-API-Version": example.request.headers["FL-API-Version"], "Idempotency-Key": "b1:k1",
+      "Content-Type": "application/json",
+    });
+  });
+
+  it("returns a 429's Retry-After in seconds", async () => {
+    const { client } = setup(() => new Response("{\"error\":true}", { status: 429, headers: { "Retry-After": "12" } }),
+      { memory: MEMORY });
+
+    expect(await client.uploadEvents("u", "k", bytes)).toEqual({ status: 429, body: { error: true }, retryAfterSeconds: 12 });
+  });
+
+  it("returns a refusal with no body as its status", async () => {
+    const { client } = setup(() => new Response("", { status: 503 }), { memory: MEMORY });
+
+    expect(await client.uploadEvents("u", "k", bytes)).toEqual({ status: 503, body: undefined });
+  });
+
+  it("throws after its timeout when no answer comes, logging no header", async () => {
+    const log = jest.spyOn(console, "log");
+    const warn = jest.spyOn(console, "warn");
+    const { client } = setup(hangs, { memory: MEMORY, requestTimeoutMs: 100 });
+
+    const e = await caught(client.uploadEvents("u", "k", bytes));
+
+    expect(e).toBeInstanceOf(FlRequestError);
+    expect(e.status).toBeUndefined();
+    const logged = JSON.stringify([...log.mock.calls, ...warn.mock.calls, e.message]);
+    expect(logged).not.toContain("memory_key_1");
+  });
+
+  it.each<[string, { apiKey: string; assignmentId: string } | undefined]>([
+    ["no Memory config", undefined],
+    ["an empty key", { apiKey: "", assignmentId: "asg_memory" }],
+    ["an empty assignment", { apiKey: "memory_key_1", assignmentId: "" }],
+  ])("throws without a call given %s", async (_, memory) => {
+    const { client, calls } = setup(() => json("{}", 202), { memory });
+
+    expect(await caught(client.uploadEvents("u", "k", bytes))).toBeInstanceOf(FlRequestError);
+    expect(calls).toHaveLength(0);
   });
 });

@@ -1,0 +1,71 @@
+{
+  "step": "2. The student answers two questions: both are uploaded together, a minute after the first save",
+  "what_happens": "A saved answer is held on the device. Neither Help, a page change nor the end of the activity came, so both went once the first had waited 60 seconds. Each keeps the time it was saved. The batch carried text, so the receipt has a safety block.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/attention/events",
+    "headers": {
+      "Content-Type": "application/json",
+      "FL-API-Version": "2026-12-01",
+      "X-User-Id": "ap:example-learner-1",
+      "Idempotency-Key": "ex1:b2:k1",
+      "Authorization": "Bearer <your Memory key>"
+    },
+    "body": {
+      "batch_id": "ex1:b2",
+      "stream_epoch": "ex1",
+      "events": [
+        {
+          "event_id": "ex1:e3",
+          "seq": 3,
+          "type": "answer_saved",
+          "occurred_at": "2026-12-14T15:00:40.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "answer": "Synthetic answer A, first draft. I changed one setting and ran the simulation again.",
+            "origin": "saved",
+            "question_id": "example-question-1",
+            "saved_before_ms": 0
+          }
+        },
+        {
+          "event_id": "ex1:e4",
+          "seq": 4,
+          "type": "answer_saved",
+          "occurred_at": "2026-12-14T15:01:10.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "answer": "Synthetic answer B.",
+            "origin": "saved",
+            "question_id": "example-question-2",
+            "saved_before_ms": 0
+          }
+        }
+      ]
+    }
+  },
+  "receipt": {
+    "status": 202,
+    "body": {
+      "accepted": 2,
+      "dropped_fields": 0,
+      "dropped_events": [],
+      "duplicate": false,
+      "safety": {
+        "level": "unknown",
+        "source": "screen",
+        "crisis_resources": null
+      },
+      "usage": {
+        "unit": "none",
+        "units": 0,
+        "charged": false,
+        "mode": "test",
+        "allowance_remaining": null
+      },
+      "request_id": "req_42f9babff484ba1fe20ee94d8de530635723c9b822a3fc8cdc7b7140ed9e6b5b"
+    }
+  }
+}

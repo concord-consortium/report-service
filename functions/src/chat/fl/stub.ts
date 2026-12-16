@@ -12,8 +12,10 @@ const FIXTURES = path.resolve(__dirname, "..", "..", "..", "src", "chat", "fl", 
 export type Answer =
   | { sse: string; delayMs?: number }
   | { sseText: string; delayMs?: number }
-  | { json: string; status?: number; delayMs?: number }
-  | { body: Record<string, unknown>; status?: number; delayMs?: number }
+  | { json: string; status?: number; delayMs?: number; headers?: Record<string, string> }
+  | { body: Record<string, unknown>; status?: number; delayMs?: number; headers?: Record<string, string> }
+  // the receipt of the Attention example whose request body was sent, else a 202 accepting every event
+  | { attention: true; delayMs?: number }
   | { recover: RecoverStatus; delayMs?: number }
   // the stored reply of the request asked for, as a CommittedReplay, or 404 for one never answered
   | { stored: true; delayMs?: number }
@@ -22,7 +24,8 @@ export type Answer =
 
 export type RecoverStatus = "committed" | "recoverable" | "in_progress" | "retired" | "failed" | "suppressed";
 
-export type Route = "prepare" | "chat" | "catalog" | "status" | "delivery" | "end" | "discard" | "recover" | "requests";
+export type Route = "prepare" | "chat" | "catalog" | "status" | "delivery" | "end" | "discard" | "recover" | "requests"
+  | "attention";
 
 export interface RecordedRequest {
   route: Route | "unknown";
@@ -44,6 +47,7 @@ const DEFAULTS: Record<Route, Answer> = {
   discard: { json: "synthetic/close-completed.json" },
   recover: { recover: "committed" },
   requests: { stored: true },
+  attention: { attention: true },
 };
 
 const routeOf = (method: string, url: string): Route | "unknown" => {
@@ -53,6 +57,9 @@ const routeOf = (method: string, url: string): Route | "unknown" => {
   }
   if (method === "POST" && p === "/v1/chat") {
     return "chat";
+  }
+  if (method === "POST" && p === "/v1/attention/events") {
+    return "attention";
   }
   if (method === "GET" && /^\/v1\/activity-player\/sessions\/[^/]+\/catalog$/.test(p)) {
     return "catalog";
@@ -84,6 +91,23 @@ const parse = (text: string): any => {
   } catch (e) {
     return undefined;
   }
+};
+
+const ATTENTION_EXAMPLES = fs.readdirSync(path.join(FIXTURES, "attention"))
+  .map(f => JSON.parse(fs.readFileSync(path.join(FIXTURES, "attention", f), "utf8")))
+  .filter(example => example.request?.path === "/v1/attention/events" && example.receipt);
+
+const attentionReceipt = (requestBody: string) => {
+  const sent = parse(requestBody);
+  const example = ATTENTION_EXAMPLES.find(e => JSON.stringify(e.request.body) === JSON.stringify(sent));
+  return example?.receipt ?? {
+    status: 202,
+    body: {
+      accepted: Array.isArray(sent?.events) ? sent.events.length : 0, dropped_fields: 0, dropped_events: [],
+      duplicate: false, safety: null, usage: { unit: "none", units: 0, charged: false, mode: "test", allowance_remaining: null },
+      request_id: `req_stub_attention_${Date.now()}`,
+    },
+  };
 };
 
 const metadataId = (sse: string) => /"type":"metadata"[^\n]*?"request_id":"([^"]+)"/.exec(sse)?.[1];
@@ -211,6 +235,11 @@ export async function startFlStub(port = 0): Promise<FlStub> {
         });
         return;
       }
+      if ("attention" in answer) {
+        const receipt = attentionReceipt(recorded.body);
+        sendJson(receipt.status, receipt.body);
+        return;
+      }
       if ("stored" in answer) {
         const asked = decodeURIComponent((req.url ?? "").split("?")[0].split("/")[3] ?? "");
         const stored = served.get(asked);
@@ -236,7 +265,7 @@ export async function startFlStub(port = 0): Promise<FlStub> {
           body = { ...body, session_id: parse(recorded.body)?.session_id ?? body.session_id, accepted_activity: acceptedOf(recorded.body) };
         }
         const id = route === "chat" && status < 300 && typeof body?.request_id === "string" ? body.request_id : undefined;
-        sendJson(status, body, id ? { "X-Request-Id": id } : {});
+        sendJson(status, body, { ...(id ? { "X-Request-Id": id } : {}), ...answer.headers });
         return;
       }
       if ("recover" in answer) {
