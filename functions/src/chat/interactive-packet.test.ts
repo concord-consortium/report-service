@@ -167,13 +167,15 @@ describe("the context packet with an interactive's parts", () => {
     });
   };
 
-  it.each<[string, "user" | "interactive", Record<string, any>]>([
-    ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }],
-    ["a textless Help turn", "interactive", { targetId: "hazbot-help-button", interactive: map() }],
-    ["a turn whose target is advertised", "interactive", { text: "where?", targetId: "terrain-wind", interactive: map() }],
-  ])("validates %s against ap.context.v1", (_label, kind, doc) => {
+  it.each<[string, "user" | "interactive", Record<string, any>, string | undefined]>([
+    ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }, undefined],
+    ["a textless Help turn", "interactive", { targetId: "hazbot-help-button", interactive: map() }, "hazbot-help-button"],
+    ["a turn whose target is advertised", "interactive", { text: "where?", targetId: "terrain-wind", interactive: map() },
+      "terrain-wind"],
+  ])("validates %s against ap.context.v1", (_label, kind, doc, targetId) => {
     const packet = packetFor(kind, doc);
     expect(validateContext(packet)).toEqual({ ok: true, errors: [] });
+    expect((packet.trigger as { target?: { target_id?: string } }).target?.target_id).toBe(targetId);
     expect(packet.interactive_context).not.toBeNull();
     expect(packet.feedback_context).toHaveLength(1);
   });

@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
 import { withClassLease } from "./lease";
+import { unmarkTutorRequest } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
 type DocumentSnapshot = admin.firestore.DocumentSnapshot;
@@ -21,6 +22,10 @@ export interface EventCheck {
   // present exactly when requestId is null
   resend?: { key: string; bodyJson: string };
   sessionId: string;
+  // the class doc's record and the Idempotency-Key the turn's tutor request is marked under; without
+  // both, a suppressed answer unmarks nothing
+  recordKey?: string;
+  key?: string;
   // the conversation's path; atIdle runs the checks its conversation made
   conversation: string;
   // ms, the event turn's start
@@ -35,7 +40,9 @@ export interface EventCheck {
   claimedUntil?: number;
 }
 
-export type CheckResult = { outcome: "done" | "stay" } | { outcome: "release"; requestId: string };
+// suppressed: ForeverLearning answered the request with a suppressed opportunity, which is no tutor request
+export type CheckResult = { outcome: "done"; suppressed?: boolean } | { outcome: "stay" }
+  | { outcome: "release"; requestId: string };
 
 const checksPath = (...segments: string[]) =>
   new admin.firestore.FieldPath("providerState", "foreverlearning", "eventChecks", ...segments);
@@ -49,13 +56,15 @@ export const recheckWait = (made: number) => FL_EVENT_RECHECK_MS[Math.min(made, 
 // The check for a saved request: page_visit_id from its activity_context, interactive_id only for an
 // interactive-origin trigger.
 export function checkFromRequest(bodyJson: string, requestId: string | null, sessionId: string, turnAt: number,
-                                 key: string, conversation: string): EventCheck {
+                                 key: string, conversation: string, recordKey?: string): EventCheck {
   const context = JSON.parse(bodyJson).context ?? {};
   const interactiveId = context.trigger?.origin === "interactive" ? context.interactive_context?.interactive_id : null;
   return {
     requestId,
     ...(requestId === null ? { resend: { key, bodyJson } } : {}),
     sessionId,
+    ...(recordKey ? { recordKey } : {}),
+    key,
     conversation,
     turnAt,
     binding: {
@@ -149,6 +158,9 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
       if (status === "committed") {
         return { outcome: "release", requestId };
       }
+      if (status === "suppressed") {
+        return { outcome: "done", suppressed: true };
+      }
       return { outcome: status === "in_progress" ? "stay" : "done" };
     } catch (e) {
       const refused = isRefusal(e);
@@ -164,7 +176,7 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
     }, { timeoutMs }));
     if (isOpportunity(answer)) {
       logCheck(c, answer.opportunity.request_id, `receipt ${answer.opportunity.status}`);
-      return { outcome: "done" };
+      return answer.opportunity.status === "suppressed" ? { outcome: "done", suppressed: true } : { outcome: "done" };
     }
     logCheck(c, answer.requestId ?? known, "stored reply");
     return (answer.packet as { disposition?: unknown })?.disposition === "no_reply"
@@ -239,6 +251,9 @@ export async function runCheck(client: FlClient, classRef: DocumentReference, le
     }
     const timeoutMs = Math.min(full, left);
     const result = await check(client, learnerId, c, classLease(classRef, timeoutMs));
+    if (result.outcome === "done" && result.suppressed && c.recordKey && c.key) {
+      await unmarkTutorRequest(classRef, c.recordKey, c.sessionId, c.key);
+    }
     if (result.outcome !== "release") {
       await settleCheck(classRef, c, result.outcome);
       return result.outcome;

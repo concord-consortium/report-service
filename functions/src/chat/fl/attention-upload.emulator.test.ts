@@ -550,6 +550,20 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("critical"));
   });
 
+  it("records only the safety block's level, source and crisis resources, a missing one as null", async () => {
+    const { s, sessionId, o } = await started("718b");
+    await queueAnswers(s, o, sessionId, ["worrying"]);
+    stub.script("attention", { body: { accepted: 1, dropped_fields: 0, dropped_events: [], duplicate: false,
+      safety: { level: "elevated", source: "screen", note: "free text" }, request_id: "req_safety" }, status: 202 });
+
+    await upload(s);
+
+    const receipts = (await s.classRef.collection(ATTENTION_RECEIPTS).get()).docs.map(d => d.data());
+    expect(receipts).toEqual([{
+      requestId: "req_safety", safety: { level: "elevated", source: "screen", crisis_resources: null }, sessionId, at: t,
+    }]);
+  });
+
   it("sends one batch for two uploads at once", async () => {
     const { s, sessionId, o } = await started("719");
     await queueAnswers(s, o, sessionId, ["one"]);

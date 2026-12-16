@@ -1518,6 +1518,51 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(parent.errorCode).toBeUndefined();
     });
 
+    it("settles an uncoded throw before an interactive-surface turn quietly as PROVIDER_ERROR", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      const fake = fakeProvider();
+      fake.provider.beforeTurn = async () => {
+        throw new Error("boom");
+      };
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      expect(fake.turns).toHaveLength(0);
+      expect(await assistantDocs(setup.messagesCol)).toEqual([expect.objectContaining({
+        userText: null, errorCode: "PROVIDER_ERROR", sourceMessageId: "i1",
+      })]);
+      const parent = (await setup.parentRef.get()).data() as any;
+      expect(parent.lastProcessedMessageId).toBe("i1");
+      expect(parent.status).toBe("idle");
+    });
+
+    it("settles an interactive-surface turn whose delivery is unconfirmed quietly, not holding the queue", async () => {
+      const setup = await learnerSetup("77");
+      const { messagesCol, parentRef, owner } = setup;
+      await messagesCol.doc("i1").set(interactive(owner, BASE + 1));
+      await messagesCol.doc("u2").set(learnerUser(owner, 5, 1, BASE + 2));
+      const fake = fakeProvider(turn => {
+        if (turn.unit.kind === "interactive") {
+          throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
+        }
+        return { reply: { userText: "ok" }, state: {} };
+      });
+      const ctx = learnerCtx(setup, capped(fake.provider), entryDoc("fake", 5));
+
+      await processAndDrain(ctx);
+
+      expect((await assistantDocs(messagesCol))[0]).toMatchObject({
+        userText: null, errorCode: "DELIVERY_UNCONFIRMED", sourceMessageId: "i1",
+      });
+      expect((await parentRef.get()).get("delivery")).toBeUndefined();
+      expect(await docsOfKind(messagesCol, "delivery")).toHaveLength(0);
+
+      await processAndDrain(ctx);
+      expect(fake.turns.map(t => t.unit.docs[0].id)).toEqual(["i1", "u2"]);
+      expect((await parentRef.get()).get("status")).toBe("idle");
+    });
+
     it("settles an interactive-surface turn quietly when it cannot be routed", async () => {
       const setup = await learnerSetup("77");
       const { messagesCol, parentRef, owner } = setup;

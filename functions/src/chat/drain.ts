@@ -731,7 +731,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         },
       };
       if (isAsked(unit) && provider.beforeTurn) {
-        await provider.beforeTurn(turn);
+        await asProviderError(() => provider.beforeTurn!(turn));
       }
       const result: TurnResult = unit.kind === "answer" && provider.onAnswers
         ? { reply: null, ...await asProviderError(() => provider.onAnswers!(turn)) }

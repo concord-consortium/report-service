@@ -340,8 +340,9 @@ export async function unmarkTutorRequest(classRef: DocumentReference, recordKey:
 }
 
 // Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back. An
-// end or discard is decided by the session's marks when it is sent; a completed or refused close is
-// deleted with its record, and any other outcome keeps it, with its operation id, for a later drain.
+// end or discard is decided by the session's marks when it is sent. A completed close, or one refused
+// (a 4xx other than 408, 409 and 429), is deleted with its record; any other outcome keeps it, with its
+// operation id, for a later drain.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
                                  budget: LeaseBudget = newLeaseBudget(),
                                  waits: (sessionId: string) => Promise<boolean> = async () => false): Promise<void> {
@@ -365,7 +366,12 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
         try {
           result = await (kind === "end" ? client.end : client.discard)(userId, sessionId, close.operationId);
         } catch (e: any) {
-          console.warn(`[fl] ${kind} of ${sessionId} failed: ${e?.message ?? e}`);
+          if (isRefusal(e) && e.status !== 409) {
+            console.warn(`[fl] ${kind} of ${sessionId} refused with ${e.status}, dropped: ${e?.message ?? e}`);
+            await dropClose(classRef, sessionId);
+          } else {
+            console.warn(`[fl] ${kind} of ${sessionId} failed: ${e?.message ?? e}`);
+          }
           continue;
         }
         if (result === "completed" || result === "refused") {

@@ -22,7 +22,7 @@ import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
 import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
 import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
-import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity } from "./client";
+import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
   FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
@@ -656,19 +656,31 @@ export function createForeverLearningProvider({
         recovery = await withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
           () => client.recover(userId, saved.sessionId, requestId));
       } catch (err) {
+        // A later /recover would be refused too, so a refusal ends the turn; one with no answer leaves a check.
+        if (isRefusal(err)) {
+          settled = true;
+        }
         throw e;
       }
       settled = !["committed", "in_progress", "recoverable"].includes(recovery.status);
       const remaining = limit - Date.now();
-      try {
-        if (recovery.status === "committed" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+      if (recovery.status === "committed" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+        try {
           return await client.requestResult(userId, requestId, { timeoutMs: remaining });
+        } catch (err) {
+          throw e;
         }
-        if (recovery.status === "recoverable" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+      }
+      if (recovery.status === "recoverable" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+        try {
           return await resendSame(saved);
+        } catch (err) {
+          // The resend refused outright was not accepted, so there is nothing left to check.
+          if (err instanceof SessionRefused || (err instanceof DeliveryFailure && !outcomeOpen(err))) {
+            settled = true;
+          }
+          throw e;
         }
-      } catch (err) {
-        throw e;
       }
       if (recovery.status === "suppressed" && recovery.receipt) {
         return { opportunity: recovery.receipt };
@@ -686,14 +698,14 @@ export function createForeverLearningProvider({
         keepsKey = saved.resend === "same_key";
         return saved.resend === "new_key" ? renewKey(ref, classRef) : saved;
       }
-      // A record that names another session, marks this one closed, or holds a close for it means this
-      // conversation's session for the activity has closed. A quiet unit moves to the activity's open
-      // session, or a new one.
+      // A record that names another session, marks this one closed, holds a close for it, or shows it
+      // unused past its expiry means this conversation's session for the activity has closed. A quiet
+      // unit moves to the activity's open session, or a new one.
       const mine = built.sessions?.[turnKey];
       const classState = classFlStateOf(await classRef.get());
       const held = classState.activities?.[turnKey];
       acceptedLogs = new Set(held?.acceptedLogs ?? []);
-      if (mine && (held?.sessionId !== mine || held.closed || classState.closes?.[mine])) {
+      if (mine && (held?.sessionId !== mine || !isOpen(held, classState, Date.now(), { current: true, retentionDays }))) {
         if (!quiet) {
           throw new DeliveryFailure("closed", "SESSION_CLOSED");
         }
@@ -763,7 +775,7 @@ export function createForeverLearningProvider({
       const open = failure instanceof DeliveryFailure && failure.state === "unknown" && failure.requestId;
       if (event && current && !settled && (open || (unanswered && outcomeOpen(failure)))) {
         await recordCheck(classRef, checkFromRequest(current.bodyJson, (failure as DeliveryFailure).requestId ?? null, current.sessionId,
-          started, current.key, turn.conversation.parentPath)).catch(err => {
+          started, current.key, turn.conversation.parentPath, current.recordKey)).catch(err => {
           console.warn(`[fl] event recovery ${turn.conversation.parentPath}: the check was not recorded: ${err?.message ?? err}`);
         });
       }
@@ -1003,7 +1015,7 @@ export function createForeverLearningProvider({
       return;
     }
     await recordCheck(classRef, checkFromRequest(saved.bodyJson, requestId ?? saved.requestId ?? null, saved.sessionId,
-      turnAt, saved.key, conversation.parentPath));
+      turnAt, saved.key, conversation.parentPath, saved.recordKey));
   };
 
   // A drain handing a waiting turn to a wake leaves the checks, the upload and the closes to it, and a

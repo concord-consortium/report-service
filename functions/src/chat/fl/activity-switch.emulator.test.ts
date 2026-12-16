@@ -249,6 +249,42 @@ describeEmu("moving between activities [emulator]", () => {
     expect(await closesOf(classRef)).toEqual({});
   });
 
+  it("drops a close refused with a 400, with a warning naming the status", async () => {
+    const { classRef, offering } = student();
+    const o = offering("327");
+    const { deps } = depsFor();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    await log(o, deps, "l1", A);
+    stub.script("discard", { json: "probes/refusal-400-context.json", status: 400 });
+
+    try {
+      await log(o, deps, "l2", B);
+
+      expect(routes().filter(r => r === "discard")).toHaveLength(1);
+      expect(await closesOf(classRef)).toEqual({});
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/discard of .* refused with 400/));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each<[string, { json: string; status: number }]>([
+    ["a 409 other than in progress", { json: "synthetic/refusal-409-request-failed.json", status: 409 }],
+    ["a 429", { json: "synthetic/refusal-429-capacity-limit.json", status: 429 }],
+    ["a 503", { json: "synthetic/refusal-503-unavailable.json", status: 503 }],
+  ])("keeps a close answered %s for the next drain", async (_label, answer) => {
+    const { classRef, offering } = student();
+    const o = offering(`328-${answer.status}`);
+    const { deps } = depsFor();
+    await log(o, deps, "l1", A);
+    stub.script("discard", answer);
+
+    await log(o, deps, "l2", B);
+
+    expect(routes().filter(r => r === "discard")).toHaveLength(1);
+    expect(Object.values(await closesOf(classRef))).toHaveLength(1);
+  });
+
   it("ends a session whose request's outcome is unknown, and discards one whose only request was refused", async () => {
     const { classRef, offering } = student();
     const unknown = offering("308");

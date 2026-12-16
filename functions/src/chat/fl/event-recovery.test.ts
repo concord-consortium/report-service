@@ -62,6 +62,11 @@ describe("checkFromRequest", () => {
     expect(resendForm()).toMatchObject({ requestId: null, resend: { key: "k1", bodyJson: eventBody() },
       conversation: "sources/x/chats/c1", checks: 0, dueAt: T0 + 67_000 });
   });
+
+  it("keeps the record key and the Idempotency-Key the tutor request is marked under", () => {
+    expect(checkFromRequest(eventBody(), "req_1", "s1", T0, "k1", "c", "r1:14384")).toMatchObject({ recordKey: "r1:14384", key: "k1" });
+    expect(byId().recordKey).toBeUndefined();
+  });
 });
 
 describe("recheckWait", () => {
@@ -118,6 +123,13 @@ describe("check by request id", () => {
     });
     expect((await check(client, "ap-1", byId(), direct(5_000))).outcome).toBe("done");
   });
+
+  it("names only a suppressed answer suppressed", async () => {
+    const suppressed = await check(recovering(async () => ({ status: "suppressed" })).client, "ap-1", byId(), direct(5_000));
+    const retired = await check(recovering(async () => ({ status: "retired" })).client, "ap-1", byId(), direct(5_000));
+    expect(suppressed).toEqual({ outcome: "done", suppressed: true });
+    expect(retired).toEqual({ outcome: "done" });
+  });
 });
 
 describe("check in its resend form", () => {
@@ -134,6 +146,13 @@ describe("check in its resend form", () => {
     expect(await run(client)).toEqual({ outcome: "release", requestId: "req_7" });
     expect(chat).toHaveBeenCalledWith("ap-1", "k1", eventBody(), expect.any(Function), { timeoutMs: 9_000 });
     expect(recover).not.toHaveBeenCalled();
+  });
+
+  it("names only a suppressed receipt suppressed", async () => {
+    expect(await run(resending(async () =>
+      ({ opportunity: { request_id: "req_7", status: "suppressed" } as any })).client)).toEqual({ outcome: "done", suppressed: true });
+    expect(await run(resending(async () =>
+      ({ opportunity: { request_id: "req_7", status: "retired" } as any })).client)).toEqual({ outcome: "done" });
   });
 
   it("ends on a stored no_reply and on a receipt", async () => {

@@ -270,8 +270,12 @@ function applyReceipt(tx: Transaction, classRef: DocumentReference, snap: Docume
     if (body.safety.level === "critical") {
       console.error(`[fl] Attention batch ${batch.batchId} has a critical safety level (${body.request_id})`);
     }
-    tx.set(classRef.collection(ATTENTION_RECEIPTS).doc(batch.batchId),
-      { requestId: body.request_id ?? null, safety: body.safety, sessionId: batch.sessionId, at: now });
+    const { level, source, crisis_resources } = body.safety;
+    tx.set(classRef.collection(ATTENTION_RECEIPTS).doc(batch.batchId), {
+      requestId: body.request_id ?? null,
+      safety: { level: level ?? null, source: source ?? null, crisis_resources: crisis_resources ?? null },
+      sessionId: batch.sessionId, at: now,
+    });
   }
 }
 

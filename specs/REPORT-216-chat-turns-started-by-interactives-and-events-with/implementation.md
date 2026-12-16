@@ -1279,6 +1279,26 @@ Tests (stub): an `answer` doc written before a `user` doc is uploaded before the
 - The error code table gains `TEXT_REQUIRED`; the assistant entry table gains `eventTurns`, `uploadInteractiveLogs` and `uploadInteractiveState`; the receipt statuses gain `dismissed`.
 - **As built.** The "Receipts" sentence on `dismissed` and the receipt statuses were already rewritten with the rules step. The "Left to other stories" rewrite drops "still" from "a typed turn's lost reply is still recovered". "Configuration" also corrects its sentence calling dev's `FL_ASSIGNMENT_ID` empty, since `.env.report-service-dev` sets it. The interactive context rules are written out as seven numbered rules, with a Hazbot context as the worked example, and the Attention section has a table of signals by source. Sentences outside the step's list that the branch made false are corrected too: the class session in "Provider seam", the error table's `user`-only rows, `SESSION_CLOSED` and `SESSION_BUSY`, the 100-unit limit, the result fetch's timeout and the `409` in progress. "Left to other stories" names the Activity Player rather than AP-157 and says a chat-answered interactive turn's lost reply is resent too, and "Locally" adds `FL_MEMORY_KEY=stub`. The ForeverLearning paragraph's log sentence says a log may prepare its activity's session rather than "taken in without a call". The production deploy checklist deploys a changed `firestore.indexes.json` (a composite index or a TTL policy) or `firestore.rules` before the functions. The prescribed sentence on ending sessions and looking requests up sits at the end of "Delivery and recovery", leaving "Left to other stories" with only the Activity Player's part. The error section's sentence on a drain that leaves an error in place also excepts a settled quiet turn, and `INTERNAL_ERROR` no longer names the turn limit, which hands off to a wake. The same sentence names every committed unit, logs and answers included, as clearing an error. "Staging pages" says Attention signals and `unsaved_answers` carry the translated ids too, and the dev deploy checklist deploys a changed `firestore.indexes.json` or `firestore.rules` before the functions, as production's does.
 
+### Whole-branch pass
+
+**Summary**: the branch compared with every requirement, and gaps closed.
+
+- **Gaps closed.** A refused `/recover`, or a refused resend after `recoverable`, ends the turn as R17's failure with no later check (R17a). A later check answered `suppressed`, by `/recover` or by its resend's receipt, unmarks the request, so `EventCheck` carries the record key and `Idempotency-Key` (R25). `reserveTurn` treats an unused session past its `expires_at` as closed (R24). `beforeTurn`'s uncoded errors are `PROVIDER_ERROR` (R9a). A close refused with a 4xx other than a 409 is dropped rather than kept for every drain. A receipt stores only the safety block's `level`, `source` and `crisis_resources` (R36).
+- **As built.** Departures from the requirements, accepted:
+  - With no entry's switch on, signals queued under a switched-off entry are never sent and go by their `expireAt` (at most 26 hours) rather than at once, since no batch is built (R37).
+  - A batch is built from the oldest queue doc's session; when every signal of that session is expired or switched off they are deleted, and the next drain uploads the next session's.
+  - A `429` with neither `Retry-After` nor `retry_after_seconds` sets no wait of its own.
+  - The re-read of an activity's saved answers before a tutor request runs before the 3-second upload deadline starts.
+  - `answer` docs skipped because the switch is off, the activity has no open session or the place is refused are not logged (R28b logs the page and question cases).
+  - A second `409 REQUEST_IN_PROGRESS` on an event turn whose `request_id` is known records a `/recover` check rather than an identical-resend check.
+  - A check's `turnAt` is the turn's start on the in-turn path and the log's `createdAt` for a turn a dead drain lost.
+  - A check's release ends on any refusal except `409 REQUEST_IN_PROGRESS`, a 408 and a 429, not only the 403s and 400 R17c names.
+  - A second preparation that answers `closed` fails the preparation.
+  - A close's kind is decided when it is sent while the record still names its session, and is the kind recorded with the close once the record names a newer one.
+  - F6's dropped count includes leaves F1 drops as duplicate paths.
+  - `WindUpdated` makes `wind_direction` from `data.direction` as well as `angle`.
+  - The `model_url` cap counts UTF-16 code units.
+
 ## Open Questions
 
 <!-- Implementation-focused questions only. Requirements questions go in requirements.md. -->

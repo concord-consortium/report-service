@@ -55,6 +55,13 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "eventChecks", c.sessionId),
       { ...c, turnAt: Date.now() - agoMs, dueAt: Date.now() - 1 });
   };
+  // The tutor requests still counted on the class doc's record of the check's session.
+  const marksOf = async (classRef: admin.firestore.DocumentReference, c: EventCheck) => {
+    const activities = (await classRef.get()).get("providerState.foreverlearning.activities") ?? {};
+    const record: any = Object.values(activities).find((r: any) => r.sessionId === c.sessionId);
+    expect(record).toBeDefined();
+    return record.tutorRequests;
+  };
   const inProgress = { json: "synthetic/refusal-409-request-in-progress.json", status: 409 };
   const inProgressNoId = { body: { error: true, code: "REQUEST_IN_PROGRESS", message: "in progress" }, status: 409 };
 
@@ -265,6 +272,72 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     expect(await checksOf(s.classRef)).toEqual({});
   });
 
+  describe("answered suppressed", () => {
+    it("stops the request counting toward its session's end", async () => {
+      const { s, o, deps, check } = await unsettled("407");
+      expect(check.key).toBeDefined();
+      expect(await marksOf(s.classRef, check)).toEqual([check.key]);
+      await age(s.classRef, check);
+      stub.script("recover", { recover: "suppressed" });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(calls("recover")).toHaveLength(1);
+      expect(await marksOf(s.classRef, check)).toEqual([]);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("keeps the request counting when /recover answers retired", async () => {
+      const { s, o, deps, check } = await unsettled("409");
+      await age(s.classRef, check);
+      stub.script("recover", { recover: "retired" });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(await marksOf(s.classRef, check)).toEqual([check.key]);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+  });
+
+  it("leaves no check when /recover is refused", async () => {
+    const s = student();
+    const o = s.offering("435");
+    const { deps } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" });
+    stub.script("recover", { json: "probes/refusal-400-context.json", status: 400 });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(calls("recover")).toHaveLength(1);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
+  it("records a check when /recover is answered 503", async () => {
+    const s = student();
+    const o = s.offering("436");
+    const { deps } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" });
+    stub.script("recover", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(calls("recover")).toHaveLength(1);
+    expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+  });
+
+  it("leaves no check when the resend /recover asked for as recoverable is refused", async () => {
+    const s = student();
+    const o = s.offering("437");
+    const { deps } = depsFor(events);
+    stub.script("chat", { cutAfter: "metadata" }, { json: "probes/refusal-400-context.json", status: 400 });
+    stub.script("recover", { recover: "recoverable" });
+
+    await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect(await checksOf(s.classRef)).toEqual({});
+  });
+
   it("commits the unit's logs, past the observation, while its event turn is in flight", async () => {
     const s = student();
     const o = s.offering("434");
@@ -336,6 +409,19 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(stored[0].request_id).toMatch(/^req_/);
       expect(stored[0].binding.page_visit_id).toBe(bodyOf(sent).context.activity_context.page_visit_id);
       expect(await replies(o.messagesCol)).toHaveLength(0);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
+    it("stops the request counting toward its session's end when the resend's receipt is suppressed", async () => {
+      const { s, o, deps, sent, check } = await lostUnanswered("446");
+      expect(await marksOf(s.classRef, check)).toEqual([sent.headers["idempotency-key"]]);
+      await age(s.classRef, check);
+      stub.script("chat", { json: "probes/opportunity-receipt-suppressed.json" });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(1);
+      expect(await marksOf(s.classRef, check)).toEqual([]);
       expect(await checksOf(s.classRef)).toEqual({});
     });
 
@@ -458,6 +544,15 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       await provider.lostEvent!({ conversation: o.conversation, owner: o.owner, turnAt: 1_000 });
 
       expect((await onlyCheck(s.classRef)).requestId).toBe("req_saved");
+    });
+
+    it("carries the saved request's record key and Idempotency-Key", async () => {
+      const { s, o, provider } = await deadRequest("454", "req_saved");
+      await reservationRef(o.parentRef).update({ recordKey: "r-dead" });
+
+      await provider.lostEvent!({ conversation: o.conversation, owner: o.owner, turnAt: 1_000 });
+
+      expect(await onlyCheck(s.classRef)).toMatchObject({ recordKey: "r-dead", key: "k-dead" });
     });
 
     it("is checked in its resend form when no request id was recorded", async () => {

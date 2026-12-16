@@ -489,6 +489,43 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       expect((await recordOf(classRef, o))?.sessionId).toBe(bodyOf(chats()[0]).session_id);
     });
 
+    describe("an unused session past its expiry", () => {
+      const expiredSetup = async (offeringId: string) => {
+        const { classRef, offering } = student();
+        const o = offering(offeringId);
+        const { deps } = depsFor(events);
+        await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+        const old = (await recordOf(classRef, o))?.sessionId as string;
+        await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "activities",
+          recordKeyOf(o.owner, 14384)), { sessionId: old, preparedAt: Date.now(), tutorRequests: [],
+          expiresAt: new Date(Date.now() - 1_000).toISOString() });
+        stub.requests.length = 0;
+        return { o, deps, classRef, old };
+      };
+
+      it("records a typed turn's closed delivery", async () => {
+        const { o, deps } = await expiredSetup("356");
+
+        await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+        expect(chats()).toHaveLength(0);
+        expect((await o.parentRef.get()).get("delivery")).toMatchObject({ messageId: "u1", state: "closed", code: "SESSION_CLOSED" });
+      });
+
+      it("moves a quiet interactive turn to a new session", async () => {
+        const { o, deps, old } = await expiredSetup("357");
+
+        await handleMessageCreate(await o.sendInteractive("q1"), o.conversation, deps);
+
+        expect(routes()).toContain("prepare");
+        expect(chats()).toHaveLength(1);
+        const sessionId = bodyOf(chats()[0]).session_id;
+        expect(sessionId).not.toBe(old);
+        expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+        expect((await flState(o)).sessions[recordKeyOf(o.owner, 14384)]).toBe(sessionId);
+      });
+    });
+
     it("sends a later typed turn on the moved-to session, not the closed one, after the moved turn's reply is invalid",
       async () => {
       const { o, deps } = await closedSetup("355", false);

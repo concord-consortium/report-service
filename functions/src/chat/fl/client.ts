@@ -184,7 +184,7 @@ export function createFlClient(config: FlConfig): FlClient {
     }
   };
 
-  // An end or discard: no answer, a 5xx or another refusal throws, so the close is sent again later.
+  // An end or discard: no answer, a 5xx or another refusal throws.
   const close = async (op: "end" | "discard", userId: string, sessionId: string,
                        operationId: string): Promise<CloseResult> => {
     let json: any;
