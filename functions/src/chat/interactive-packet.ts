@@ -5,6 +5,8 @@ import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
 import { Advertised } from "./directives";
 import { ApCatalogPage } from "./fl/catalog";
+import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
+import { EventTrigger } from "./provider";
 
 export const MAX_ADVERTISED_TARGETS = 16;
 export const MAX_MODEL_URL = 1024;
@@ -100,6 +102,37 @@ export function turnTrigger(kind: "user" | "interactive", doc: any) {
       kind: text ? "learner_text" : "learner_help",
       origin: "interactive",
       target: { interactive_id: doc.interactive.interactiveId, target_id: doc.targetId },
+    },
+  };
+}
+
+// A log's completeness as ForeverLearning names it, or the default for a turn with no observation.
+export function completenessFlags(doc: any): Flags {
+  const c = doc.completeness;
+  return c ? { collection_active: c.collectionActive, unknown_periods: c.unknownPeriods, dropped: c.dropped } : NO_OBSERVATION;
+}
+
+export function eventTrigger(event: EventTrigger) {
+  return { kind: "system_event", origin: "activity_player", opportunity_id: event.opportunityId, reason: "run_completed" };
+}
+
+// The observation that ends an event turn's between_turn_activity.
+export function opportunityObservedEvent(event: EventTrigger, cursor: string) {
+  const o = event.observation;
+  return {
+    event_id: event.opportunityId,
+    observation_cursor: cursor,
+    name: "APOpportunityObserved",
+    actor: "system" as const,
+    occurred_at: event.occurredAt.toISOString(),
+    run_id: event.runId,
+    details: {
+      current: o.current,
+      completed_run: o.completedRun,
+      run_active: o.runActive,
+      learner_request_active: o.learnerRequestActive,
+      typing: o.typing,
+      guidance_active: o.guidanceActive,
     },
   };
 }

@@ -1,10 +1,13 @@
 import { catalogPlace } from "./fl/catalog";
-import { betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
+import { NO_OBSERVATION, betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
 import { buildContext } from "./fl/packet";
 import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
 import { validateContext } from "./fl/validate";
 import { FEEDBACK_ITEMS_KEY } from "./interactive-context";
-import { MAX_ADVERTISED_TARGETS, advertisedBy, embedUrl, interactiveParts, turnTrigger } from "./interactive-packet";
+import {
+  MAX_ADVERTISED_TARGETS, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent, turnTrigger,
+} from "./interactive-packet";
+import { EventObservation, EventTrigger } from "./provider";
 import { Page } from "./types";
 
 const activity = loadActivity(14384);
@@ -173,5 +176,46 @@ describe("the context packet with an interactive's parts", () => {
     expect(validateContext(packet)).toEqual({ ok: true, errors: [] });
     expect(packet.interactive_context).not.toBeNull();
     expect(packet.feedback_context).toHaveLength(1);
+  });
+});
+
+describe("completenessFlags", () => {
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ["collectionActive", { collectionActive: true, unknownPeriods: false, dropped: 0 }, { collection_active: true }],
+    ["unknownPeriods", { collectionActive: false, unknownPeriods: true, dropped: 0 }, { unknown_periods: true }],
+    ["dropped", { collectionActive: false, unknownPeriods: false, dropped: 4 }, { dropped: 4 }],
+  ])("copies %s under ForeverLearning's name", (_label, completeness, expected) => {
+    expect(completenessFlags({ completeness })).toEqual({
+      collection_active: false, unknown_periods: false, dropped: 0, ...expected,
+    });
+  });
+
+  it("gives the default without a map", () => {
+    expect(completenessFlags({})).toBe(NO_OBSERVATION);
+  });
+});
+
+describe("opportunityObservedEvent", () => {
+  const FLAGS: [keyof EventObservation, string][] = [
+    ["current", "current"], ["completedRun", "completed_run"], ["runActive", "run_active"],
+    ["learnerRequestActive", "learner_request_active"], ["typing", "typing"], ["guidanceActive", "guidance_active"],
+  ];
+  const trigger = (observation: EventObservation): EventTrigger => ({
+    docId: "d1", opportunityId: "opportunity-d1", interactiveId: WILDFIRE, runId: "run-7", observation,
+    occurredAt: new Date("2026-12-15T12:00:00Z"),
+  });
+  const allFalse = Object.fromEntries(FLAGS.map(([flag]) => [flag, false])) as unknown as EventObservation;
+
+  it.each(FLAGS)("copies %s alone as %s", (flag, name) => {
+    const event = opportunityObservedEvent(trigger({ ...allFalse, [flag]: true }), "5");
+
+    expect(event.details).toEqual({ ...Object.fromEntries(FLAGS.map(([, n]) => [n, false])), [name]: true });
+  });
+
+  it("names the trigger's opportunity, run, time and cursor", () => {
+    expect(opportunityObservedEvent(trigger(allFalse), "5")).toMatchObject({
+      event_id: "opportunity-d1", observation_cursor: "5", name: "APOpportunityObserved", actor: "system",
+      occurred_at: "2026-12-15T12:00:00.000Z", run_id: "run-7",
+    });
   });
 });

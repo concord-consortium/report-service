@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { SseParser } from "./sse";
-import { MAX_CONTEXT_BYTES, validateContext, validateResponse } from "./validate";
+import { MAX_CONTEXT_BYTES, validateContext, validateOpportunityReceipt, validateResponse } from "./validate";
 
 const fixtures = path.join(__dirname, "__fixtures__");
 const readJson = (rel: string) => JSON.parse(fs.readFileSync(path.join(fixtures, rel), "utf8"));
@@ -96,5 +96,15 @@ describe("validateResponse", () => {
     const packet = JSON.parse(display!.text as string);
     delete packet.delivery;
     expect(validateResponse(packet).ok).toBe(false);
+  });
+});
+
+describe("validateOpportunityReceipt", () => {
+  const receipt = JSON.parse(fs.readFileSync(path.join(__dirname, "__fixtures__", "probes", "opportunity-receipt-suppressed.json"), "utf8"));
+
+  it("accepts the probe's suppressed receipt and refuses it without accepted_activity", () => {
+    expect(validateOpportunityReceipt(receipt)).toEqual({ ok: true, errors: [] });
+    const { accepted_activity, ...without } = receipt;
+    expect(validateOpportunityReceipt(without).ok).toBe(false);
   });
 });

@@ -29,6 +29,9 @@ export const FL_PREPARE_RETRY_MS = 30_000;
 // tenths of it.
 export const FL_ATTENTION_RETENTION_DAYS_DEFAULT = 30;
 export const CHAT_FUNCTION_TIMEOUT_S = 120;
+// How long an event turn may take with its recovery: a result fetch or resend after a lost answer
+// still ends before the function timeout.
+export const FL_EVENT_TURN_DEADLINE_MS = (CHAT_FUNCTION_TIMEOUT_S - 10) * 1000;
 // How far into a receipt's invocation a relay that died may still be started: one takes at most a
 // reservation's calls, its close and one held final's calls.
 export const DEAD_RELAY_WINDOW_MS = CHAT_FUNCTION_TIMEOUT_S * 1000 - 3 * FL_DELIVERY_BUDGET_MS;

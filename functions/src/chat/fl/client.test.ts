@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { ChatTurnError } from "../codes";
-import { FlRequestError, createFlClient, isRefusal } from "./client";
+import { CollectedTurn, FlRequestError, createFlClient, isRefusal } from "./client";
 import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
 
 const fixtures = path.join(__dirname, "__fixtures__");
@@ -28,8 +28,8 @@ const setup = (answer: (call: Call) => Promise<Response> | Response,
 };
 
 const headersOf = (call: Call) => call.init.headers as Record<string, string>;
-const chat = (client: ReturnType<typeof createFlClient>, ids: string[] = []) =>
-  client.chat("ap-learner", "key-1", "{\"prompt\":\"hi\"}", async id => { ids.push(id); });
+const chat = (client: ReturnType<typeof createFlClient>, ids: string[] = [], opts?: { timeoutMs?: number }) =>
+  client.chat("ap-learner", "key-1", "{\"prompt\":\"hi\"}", async id => { ids.push(id); }, opts) as Promise<CollectedTurn>;
 
 const hangs = ({ init }: Call) => new Promise<Response>((_, reject) => {
   init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
@@ -348,5 +348,113 @@ describe("the other requests", () => {
     const failed = await caught(setup(() => { throw new TypeError("fetch failed"); }).client.catalog("u", "s"));
     expect([timedOut, failed].map(e => [e instanceof FlRequestError, e.status, isRefusal(e)]))
       .toEqual([[true, undefined, false], [true, undefined, false]]);
+  });
+});
+
+describe("event-turn requests", () => {
+  const receipt = read("probes/opportunity-receipt-suppressed.json");
+  const committed = (over: Record<string, unknown> = {}, parts?: unknown[]) => json(JSON.stringify({
+    status: "committed", request_id: "req_1", session_id: "s1",
+    result: {
+      parts: parts ?? [{ part: "conversation", text: "hi" }, { part: "display", text: "{\"disposition\":\"no_reply\"}" }],
+      safety_status: "clear", stop_reason: "end_turn", session_ended: true, commercial: {},
+    },
+    ...over,
+  }));
+
+  it("aborts a chat that never answers after its own timeout", async () => {
+    const { client } = setup(hangs, { chatTimeoutMs: 60_000 });
+    const started = Date.now();
+    const e = await caught(chat(client, [], { timeoutMs: 100 }));
+    expect(e).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", noAnswer: true });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("returns an opportunity receipt answered as JSON", async () => {
+    const { client } = setup(() => json(receipt));
+    expect(await client.chat("u", "k", "{}", async () => undefined)).toEqual({ opportunity: JSON.parse(receipt) });
+  });
+
+  it("treats a JSON answer that is not a valid receipt as unconfirmed", async () => {
+    const { client } = setup(() => json(JSON.stringify({ ...JSON.parse(receipt), status: "maybe" })));
+    expect(await caught(chat(client))).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+  });
+
+  it("names the request from X-Request-Id before the stream, and from a metadata id that differs", async () => {
+    const dropped = new Response(new ReadableStream({
+      start(c) {
+        c.error(new Error("dropped"));
+      },
+    }), { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    const ids: string[] = [];
+    expect(await caught(setup(() => dropped).client.chat("u", "k", "{}", async id => { ids.push(id); })))
+      .toMatchObject({ state: "unknown", requestId: "req_header" });
+    expect(ids).toEqual(["req_header"]);
+
+    const other: string[] = [];
+    const withHeader = new Response(reply, { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    const turn = await setup(() => withHeader).client.chat("u", "k", "{}", async id => { other.push(id); }) as CollectedTurn;
+    expect(other).toEqual(["req_header", turn.requestId]);
+    expect(turn.requestId).toMatch(/^req_2f4e/);
+  });
+
+  it("posts a recover with the request id and no idempotency key", async () => {
+    const { client, calls } = setup(() => json(JSON.stringify({ ...JSON.parse(receipt), status: "committed" })));
+    expect(await client.recover("ap-learner", "s 1", "req_9")).toEqual({ status: "committed" });
+    expect(calls[0].url).toBe("https://fl.test/v1/activity-player/sessions/s%201/recover");
+    expect(calls[0].init.method).toBe("POST");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ request_id: "req_9" });
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("returns a suppressed recover's receipt, and refuses one without a status", async () => {
+    expect(await setup(() => json(receipt)).client.recover("u", "s", "r"))
+      .toEqual({ status: "suppressed", receipt: JSON.parse(receipt) });
+    expect(await caught(setup(() => json("{}")).client.recover("u", "s", "r"))).toBeInstanceOf(FlRequestError);
+  });
+
+  it("reads a committed request result by GET, with no key and no body", async () => {
+    const { client, calls } = setup(() => committed());
+    expect(await client.requestResult("ap-learner", "req_1")).toEqual({
+      requestId: "req_1", packet: { disposition: "no_reply" }, sessionEnded: true,
+    });
+    expect(calls[0].url).toBe("https://fl.test/v1/requests/req_1");
+    expect(calls[0].init.method).toBe("GET");
+    expect(calls[0].init.body).toBeUndefined();
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("reads the captured committed result of a probe's request", async () => {
+    const capture = JSON.parse(read("probes/request-committed.json"));
+    const display = capture.result.parts.find((p: any) => p.part === "display").text;
+
+    const result = await setup(() => json(read("probes/request-committed.json"))).client.requestResult("u", capture.request_id);
+
+    expect(result).toEqual({
+      requestId: capture.request_id, packet: JSON.parse(display), sessionEnded: capture.result.session_ended,
+    });
+  });
+
+  it.each([
+    ["in_progress", () => json(JSON.stringify({ status: "in_progress", request_id: "req_1", session_id: "s1" }))],
+    ["unavailable", () => json(JSON.stringify({ status: "unavailable", request_id: "req_1", session_id: "s1" }))],
+    ["two display parts", () => committed({}, [{ part: "display", text: "{}" }, { part: "display", text: "{}" }])],
+    ["another request's result", () => committed({ request_id: "req_2" })],
+  ] as Array<[string, () => Response]>)("treats a result that is %s as unconfirmed", async (_label, answer) => {
+    expect(await caught(setup(answer).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_1" });
+  });
+
+  it("gives a broken display packet as RESPONSE_INVALID and a refusal through the refusal table", async () => {
+    expect(await caught(setup(() => committed({}, [{ part: "display", text: "{not json" }])).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "failed", code: "RESPONSE_INVALID" });
+    expect(await caught(setup(() => json(read("probes/refusal-400-context.json"), 400)).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "failed", requestId: "req_1" });
+  });
+
+  it("cuts a request result short at its own timeout", async () => {
+    const { client } = setup(hangs, { requestTimeoutMs: 60_000 });
+    expect(await caught(client.requestResult("u", "req_1", { timeoutMs: 100 })))
+      .toMatchObject({ state: "unknown", requestId: "req_1" });
   });
 });

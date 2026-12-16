@@ -53,16 +53,26 @@ export async function reserve(ref: DocumentReference, sourceIds: string[], build
       }
       return saved;
     }
-    const input = build();
-    const classSnap = classRef && input.recordKey ? await tx.get(classRef) : undefined;
-    if (classRef && classSnap && input.recordKey) {
-      updateTutorMarks(tx, classRef, classSnap, input.recordKey, input.sessionId, { add: input.key });
-    }
-    const defined = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as ReservationInput;
-    const reservation: Reservation = { ...defined, version: 1, sourceIds, bodyHash: bodyHash(input.bodyJson) };
-    tx.create(ref, reservation);
-    return reservation;
+    return writeReservation(tx, ref, sourceIds, build(), classRef);
   });
+}
+
+// Replaces the unit's reservation with a new request under a new key, marked as reserve marks one.
+export async function replaceReservation(ref: DocumentReference, sourceIds: string[], input: ReservationInput,
+                                         classRef: DocumentReference): Promise<Reservation> {
+  return ref.firestore.runTransaction(async tx => writeReservation(tx, ref, sourceIds, input, classRef));
+}
+
+async function writeReservation(tx: admin.firestore.Transaction, ref: DocumentReference, sourceIds: string[],
+                                input: ReservationInput, classRef?: DocumentReference): Promise<Reservation> {
+  const classSnap = classRef && input.recordKey ? await tx.get(classRef) : undefined;
+  if (classRef && classSnap && input.recordKey) {
+    updateTutorMarks(tx, classRef, classSnap, input.recordKey, input.sessionId, { add: input.key });
+  }
+  const defined = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as ReservationInput;
+  const reservation: Reservation = { ...defined, version: 1, sourceIds, bodyHash: bodyHash(input.bodyJson) };
+  tx.set(ref, reservation);
+  return reservation;
 }
 
 // Deletes a saved reservation for other docs when the conversation has no delivery. A send records a

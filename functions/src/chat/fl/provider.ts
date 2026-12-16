@@ -2,12 +2,14 @@ import { randomUUID } from "crypto";
 import * as admin from "firebase-admin";
 import { setTimeout as sleep } from "timers/promises";
 
-import { ChatTurnError } from "../codes";
+import { ChatTurnError, asChatError } from "../codes";
 import { mapDirectives } from "../directives";
 import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
 import { findPage } from "../find-page";
 import { createdAtDate } from "../drain";
-import { advertisedBy, interactiveParts, turnTrigger } from "../interactive-packet";
+import {
+  advertisedBy, completenessFlags, eventTrigger, interactiveParts, opportunityObservedEvent, turnTrigger,
+} from "../interactive-packet";
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
 import { sameOwner } from "../owner";
@@ -16,19 +18,22 @@ import { FOREVERLEARNING_PROVIDER_ID } from "../provider-ids";
 import { sessionRef } from "../session";
 import { activitySwitch } from "./activity-switch";
 import { cachedCatalog } from "./catalog";
-import { FlClient, SessionStatus } from "./client";
+import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity } from "./client";
 import {
-  AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_CHAT_TIMEOUT_MS, FL_IN_PROGRESS_RETRY_MS,
-  FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
+  AP_REPLY_TIMEOUT_MS, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
+  FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed } from "./errors";
 import {
-  ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, fitToBytes, forSession, sentBuffer,
+  ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, eventInterval, fitToBytes, forSession,
+  sentBuffer,
 } from "./activity-buffer";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext, turnPlace } from "./packet";
 import { toReply } from "./reply";
-import { Reservation, discardUnsent, noteRequestId, renewKey, reservationRef, reserve } from "./reservation";
+import {
+  Reservation, discardUnsent, noteRequestId, renewKey, replaceReservation, reservationRef, reserve,
+} from "./reservation";
 import {
   classFlStateOf, markActivitySessionClosed, openActivitySession, recordKeyOf, sendCloses, unmarkTutorRequest,
 } from "./session";
@@ -119,10 +124,12 @@ export function createForeverLearningProvider({
     return new DeliveryFailure(keepsKey ? "unknown" : "retryable", "SESSION_BUSY", saved?.requestId);
   };
 
-  // A new request body for the turn: the page walk, the pinned catalog and the packet, validated.
+  // A new request body for the turn: the page walk, the pinned catalog and the packet, validated. An event
+  // turn's comes from its triggering log, and its interval ends with the observation.
   const buildBody = async (turn: ChatTurn, state: FlConversationState, userId: string, sessionId: string,
-                           classRef: DocumentReference, budget: LeaseBudget) => {
-    const doc = turn.unit.docs[0].data();
+                           classRef: DocumentReference, budget: LeaseBudget, acceptedLogs: ReadonlySet<string>) => {
+    const event = turn.event;
+    const doc = turn.unit.docs[event ? turn.unit.docs.length - 1 : 0].data();
     const lessonId = resolveActivityUrl({
       activityUrl: String(doc.activityUrl), messageActivityId: String(doc.activityId), paramActivityId: turn.activityId,
     });
@@ -140,12 +147,17 @@ export function createForeverLearningProvider({
     if (parts.contextUnreadable) {
       console.warn(`[chat] unreadable contextJson for ${interactiveId} in ${turn.conversation.parentPath}`);
     }
-    const { prompt, trigger } = turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
+    const { prompt, trigger } = event
+      ? { prompt: "", trigger: eventTrigger(event) }
+      : turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
+    const between = (buffer: ActivityBuffer) => event
+      ? eventInterval(buffer, completenessFlags(doc), acceptedLogs, cursor => opportunityObservedEvent(event, cursor))
+      : betweenTurnActivity(buffer);
     const trace = { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 };
     const { context } = fitToBytes(forSession(state.buffer, sessionId), buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
       interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
-      between: betweenTurnActivity(buffer),
+      between: between(buffer),
     }));
     const validation = validateContext(context);
     if (!validation.ok) {
@@ -157,69 +169,59 @@ export function createForeverLearningProvider({
     return JSON.stringify({ session_id: sessionId, prompt, context });
   };
 
-  const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
-    const classRef = learnerRef(db, turn.conversation, turn.owner);
-    if (turn.conversation.type !== "learner" || turn.assistant?.provider !== FOREVERLEARNING_PROVIDER_ID
-        || !turn.learner || !classRef) {
-      throw new PermanentUnitError("ForeverLearning answers only learners in its own activities", "INTERNAL_ERROR");
-    }
-    const state = stateOf(turn.state);
-    if (turn.unit.kind === "log") {
-      const held = classFlStateOf(await classRef.get()).activities?.[recordKeyOf(turn.owner, turn.activityId)];
-      const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId) : state.buffer;
-      return {
-        reply: null,
-        state: { ...state, buffer: addLogs(buffer, turn.unit.docs.map(d => ({ id: d.id, data: d.data() }))) },
-      };
-    }
+  // A failure that carries the state a quiet settle saves.
+  const withTurnState = (e: unknown, turnState: FlConversationState) => {
+    const coded = asChatError(e);
+    coded.turnState = turnState as unknown as Record<string, unknown>;
+    return coded;
+  };
+
+  const withoutSession = (state: FlConversationState, recordKey: string): FlConversationState => ({
+    ...state, sessions: Object.fromEntries(Object.entries(state.sessions ?? {}).filter(([k]) => k !== recordKey)),
+  });
+
+  // Sends a turn's request: `built` is the state its body is built from, `kept` the state it continues
+  // from. A quiet unit whose activity's session closed moves to an open one, and says so in `moved`.
+  const sendTurn = async (turn: ChatTurn, classRef: DocumentReference, built: FlConversationState,
+                          kept: FlConversationState, moved: { dropSession: boolean }): Promise<TurnResult> => {
     const budget = newBudget();
-    const userId = turn.learner.learnerId;
+    const userId = (turn.learner as { learnerId: string }).learnerId;
+    const event = turn.event;
+    const quiet = event !== null || (turn.unit.kind === "interactive" && turn.unit.docs[0].get("replyTo") === "interactive");
 
     const ref = reservationRef(db.doc(turn.conversation.parentPath));
     const sourceIds = turn.unit.docs.map(d => d.id);
     await discardUnsent(ref, sourceIds);
     const turnKey = recordKeyOf(turn.owner, turn.activityId);
     const started = Date.now();
+    const limit = started + (event ? FL_EVENT_TURN_DEADLINE_MS : FL_TURN_BUDGET_MS);
+    const onRequestId = (id: string) => noteRequestId(ref, id);
     let keepsKey = false;
+    // The failures that end an event turn with no recovery: the 409 retry's own outcome.
+    const final = new WeakSet<Error>();
+    let acceptedLogs: ReadonlySet<string> = new Set();
     let current: Reservation | undefined;
-    const send = async () => {
-      let saved: Reservation;
-      // A saved request is resent even on a closed session: ForeverLearning replays it if it was
-      // committed, and refuses it if not, which the status check then records as closed.
-      if ((await ref.get()).exists) {
-        saved = await reserve(ref, sourceIds, () => {
-          throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
-        });
-        keepsKey = saved.resend === "same_key";
-        if (saved.resend === "new_key") {
-          saved = await renewKey(ref, classRef);
-        }
-      } else {
-        // A record that names another session, marks this one closed, or holds a close for it means this
-        // conversation's session for the activity has closed.
-        const mine = state.sessions?.[turnKey];
-        const classState = classFlStateOf(await classRef.get());
-        const held = classState.activities?.[turnKey];
-        if (mine && (held?.sessionId !== mine || held.closed || classState.closes?.[mine])) {
-          throw new DeliveryFailure("closed", "SESSION_CLOSED");
-        }
-        const openSession = mine
-          ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays });
-        const body = await buildBody(turn, state, userId, openSession, classRef, budget);
-        saved = await reserve(ref, sourceIds,
-          () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
-      }
-      current = saved;
-      const { key, bodyJson } = saved;
-      const chat = (leaseBudget: LeaseBudget, timeoutMs?: number) =>
-        withClassLease(classRef, "lease", timeoutMs ?? FL_CHAT_TIMEOUT_MS, leaseBudget, async () => {
-          await turn.markPending(saved.requestId);
-          return client.chat(userId, key, bodyJson, id => noteRequestId(ref, id), timeoutMs);
-        });
-      let answer;
+
+    // A chat that must end by `until` has its timeout cut to what is left once it holds the lease.
+    const chat = (saved: Reservation, leaseBudget: LeaseBudget, until?: number) =>
+      withClassLease(classRef, "lease", FL_CHAT_TIMEOUT_MS, leaseBudget, async () => {
+        await turn.markPending(saved.requestId);
+        const timeoutMs = until === undefined ? undefined : Math.max(1, Math.min(FL_CHAT_TIMEOUT_MS, until - Date.now()));
+        return client.chat(userId, saved.key, saved.bodyJson, onRequestId, { timeoutMs });
+      });
+
+    // A refused session's status decides its failure, which keeps whether it was refused at the door.
+    const refused = async (saved: Reservation, leaseBudget: LeaseBudget, e: SessionRefused) => {
+      const failure = await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, leaseBudget, e);
+      failure.atDoor = e.atDoor;
+      return failure;
+    };
+
+    // One request, sent once more under the same key after a 409 in progress, its failure mapped.
+    const deliver = async (saved: Reservation, leaseBudget: LeaseBudget, until?: number): Promise<ChatAnswer> => {
       try {
         try {
-          answer = await chat(budget);
+          return await chat(saved, leaseBudget, until);
         } catch (e) {
           if (!(e instanceof RequestInProgress)) {
             throw e;
@@ -227,28 +229,169 @@ export function createForeverLearningProvider({
           // Another request in the session is unsettled: the same body goes once more under the same
           // key, inside the turn's budget.
           await sleep(FL_IN_PROGRESS_RETRY_MS);
-          const left = started + FL_TURN_BUDGET_MS - Date.now();
-          if (left <= 0) {
-            throw unconfirmed(e.requestId);
+          const end = Math.min(started + FL_TURN_BUDGET_MS, until ?? Infinity);
+          if (end - Date.now() <= 0) {
+            const failure = unconfirmed(e.requestId);
+            final.add(failure);
+            throw failure;
           }
           try {
-            answer = await chat(oneMoreTry(budget), Math.min(FL_CHAT_TIMEOUT_MS, left));
+            return await chat(saved, oneMoreTry(leaseBudget), end);
           } catch (again) {
-            throw again instanceof RequestInProgress ? unconfirmed(again.requestId) : again;
+            if (again instanceof RequestInProgress) {
+              const failure = unconfirmed(again.requestId);
+              final.add(failure);
+              throw failure;
+            }
+            throw again;
           }
         }
       } catch (e) {
         if (e instanceof SessionRefused) {
-          throw await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, budget, e);
+          throw await refused(saved, leaseBudget, e);
         }
         if (e instanceof DeliveryFailure && !e.requestId && saved.requestId) {
           const failure = new DeliveryFailure(e.state, e.code, saved.requestId);
           failure.atDoor = e.atDoor;
+          failure.noAnswer = e.noAnswer;
+          if (final.has(e)) {
+            final.add(failure);
+          }
           throw failure;
         }
         throw e;
       }
-      return { reservation: saved, collected: answer };
+    };
+
+    // The same body under the same key, inside the event turn's deadline and with one more try at the
+    // lease, since a chat that failed late has used the turn's lease window.
+    const resendSame = (saved: Reservation) =>
+      withClassLease(classRef, "lease", Math.max(1, limit - Date.now()), oneMoreTry(budget),
+        () => client.chat(userId, saved.key, saved.bodyJson, onRequestId, { timeoutMs: Math.max(1, limit - Date.now()) }));
+
+    // An event turn's answer after a failure that may have hidden one: a chat with no HTTP answer is sent
+    // once more under its key, and its own refusal ends the turn; an unknown outcome with a request id is
+    // asked of /recover. Anything else, and any failure after /recover, ends the turn with the first failure.
+    const recoverEvent = async (saved: Reservation, e: unknown): Promise<ChatAnswer> => {
+      if (!(e instanceof DeliveryFailure) || final.has(e)) {
+        throw e;
+      }
+      const left = limit - Date.now();
+      if (e.noAnswer) {
+        if (left <= 0) {
+          throw e;
+        }
+        try {
+          return await resendSame(saved);
+        } catch (again) {
+          if (again instanceof RequestInProgress) {
+            throw unconfirmed(again.requestId);
+          }
+          if (again instanceof SessionRefused) {
+            throw await refused(saved, oneMoreTry(budget), again);
+          }
+          if (again instanceof DeliveryFailure && again.code === "IDEMPOTENCY_KEY_REUSED") {
+            console.error(`[fl] event turn resend refused its own key in ${turn.conversation.parentPath}`);
+          }
+          throw again instanceof DeliveryFailure ? again : e;
+        }
+      }
+      const requestId = e.requestId;
+      if (e.state !== "unknown" || !requestId) {
+        throw e;
+      }
+      let recovery: Recovery;
+      try {
+        recovery = await withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
+          () => client.recover(userId, saved.sessionId, requestId));
+      } catch (err) {
+        throw e;
+      }
+      const remaining = limit - Date.now();
+      try {
+        if (recovery.status === "committed" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+          return await client.requestResult(userId, requestId, { timeoutMs: remaining });
+        }
+        if (recovery.status === "recoverable" && remaining >= FL_REQUEST_TIMEOUT_MS) {
+          return await resendSame(saved);
+        }
+      } catch (err) {
+        throw e;
+      }
+      if (recovery.status === "suppressed" && recovery.receipt) {
+        return { opportunity: recovery.receipt };
+      }
+      throw e;
+    };
+
+    const reserveTurn = async (): Promise<Reservation> => {
+      // A saved request is resent even on a closed session: ForeverLearning replays it if it was
+      // committed, and refuses it if not, which the status check then records as closed.
+      if ((await ref.get()).exists) {
+        const saved = await reserve(ref, sourceIds, () => {
+          throw new DeliveryFailure("blocked", "DELIVERY_UNCONFIRMED");
+        });
+        keepsKey = saved.resend === "same_key";
+        return saved.resend === "new_key" ? renewKey(ref, classRef) : saved;
+      }
+      // A record that names another session, marks this one closed, or holds a close for it means this
+      // conversation's session for the activity has closed. A quiet unit moves to the activity's open
+      // session, or a new one.
+      const mine = built.sessions?.[turnKey];
+      const classState = classFlStateOf(await classRef.get());
+      const held = classState.activities?.[turnKey];
+      acceptedLogs = new Set(held?.acceptedLogs ?? []);
+      if (mine && (held?.sessionId !== mine || held.closed || classState.closes?.[mine])) {
+        if (!quiet) {
+          throw new DeliveryFailure("closed", "SESSION_CLOSED");
+        }
+        moved.dropSession = true;
+      }
+      const openSession = (moved.dropSession ? undefined : mine)
+        ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays });
+      const body = await buildBody(turn, built, userId, openSession, classRef, budget, acceptedLogs);
+      return reserve(ref, sourceIds,
+        () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body }), classRef);
+    };
+
+    // A quiet unit refused at the door on a session its status check found closed is sent once more, as
+    // a new request on a new session for its activity, inside the turn's limit.
+    const send = async () => {
+      let saved = await reserveTurn();
+      let leaseBudget = budget;
+      let until: number | undefined;
+      for (let second = false; ; second = true) {
+        current = saved;
+        try {
+          let got: ChatAnswer;
+          try {
+            got = await deliver(saved, leaseBudget, until);
+          } catch (e) {
+            if (!event) {
+              throw e;
+            }
+            got = await recoverEvent(saved, e);
+          }
+          return { reservation: saved, answer: got };
+        } catch (e) {
+          const closedAtDoor = e instanceof DeliveryFailure && e.state === "closed" && e.atDoor === true;
+          if (second || !quiet || !closedAtDoor) {
+            throw e;
+          }
+          moved.dropSession = true;
+          if (limit - Date.now() <= 0) {
+            throw e;
+          }
+          // The lease waits leave the chat at least one request's time before the limit.
+          leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
+          const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
+            { current: true, retentionDays });
+          const bodyJson = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, acceptedLogs);
+          saved = await replaceReservation(ref, sourceIds,
+            { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson }, classRef);
+          until = limit;
+        }
+      }
     };
     let sendResult;
     try {
@@ -261,10 +404,27 @@ export function createForeverLearningProvider({
       }
       throw failure;
     }
-    const { reservation, collected } = sendResult;
+    const { reservation, answer } = sendResult;
     const { sessionId } = reservation;
-    const sent = sentState(reservation.bodyJson, state);
+    const recordKey = reservation.recordKey ?? turnKey;
+    const sent = sentState(reservation.bodyJson, kept);
+    const sessions = { ...sent.sessions, [recordKey]: sessionId };
 
+    if (isOpportunity(answer)) {
+      const receipt = answer.opportunity;
+      if (!event || receipt.status !== "suppressed") {
+        throw unconfirmed(receipt.request_id);
+      }
+      // A suppressed opportunity was no tutor request, and its interval is advanced as a reply's is.
+      await unmarkTutorRequest(classRef, recordKey, sessionId, reservation.key);
+      return {
+        reply: null,
+        state: { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId), receipt.accepted_activity) },
+        serverDocs: { request: null },
+      };
+    }
+
+    const collected = answer;
     const pageVisitId = String(turn.unit.docs[0].get("pageVisitId") ?? "");
     const { reply, record, accepted, packet } = toReply(collected.packet, collected.requestId, sessionId, pageVisitId);
     // A no_reply is silent, so it carries no directives.
@@ -281,22 +441,55 @@ export function createForeverLearningProvider({
       }
     }
     if (collected.sessionEnded) {
-      await markActivitySessionClosed(classRef, reservation.recordKey ?? turnKey, sessionId);
+      await markActivitySessionClosed(classRef, recordKey, sessionId);
+    }
+    const nextState = { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId), accepted) };
+    if (event && packet.disposition === "no_reply") {
+      return { reply: null, state: nextState, serverDocs: { request: null } };
     }
     const resent = turn.session.resend;
     const lastId = turn.unit.docs[turn.unit.docs.length - 1].id;
     return {
       reply,
-      state: {
-        ...sent, sessions: { ...sent.sessions, [reservation.recordKey ?? turnKey]: sessionId },
-        buffer: acceptInterval(forSession(sent.buffer, sessionId), accepted),
-      },
+      state: nextState,
       replyRecord: record,
       serverDocs: { request: null },
       ...(resent?.noticeId && resent.messageId === lastId
         ? { resolvesNotice: { noticeId: resent.noticeId, resolution: "recovered" as const } }
         : {}),
     };
+  };
+
+  const processTurn = async (turn: ChatTurn): Promise<TurnResult> => {
+    const classRef = learnerRef(db, turn.conversation, turn.owner);
+    if (turn.conversation.type !== "learner" || turn.assistant?.provider !== FOREVERLEARNING_PROVIDER_ID
+        || !turn.learner || !classRef) {
+      throw new PermanentUnitError("ForeverLearning answers only learners in its own activities", "INTERNAL_ERROR");
+    }
+    const state = stateOf(turn.state);
+    const turnKey = recordKeyOf(turn.owner, turn.activityId);
+    const moved = { dropSession: false };
+    if (turn.unit.kind !== "log") {
+      try {
+        return await sendTurn(turn, classRef, state, state, moved);
+      } catch (e) {
+        throw moved.dropSession ? withTurnState(e, withoutSession(state, turnKey)) : e;
+      }
+    }
+    const held = classFlStateOf(await classRef.get()).activities?.[turnKey];
+    const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId) : state.buffer;
+    const withLogs = addLogs(buffer, turn.unit.docs.map(d => ({ id: d.id, data: d.data() })));
+    if (!turn.event) {
+      return { reply: null, state: { ...state, buffer: withLogs } };
+    }
+    // The observation takes the revision after the unit's logs, never kept in the buffer, so later logs
+    // take revisions above it.
+    const kept = { ...state, buffer: { ...withLogs, nextCursor: withLogs.nextCursor + 1 } };
+    try {
+      return await sendTurn(turn, classRef, { ...state, buffer: withLogs }, kept, moved);
+    } catch (e) {
+      throw withTurnState(e, moved.dropSession ? withoutSession(kept, turnKey) : kept);
+    }
   };
 
   // A retry only marks the saved reservation's resend mode and clears the delivery; the drain's next
@@ -405,6 +598,7 @@ export function createForeverLearningProvider({
 
   return {
     maxTurnsPerDrain: 1,
+    eventTurns: true,
     processTurn,
     recover,
     switchActivity,

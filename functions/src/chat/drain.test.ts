@@ -1146,6 +1146,17 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       expect(session.providerState.fake).toEqual({ buffered: ["A", "B"] });
     });
 
+    it("gives a log whose opportunity id would pass 128 characters a hashed one", async () => {
+      const setup = await learnerSetup("77");
+      const id = "L".repeat(120);
+      await setup.messagesCol.doc(id).set(eventLog(setup.owner, BASE + 1, "r1"));
+      const fake = eventProvider(() => ({ reply: null, state: {} }));
+
+      await processAndDrain(learnerCtx(setup, fake.registry, eventEntry()));
+
+      expect(fake.turns[0].event?.opportunityId).toMatch(/^h-[0-9a-f]{40}$/);
+    });
+
     it("carries a quiet event settle's run and state into the rest of the drain", async () => {
       const setup = await learnerSetup("77");
       const { messagesCol, owner } = setup;
@@ -1240,6 +1251,21 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
     const docsOfKind = async (messagesCol: any, kind: string) =>
       (await messagesCol.where("kind", "==", kind).get()).docs;
     const capped = (p: TutorProvider) => createProviderRegistry({ fake: () => ({ ...p, maxTurnsPerDrain: 1 }) });
+
+    it("saves the state a failed interactive-surface turn carries, and writes its error reply", async () => {
+      const setup = await learnerSetup("77");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      const fake = fakeProvider(() => {
+        const e = new ChatTurnError("PROVIDER_ERROR", "upstream");
+        e.turnState = { moved: true };
+        throw e;
+      });
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      expect((await docsOfKind(setup.messagesCol, "assistant")).map((d: any) => d.get("errorCode"))).toEqual(["PROVIDER_ERROR"]);
+      expect((await setup.parentRef.collection("server").doc("session").get()).get("providerState.fake")).toEqual({ moved: true });
+    });
 
     it("answers an interactive doc in order between user docs and logs, with its text and replyTo", async () => {
       const setup = await learnerSetup("77");

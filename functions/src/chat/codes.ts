@@ -43,15 +43,19 @@ export function turnStateOf(e: unknown): Record<string, unknown> | undefined {
   return state !== null && typeof state === "object" && !Array.isArray(state) ? state as Record<string, unknown> : undefined;
 }
 
-// Runs a provider call: a coded error or a delivery failure passes through, anything else becomes
-// PROVIDER_ERROR with the same message.
+// A coded error or a delivery failure as it is; anything else as PROVIDER_ERROR with the same message.
+export function asChatError(e: any): ChatTurnError | PermanentUnitError | DeliveryFailure {
+  if (e instanceof ChatTurnError || e instanceof PermanentUnitError || e instanceof DeliveryFailure) {
+    return e;
+  }
+  return new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));
+}
+
+// Runs a provider call, its failure coded by asChatError.
 export async function asProviderError<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
-  } catch (e: any) {
-    if (e instanceof ChatTurnError || e instanceof PermanentUnitError || e instanceof DeliveryFailure) {
-      throw e;
-    }
-    throw new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));
+  } catch (e) {
+    throw asChatError(e);
   }
 }

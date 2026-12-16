@@ -7,6 +7,8 @@ export class DeliveryFailure extends Error {
   turnState?: Record<string, unknown>;
   // set on a chat refused before any stream began
   atDoor?: boolean;
+  // set on a chat that got no HTTP answer at all
+  noAnswer?: boolean;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
     super(`ForeverLearning delivery ${state} (${code})`);
@@ -31,6 +33,8 @@ export const IN_PROGRESS_CODES = new Set(["DEVELOPER_REQUEST_IN_PROGRESS", "REQU
 // answer, unknown when it gets none. ForeverLearning answers a closed session and an unknown session
 // id with the same 403, so only the status check tells them apart.
 export class SessionRefused extends Error {
+  // set on a chat refused before any stream began
+  atDoor?: boolean;
   constructor(public readonly requestId?: string) {
     super("ForeverLearning refused the session (DEVELOPER_OPERATION_REFUSED)");
     this.name = "SessionRefused";
@@ -55,7 +59,9 @@ const BLOCKED = new Set(["IDEMPOTENCY_KEY_REUSED"]);
 // that is missing or outside the table.
 export function refusalFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure | SessionRefused {
   if (code === "DEVELOPER_OPERATION_REFUSED") {
-    return new SessionRefused(requestId);
+    const refused = new SessionRefused(requestId);
+    refused.atDoor = true;
+    return refused;
   }
   const failure = doorFailure(status, code, requestId);
   failure.atDoor = true;

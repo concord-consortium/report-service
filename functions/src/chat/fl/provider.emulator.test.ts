@@ -645,27 +645,6 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       expect(parent.status).toBe("idle");
       expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
     });
-
-    it("answers an interactive-surface turn on a closed session SESSION_CLOSED, and records a typed one's delivery", async () => {
-      const { classRef, offering } = student();
-      const o = offering("205");
-      const { deps } = depsFor();
-      await handleMessageCreate(await o.send("u0"), o.conversation, deps);
-      await markActivitySessionClosed(classRef, recordKeyOf(o.owner, 14384), (await recordOf(classRef, o))?.sessionId as string);
-      stub.requests.length = 0;
-
-      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
-
-      expect(chats()).toHaveLength(0);
-      const quiet = (await replies(o.messagesCol)).find(r => r.get("sourceMessageId") === "i1");
-      expect(quiet?.data()).toMatchObject({ userText: null, errorCode: "SESSION_CLOSED" });
-      expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
-      expect((await o.messagesCol.where("kind", "==", "delivery").get()).empty).toBe(true);
-
-      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
-      expect((await o.parentRef.get()).get("delivery")).toMatchObject({ messageId: "u1", state: "closed", code: "SESSION_CLOSED" });
-      expect((await o.messagesCol.where("kind", "==", "delivery").get()).size).toBe(1);
-    });
   });
 
   it("stops counting a request refused at the door as failed", async () => {

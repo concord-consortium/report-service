@@ -77,6 +77,16 @@ export const editedSse = (rel: string, change: (packet: any) => void): string =>
 // The Wildfire model on activity 14384's page 164319, as an interactive doc's map names it.
 export const WILDFIRE_INTERACTIVE = "106719-MwInteractive";
 
+export const wildfireMap = () => ({
+  interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
+  targets: [{ id: "terrain-wind", label: "Wind", visible: true }, { id: "terrain-button", label: "Terrain", visible: true }],
+  contextJson: JSON.stringify({ windSpeed: 12, aiFeedbackItems: ["Try a higher wind"] }),
+});
+
+export const COMPLETED = {
+  current: true, completedRun: true, runActive: false, learnerRequestActive: false, typing: false, guidanceActive: false,
+};
+
 export const fakeOpenAI = () => {
   const turns: ChatTurn[] = [];
   const provider: TutorProvider = {
@@ -152,17 +162,22 @@ export function flHarness(db: () => admin.firestore.Firestore, stub: () => FlStu
       const sendInteractive = async (id: string, fields: Record<string, unknown> = {}) => {
         await messagesCol.doc(id).set({
           ...docFor("user", 14384, 164319, "Where is the wind control?"), kind: "interactive", replyTo: "interactive",
-          targetId: "terrain-wind",
-          interactive: {
-            interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
-            targets: [{ id: "terrain-wind", label: "Wind", visible: true }, { id: "terrain-button", label: "Terrain", visible: true }],
-            contextJson: JSON.stringify({ windSpeed: 12, aiFeedbackItems: ["Try a higher wind"] }),
-          },
-          ...fields,
+          targetId: "terrain-wind", interactive: wildfireMap(), ...fields,
         });
         return messagesCol.doc(id).get();
       };
-      return { conversation, parentRef, messagesCol, owner, docFor, send, sendInteractive };
+      // A log on page 164319 whose fields are `fields`, a field set to undefined left out.
+      const sendLog = async (id: string, fields: Record<string, unknown> = {}) => {
+        const data: Record<string, unknown> = { ...docFor("log", 14384, 164319), ...fields };
+        await messagesCol.doc(id).set(Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)));
+        return messagesCol.doc(id).get();
+      };
+      // The Wildfire model's log completing run-1: an event turn where its entry takes them.
+      const sendEventLog = (id: string, fields: Record<string, unknown> = {}) => sendLog(id, {
+        action: "SimulationEnded", interactive_id: WILDFIRE_INTERACTIVE, runId: "run-1", observation: COMPLETED,
+        completeness: { collectionActive: true, unknownPeriods: false, dropped: 0 }, interactive: wildfireMap(), ...fields,
+      });
+      return { conversation, parentRef, messagesCol, owner, docFor, send, sendInteractive, sendLog, sendEventLog };
     };
     return { uid, classRef, offering };
   };

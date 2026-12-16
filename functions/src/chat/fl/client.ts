@@ -5,6 +5,7 @@ import {
   DeliveryFailure, IN_PROGRESS_CODES, RequestInProgress, SessionRefused, refusalFailure, streamFailure, unconfirmed,
 } from "./errors";
 import { SseEvent, SseParser } from "./sse";
+import { validateOpportunityReceipt } from "./validate";
 
 export interface FlConfig {
   baseUrl: string;
@@ -20,6 +21,31 @@ export interface CollectedTurn {
   // the parsed display part, not yet validated
   packet: unknown;
   sessionEnded: boolean;
+}
+
+// ap.opportunity_receipt.v1: ForeverLearning's account of an event turn it did not answer with a stream.
+export interface OpportunityReceipt {
+  schema: "ap.opportunity_receipt.v1";
+  status: string;
+  session_id: string;
+  request_id: string;
+  accepted_activity: { capture_epoch: string; from_revision: string; to_revision: string } | null;
+  reason?: string;
+}
+
+// A chat answered with a receipt in place of a stream.
+export interface OpportunityAnswer {
+  opportunity: OpportunityReceipt;
+}
+
+export type ChatAnswer = CollectedTurn | OpportunityAnswer;
+
+export const isOpportunity = (answer: ChatAnswer): answer is OpportunityAnswer => "opportunity" in answer;
+
+// A /recover answer: its status, and the receipt for a suppressed opportunity.
+export interface Recovery {
+  status: string;
+  receipt?: OpportunityReceipt;
 }
 
 export interface ApDeliveryRequest {
@@ -54,9 +80,13 @@ export interface FlClient {
   discard(userId: string, sessionId: string, operationId: string): Promise<CloseResult>;
   catalog(userId: string, sessionId: string): Promise<ApCatalog>;
   sessionStatus(userId: string, sessionId: string): Promise<SessionStatus>;
-  // Sends a saved body under its saved key; onRequestId runs as soon as the metadata event arrives.
+  // Sends a saved body under its saved key; onRequestId runs as soon as the request's id is known.
   chat(userId: string, key: string, body: string, onRequestId: (id: string) => Promise<void>,
-       timeoutMs?: number): Promise<CollectedTurn>;
+       opts?: { timeoutMs?: number }): Promise<ChatAnswer>;
+  recover(userId: string, sessionId: string, requestId: string): Promise<Recovery>;
+  // The stored result of a request: a pending or mismatched result is unconfirmed, and a refusal goes
+  // through the refusal table.
+  requestResult(userId: string, requestId: string, opts?: { timeoutMs?: number }): Promise<CollectedTurn>;
   delivery(userId: string, sessionId: string, request: ApDeliveryRequest): Promise<{ mayPresent: boolean }>;
 }
 
@@ -106,9 +136,10 @@ export function createFlClient(config: FlConfig): FlClient {
 
   // A request other than chat: any failure, a refusal included, throws an FlRequestError, which is
   // PROVIDER_ERROR.
-  const request = async (method: string, path: string, userId: string, opts: { body?: object; key?: string } = {}) => {
+  const request = async (method: string, path: string, userId: string,
+                         opts: { body?: object; key?: string; timeoutMs?: number } = {}) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? requestTimeoutMs);
     try {
       const extra: Record<string, string> = {};
       if (opts.body !== undefined) {
@@ -210,9 +241,50 @@ export function createFlClient(config: FlConfig): FlClient {
       return { mayPresent: json.may_present };
     },
 
-    async chat(userId, key, body, onRequestId, timeoutMs = chatTimeoutMs) {
+    async recover(userId, sessionId, requestId) {
+      const json = await request("POST", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/recover`, userId,
+        { body: { request_id: requestId } });
+      if (typeof json?.status !== "string") {
+        throw new FlRequestError("ForeverLearning recover answered without a status");
+      }
+      if (json.status !== "suppressed") {
+        return { status: json.status };
+      }
+      if (!validateOpportunityReceipt(json).ok) {
+        throw new FlRequestError("ForeverLearning recover answered an invalid receipt");
+      }
+      return { status: json.status, receipt: json as OpportunityReceipt };
+    },
+
+    async requestResult(userId, requestId, opts = {}) {
+      let json: any;
+      try {
+        json = await request("GET", `/v1/requests/${encodeURIComponent(requestId)}`, userId, { timeoutMs: opts.timeoutMs });
+      } catch (e) {
+        if (e instanceof FlRequestError && e.status !== undefined) {
+          throw refusalFailure(e.status, e.flCode, requestId);
+        }
+        throw unconfirmed(requestId);
+      }
+      const parts = json?.result?.parts;
+      const displays = Array.isArray(parts) ? parts.filter((p: any) => p?.part === "display") : [];
+      if (json?.status !== "committed" || json.request_id !== requestId || typeof json.session_id !== "string"
+          || displays.length !== 1 || typeof displays[0].text !== "string"
+          || typeof json.result.session_ended !== "boolean") {
+        throw unconfirmed(requestId);
+      }
+      let packet: unknown;
+      try {
+        packet = JSON.parse(displays[0].text);
+      } catch (e) {
+        throw new DeliveryFailure("failed", "RESPONSE_INVALID", requestId);
+      }
+      return { requestId, packet, sessionEnded: json.result.session_ended };
+    },
+
+    async chat(userId, key, body, onRequestId, opts = {}) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? chatTimeoutMs);
       let requestId: string | undefined;
       try {
         let res: Response;
@@ -228,7 +300,9 @@ export function createFlClient(config: FlConfig): FlClient {
             signal: controller.signal,
           });
         } catch (e) {
-          throw unconfirmed();
+          const failure = unconfirmed();
+          failure.noAnswer = true;
+          throw failure;
         }
         if (!res.ok) {
           const json = await readJson(res);
@@ -239,6 +313,18 @@ export function createFlClient(config: FlConfig): FlClient {
           throw refusalFailure(res.status, typeof json?.code === "string" ? json.code : undefined,
             typeof json?.request_id === "string" ? json.request_id : undefined);
         }
+        const headerId = res.headers.get("X-Request-Id");
+        if (headerId) {
+          requestId = headerId;
+          await onRequestId(requestId);
+        }
+        if ((res.headers.get("Content-Type") ?? "").includes("application/json")) {
+          const json = await readJson(res);
+          if (!validateOpportunityReceipt(json).ok) {
+            throw unconfirmed(requestId);
+          }
+          return { opportunity: json as OpportunityReceipt };
+        }
 
         const displays: string[] = [];
         const seen = new Set<string>();
@@ -246,7 +332,10 @@ export function createFlClient(config: FlConfig): FlClient {
         const handle = async (events: SseEvent[]) => {
           for (const e of events) {
             seen.add(e.type);
-            if (e.type === "metadata" && typeof e.request_id === "string" && !requestId) {
+            if (e.type === "metadata" && typeof e.request_id === "string" && e.request_id !== requestId) {
+              if (requestId) {
+                console.warn(`[fl] chat metadata names ${e.request_id}, its X-Request-Id ${requestId}`);
+              }
               requestId = e.request_id;
               await onRequestId(requestId);
             } else if (e.type === "content" && e.part === "display" && typeof e.text === "string") {

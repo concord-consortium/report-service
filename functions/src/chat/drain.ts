@@ -12,6 +12,7 @@ import { Conversation, Place, inOffering, isLearnerConversation, pageIdValue, pl
 import { DeliverySession, RecordedDelivery, deliveryFence, recordFailure, recordPending, unconfirmedPending } from "./delivery";
 import { AUTHORING_HOSTS } from "./fetch-activity";
 import { STALE_LOCK_MS } from "./fl/constants";
+import { eventId } from "./fl/activity-buffer";
 import { DeliveryFailure } from "./fl/errors";
 import { reservationRef } from "./fl/reservation";
 import { LearnerDoc, addLearnerStateWrite, ensureLearner, learnerRef } from "./learner";
@@ -123,7 +124,7 @@ export function createdAtDate(value: unknown, now: () => Date = () => new Date()
 
 const eventOf = (doc: MsgSnap): EventTrigger => ({
   docId: doc.id,
-  opportunityId: `opportunity-${doc.id}`,
+  opportunityId: eventId(`opportunity-${doc.id}`),
   interactiveId: doc.get("interactive_id"),
   runId: doc.get("runId"),
   observation: doc.get("observation"),
@@ -274,8 +275,8 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }, { merge: true });
   };
 
-  // Ends a quiet turn in one batch: an error reply (none for an event turn, which records its run and
-  // any provider state its error carries), the in-flight delivery and the saved request gone, and the
+  // Ends a quiet turn in one batch: an error reply (none for an event turn, which records its run), any
+  // provider state its error carries, the in-flight delivery and the saved request gone, and the
   // cursor past the doc. The conversation is left to settle idle.
   const settleQuietly = async (doc: MsgSnap, code: string, saved?: DeliverySession) => {
     const data = doc.data();
@@ -286,14 +287,6 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (run) {
         batch.set(sessionDocRef, { eventRuns: run }, { merge: true });
         session = { ...session, eventRuns: { ...session.eventRuns, ...run } };
-      }
-      if (saved) {
-        addSessionWrite(batch, sessionDocRef, saved.fields, saved.providerId, saved.state);
-        session = {
-          ...session, ...saved.fields,
-          providerState: { ...session.providerState, [saved.providerId]: saved.state },
-          providerEntries: { ...session.providerEntries, [saved.providerId]: saved.fields.assistantId },
-        };
       }
     } else {
       batch.set(messagesCol.doc(), {
@@ -306,6 +299,14 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         sourceMessageId: doc.id,
         ...owner,
       });
+    }
+    if (saved) {
+      addSessionWrite(batch, sessionDocRef, saved.fields, saved.providerId, saved.state);
+      session = {
+        ...session, ...saved.fields,
+        providerState: { ...session.providerState, [saved.providerId]: saved.state },
+        providerEntries: { ...session.providerEntries, [saved.providerId]: saved.fields.assistantId },
+      };
     }
     batch.delete(reservationRef(parentRef));
     batch.set(parentRef, {
@@ -686,7 +687,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       if (quiet) {
         const turnState = turnStateOf(e);
         await settleQuietly(last, e instanceof DeliveryFailure ? e.code : errorCodeOf(e),
-          event && turnState && deliverySession ? { ...deliverySession, state: turnState } : undefined);
+          turnState && deliverySession ? { ...deliverySession, state: turnState } : undefined);
         if (calledProviderId) {
           countTurn(calledProviderId);
         }

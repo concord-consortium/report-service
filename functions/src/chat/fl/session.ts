@@ -28,6 +28,8 @@ export interface ActivitySession {
   firstUploadAt?: number;
   // the Idempotency-Keys of tutor requests that still count, each added before its request is sent
   tutorRequests?: string[];
+  // the event ids (eventId of the log doc id) of logs whose Attention signals ForeverLearning accepted
+  acceptedLogs?: string[];
 }
 
 // An end or discard waiting to be sent, kept by session id so a session replaced before its close is

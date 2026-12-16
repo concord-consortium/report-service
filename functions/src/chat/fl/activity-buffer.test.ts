@@ -1,7 +1,7 @@
 import { flattenContext } from "../interactive-context";
 import {
-  AcceptedActivity, ActivityBuffer, MAX_EVENTS, NO_OBSERVATION, acceptInterval, addLogs, betweenTurnActivity, bufferOf, sentBuffer, fitToBytes, foldOne,
-  forSession, newBuffer,
+  AcceptedActivity, ActivityBuffer, BufferedEvent, MAX_EVENTS, NO_OBSERVATION, acceptInterval, addLogs, betweenTurnActivity,
+  bufferOf, eventInterval, sentBuffer, fitToBytes, foldOne, forSession, newBuffer,
 } from "./activity-buffer";
 import { contextFixture } from "./test-activity";
 import { MAX_CONTEXT_BYTES, validateContext } from "./validate";
@@ -240,5 +240,59 @@ describe("fitToBytes", () => {
     expect(context.unsaved_answers.length).toBeGreaterThan(0);
     expect(context.unsaved_answers[context.unsaved_answers.length - 1]).toEqual(answers[79]);
     expect(fitted).toBe(buffer);
+  });
+});
+
+describe("eventInterval", () => {
+  const observation = (cursor: string): BufferedEvent => ({
+    event_id: "opportunity-x", observation_cursor: cursor, name: "APOpportunityObserved", actor: "system",
+    occurred_at: AT.toISOString(), run_id: "run-1", details: { current: true },
+  });
+  const flags = (dropped = 0) => ({ collection_active: true, unknown_periods: false, dropped });
+  const none = new Set<string>();
+
+  it("ends the interval with the observation at the revision after the buffer's last", () => {
+    const buffer = addLogs(epoch(newBuffer()), logs(2));
+
+    const between = eventInterval(buffer, flags(), none, observation);
+
+    expect(between.events.map(e => e.observation_cursor)).toEqual(["1", "2", "3"]);
+    expect(between.events[2].name).toBe("APOpportunityObserved");
+    expect(between).toMatchObject({ from_revision: "0", to_revision: "3" });
+    expect(validateContext({ ...contextFixture(), between_turn_activity: between }).ok).toBe(true);
+  });
+
+  it("folds one more event from a full buffer, keeping the observation among the 12", () => {
+    const buffer = addLogs(epoch(newBuffer()), logs(13, { action: undefined }));
+    expect(buffer.coalesced).toBe(1);
+
+    const between = eventInterval(buffer, flags(), new Set(buffer.folded.map(f => f.logId)), observation);
+
+    expect(between.events).toHaveLength(MAX_EVENTS);
+    expect(between.events.slice(-1)[0].name).toBe("APOpportunityObserved");
+    expect(between.events[0].observation_cursor).toBe("3");
+    expect(between).toMatchObject({ to_revision: "14", completeness: { coalesced: 2 } });
+    expect(validateContext({ ...contextFixture(), between_turn_activity: between }).ok).toBe(true);
+  });
+
+  it("adds to the log's dropped each folded log not accepted as an upload, and each folded run", () => {
+    const settings = addLogs(epoch(newBuffer()), logs(13, { action: "WindUpdated" }));
+    const ids = settings.folded.map(f => f.logId);
+    expect(ids).toHaveLength(1);
+    const accepted = (set: string[]) => eventInterval(settings, flags(), new Set(set), observation).completeness;
+
+    expect(accepted([...ids, settings.entries[0].event.event_id])).toMatchObject({ dropped: 0, coalesced: 2 });
+    expect(accepted(ids)).toMatchObject({ dropped: 1, coalesced: 2 });
+    expect(accepted([])).toMatchObject({ dropped: 2, coalesced: 2 });
+
+    const runs = addLogs(epoch(newBuffer()), logs(13, { action: "SimulationEnded" }));
+    const all = new Set([...runs.folded.map(f => f.logId), ...runs.entries.map(e => e.event.event_id)]);
+    expect(eventInterval(runs, flags(), all, observation).completeness).toMatchObject({ dropped: 2, coalesced: 2 });
+  });
+
+  it("passes the log's dropped through when nothing is folded", () => {
+    const between = eventInterval(addLogs(epoch(newBuffer()), logs(2)), flags(2), none, observation);
+
+    expect(between.completeness).toEqual({ collection_active: true, unknown_periods: false, dropped: 2, coalesced: 0 });
   });
 });

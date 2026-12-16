@@ -97,7 +97,7 @@ export function forSession(buffer: ActivityBuffer, sessionId: string): ActivityB
   return buffer.sessionId === undefined ? { ...buffer, sessionId } : newBuffer(sessionId);
 }
 
-const eventId = (docId: string) => docId.length <= MAX_EVENT_ID
+export const eventId = (docId: string) => docId.length <= MAX_EVENT_ID
   ? docId
   : `h-${createHash("sha256").update(docId).digest("hex").slice(0, 40)}`;
 
@@ -210,6 +210,23 @@ export function betweenTurnActivity(buffer: ActivityBuffer, flags: Flags = NO_OB
     provenance: { producer: "concord.activity-player" as const, capture: "observed" as const, adapter_version: ADAPTER_VERSION },
     completeness: { ...flags, coalesced: buffer.coalesced },
   };
+}
+
+// The folds ForeverLearning did not get another way: each run's own event, each other log not accepted
+// as an upload, and the folds past MAX_FOLDED.
+export function unreceived(buffer: ActivityBuffer, acceptedLogs: ReadonlySet<string>): number {
+  return buffer.folded.filter(f => f.run || !acceptedLogs.has(f.logId)).length + (buffer.foldOverflow ?? 0);
+}
+
+// An event turn's interval: the buffer's events and the observation, which takes the next revision and
+// ends the interval, with one more event folded when the buffer is full.
+export function eventInterval(buffer: ActivityBuffer, flags: Flags, acceptedLogs: ReadonlySet<string>,
+                              observation: (cursor: string) => BufferedEvent) {
+  const room = buffer.entries.length >= MAX_EVENTS ? foldEntry(buffer) : buffer;
+  const cursor = String(room.nextCursor);
+  const between = betweenTurnActivity({ ...room, nextCursor: room.nextCursor + 1 },
+    { ...flags, dropped: flags.dropped + unreceived(room, acceptedLogs) });
+  return { ...between, events: [...between.events, observation(cursor)] };
 }
 
 // Drops the events and folds at or below an accepted to_revision of this epoch, so coalesced counts
