@@ -130,12 +130,12 @@ Each denial differs from an allowed fixture by one field. The interactive and ob
 - `functions/src/chat/interactive-context.ts` (new)
 - `functions/src/chat/interactive-context.test.ts` (new)
 
-**Estimated diff size**: ~285 lines (module ~165, tests ~120)
+**Estimated diff size**: ~315 lines (module ~150, tests ~165)
 
 ```ts
 // interactive-context.ts
-// An interactive's free-form AI context (LARA-235) turned into ForeverLearning's flat snapshot and
-// feedback items. functions/README.md ("Interactive context") states the convention interactives follow.
+// An interactive's free-form AI context turned into ForeverLearning's flat snapshot and feedback items.
+// functions/README.md ("Interactive context") states the convention interactives follow.
 export const FEEDBACK_ITEMS_KEY = "aiFeedbackItems";
 export const MAX_SNAPSHOT_VALUES = 12;
 export const MAX_SNAPSHOT_STRING = 64;
@@ -153,7 +153,7 @@ export interface FeedbackItem {
   rule_id: string | null;
 }
 
-// The context as AP-157 writes it (R2's contextJson); undefined when absent, unparsable or not a JSON object.
+// The context JSON string an interactive sends; undefined when absent, unparsable or not a JSON object.
 export function parseContext(contextJson: unknown): Record<string, unknown> | undefined {
   if (typeof contextJson !== "string") {
     return undefined;
@@ -207,40 +207,50 @@ interface Leaf {
   value: SnapshotValue;
 }
 
-function collectLeaves(value: unknown, path: string[], out: Leaf[]): void {
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => collectLeaves(item, [...path, String(index)], out));
-    return;
-  }
-  if (isPlainMap(value)) {
-    for (const [key, item] of Object.entries(value)) {
-      collectLeaves(item, [...path, key], out);
+// Iterative, so a deeply nested context cannot overflow the stack. Each segment after the first adds a ".", so
+// a leaf more than MAX_SNAPSHOT_PATH + 1 segments deep is over the path limit: it is counted, not kept.
+function collectLeaves(root: Record<string, unknown>, out: Leaf[]): number {
+  let tooDeep = 0;
+  const stack: Array<{ value: unknown; path: string[] }> = Object.entries(root)
+    .filter(([key]) => key !== FEEDBACK_ITEMS_KEY)
+    .map(([key, value]) => ({ value, path: [key] }))
+    .reverse();
+  while (stack.length > 0) {
+    const { value, path } = stack.pop()!;
+    const children = Array.isArray(value) ? value.map((item, index) => [String(index), item] as const)
+      : isPlainMap(value) ? Object.entries(value) : null;
+    if (children === null) {
+      const leaf = leafValue(value);
+      if (leaf !== undefined) {
+        if (path.length > MAX_SNAPSHOT_PATH + 1) {
+          tooDeep++;
+        } else {
+          out.push({ path, value: leaf });
+        }
+      }
+      continue;
     }
-    return;
+    for (let i = children.length - 1; i >= 0; i--) {
+      const [key, item] = children[i];
+      stack.push({ value: item, path: path.length > MAX_SNAPSHOT_PATH + 1 ? path : [...path, key] });
+    }
   }
-  const leaf = leafValue(value);
-  if (leaf !== undefined) {
-    out.push({ path, value: leaf });
-  }
+  return tooDeep;
 }
 
 const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// Shallowest leaves first, then by path, so the result never depends on the order keys arrive in.
+// Ranked by depth, path, then segments (two paths can join to one key), so arrival order never matters.
 export function flattenContext(context: unknown): Flattened {
   if (!isPlainMap(context)) {
     return { snapshot: {}, dropped: 0 };
   }
   const leaves: Leaf[] = [];
-  for (const [key, value] of Object.entries(context)) {
-    if (key !== FEEDBACK_ITEMS_KEY) {
-      collectLeaves(value, [key], leaves);
-    }
-  }
+  const tooDeep = collectLeaves(context, leaves);
   const ranked = leaves
-    .map(leaf => ({ key: leaf.path.join("."), depth: leaf.path.length, value: leaf.value }))
+    .map(leaf => ({ key: leaf.path.join("."), segments: JSON.stringify(leaf.path), depth: leaf.path.length, value: leaf.value }))
     .filter(leaf => Array.from(leaf.key).length <= MAX_SNAPSHOT_PATH)
-    .sort((a, b) => a.depth - b.depth || byCodeUnit(a.key, b.key));
+    .sort((a, b) => a.depth - b.depth || byCodeUnit(a.key, b.key) || byCodeUnit(a.segments, b.segments));
   // defineProperty and a Set, so a "__proto__" path is an ordinary key rather than a prototype assignment.
   const snapshot: Record<string, SnapshotValue> = {};
   const seen = new Set<string>();
@@ -253,12 +263,12 @@ export function flattenContext(context: unknown): Flattened {
       Object.defineProperty(snapshot, leaf.key, { value: leaf.value, enumerable: true, writable: true, configurable: true });
     }
   }
-  return { snapshot, dropped: leaves.length - seen.size };
+  return { snapshot, dropped: leaves.length - seen.size + tooDeep };
 }
 
 const nonEmptyString = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-// The reserved key's items, at most four, in the interactive's order.
+// The reserved key's items, at most MAX_FEEDBACK_ITEMS, in the interactive's order.
 export function feedbackItems(context: unknown): FeedbackItem[] {
   const list = isPlainMap(context) ? context[FEEDBACK_ITEMS_KEY] : undefined;
   if (!Array.isArray(list)) {
@@ -288,6 +298,8 @@ Tests (`interactive-context.test.ts`, pure), each naming the rule it guards:
 - 13 values one level down plus one top-level value: the top-level one is kept, the two last by path are dropped, `dropped: 2` (F4; catches a sort that ignores depth or keeps insertion order).
 - `{a: {b: 1, a: 2}, c: 3}` and `{c: 3, a: {a: 2, b: 1}}` give equal snapshots with equal key order (F5).
 - A key `"f.g"` beside `{f: {g: 2}}`: the depth-1 leaf wins (F1's duplicate rule).
+- `{"a.b": {c: 1}, a: {"b.c": 2}}` and the same keys in the other order give equal snapshots with the single key `a.b.c` (F5, the segment tie-break).
+- A `contextJson` nested 8,000 arrays deep gives `{snapshot: {}, dropped: 1}` and does not throw (F3).
 - `feedbackItems`: strings become items with `source: "interactive"` and null ids; a map with `text`, a number, `""` and `null` are skipped; a fifth string is not kept; a 600-character text is cut to 512 and a 162-character one is kept whole; a context whose `aiFeedbackItems` is a string gives `[]`; `flattenContext` never includes `aiFeedbackItems` (F7).
 
 The module and these cases were compiled with the functions' TypeScript (4.9.5, `--strict`) and run as a throwaway before this plan.
