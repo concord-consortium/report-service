@@ -39,14 +39,12 @@ export function errorCodeOf(e: unknown): ChatErrorCode {
 
 // The provider state a failed turn carries for a quiet settle to save, when it carries one.
 export function turnStateOf(e: unknown): Record<string, unknown> | undefined {
-  const state = (e as { turnState?: unknown } | null)?.turnState;
-  return state !== null && typeof state === "object" && !Array.isArray(state) ? state as Record<string, unknown> : undefined;
+  return e instanceof TurnFailure ? e.turnState : undefined;
 }
 
 // The class writes a failed turn carries for a quiet settle to commit, when it carries any.
 export function classWritesOf(e: unknown): ClassWrite[] | undefined {
-  const writes = (e as { classWrites?: unknown } | null)?.classWrites;
-  return Array.isArray(writes) ? writes as ClassWrite[] : undefined;
+  return e instanceof TurnFailure ? e.classWrites : undefined;
 }
 
 // A coded error or a delivery failure as it is; anything else as PROVIDER_ERROR with the same message.

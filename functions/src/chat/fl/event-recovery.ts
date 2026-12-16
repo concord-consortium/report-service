@@ -221,7 +221,12 @@ export async function check(client: FlClient, learnerId: string, c: EventCheck, 
       logCheck(c, e.requestId, "unreadable reply");
       return { outcome: "release", requestId: e.requestId };
     }
-    // An open outcome is checked again; any other refusal ends the check.
+    // An open outcome is checked again, by /recover once a stream that began named its request; any other
+    // refusal ends the check.
+    if (e instanceof DeliveryFailure && outcomeOpen(e) && e.requestId && !e.atDoor) {
+      logCheck(c, e.requestId, "no answer");
+      return { outcome: "stay", requestId: e.requestId };
+    }
     const refused = e instanceof SessionRefused || (e instanceof DeliveryFailure && !outcomeOpen(e));
     logCheck(c, e instanceof DeliveryFailure ? e.requestId ?? null : null, refused ? "refused" : "no answer");
     return { outcome: refused ? "done" : "stay" };

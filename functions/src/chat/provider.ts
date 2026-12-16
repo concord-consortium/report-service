@@ -150,9 +150,11 @@ export interface TutorProvider {
   onAnswers?(turn: ChatTurn): Promise<Pick<TurnResult, "state" | "serverDocs" | "classWrites">>;
   // called by the drain, under the lock
   recover(req: RecoveryRequest): Promise<RecoveryResult>;
-  // called for each learner doc of a unit, in order, before the unit's provider call or its step-over (or
-  // its failure as a page or provider it cannot use), on a conversation routed to this provider or whose
-  // session doc has an activityCurrent
+  // called for each learner doc of a unit, in order, on a conversation routed to this provider or whose
+  // session doc has an activityCurrent: before the unit's provider call, before an answer unit is stepped
+  // over for a provider without onAnswers, and before any other unit is stepped over or failed for a page
+  // its entry does not enable or a provider with no implementation. An unowned head, a unit naming no
+  // place or no allowed activityUrl, and an answer unit with no provider get no call.
   switchActivity?(input: ActivityDoc): Promise<void>;
   // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
   // or at the delivery fence, and before a hand-off (turnPending)

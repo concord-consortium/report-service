@@ -193,6 +193,18 @@ describe("check in its resend form", () => {
     }).client)).outcome).toBe(outcome);
   });
 
+  it("moves to /recover under the request id a stream cut short named", async () => {
+    expect(await run(resending(async () => {
+      throw unconfirmed("req_7");
+    }).client)).toEqual({ outcome: "stay", requestId: "req_7" });
+  });
+
+  it("stays in its resend form when a refusal at the door names a request", async () => {
+    expect(await run(resending(async () => {
+      throw refusalFailure(503, undefined, "req_7");
+    }).client)).toEqual({ outcome: "stay" });
+  });
+
   it("ends on IDEMPOTENCY_KEY_REUSED, logged as an error", async () => {
     const reused = refusalFailure(422, "IDEMPOTENCY_KEY_REUSED") as DeliveryFailure;
     expect((await run(resending(async () => {

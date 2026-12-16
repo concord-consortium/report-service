@@ -273,7 +273,7 @@ describeEmu("ForeverLearning recovery [emulator]", () => {
     expect(parent.delivery.requestId).toBeUndefined();
   });
 
-  it("resends a refused request's body under a new key, which replaces the old one's mark", async () => {
+  it("resends a refused request's body under a new key", async () => {
     const { classRef, offering } = student();
     const o = offering("204");
     const { deps } = depsFor();

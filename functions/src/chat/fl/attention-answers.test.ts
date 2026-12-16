@@ -103,6 +103,7 @@ describe("cutAnswer", () => {
 
   it("cuts a short answer at a tag or control character, which ForeverLearning refuses whole", () => {
     expect(cutAnswer("ok [--x--] more")).toEqual({ answer: "ok ", over_length: true });
+    expect(cutAnswer("ok\u0007more")).toEqual({ answer: "ok", over_length: true });
   });
 });
 

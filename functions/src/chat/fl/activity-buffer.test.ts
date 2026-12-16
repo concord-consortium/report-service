@@ -93,13 +93,6 @@ describe("addLogs and betweenTurnActivity", () => {
     expect(all.foldOverflowTo).toBeUndefined();
   });
 
-  it("keeps the unnamed folds of a buffer saved without their newest revision until every revision taken is accepted", () => {
-    const { foldOverflowTo, ...saved } = addLogs(newBuffer("s1"), logs(217));
-    expect(foldOverflowTo).toBe(205);
-    expect(acceptInterval(saved, { capture_epoch: saved.captureEpoch, to_revision: "216" })).toMatchObject({ coalesced: 5, foldOverflow: 5 });
-    expect(acceptInterval(saved, { capture_epoch: saved.captureEpoch, to_revision: "217" })).toMatchObject({ coalesced: 0, folded: [] });
-  });
-
   it("folds a completed run's log as a run whatever its action", () => {
     const buffer = addLogs(newBuffer("s1"), [log({ action: "WindUpdated", observation: { completedRun: true } }), ...logs(12)]);
     expect(names(buffer)[0]).toBe("WindUpdated");

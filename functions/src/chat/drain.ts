@@ -95,7 +95,8 @@ export function extractUnit(
 const countsTowardCap = (unit: ChatUnit, event: EventTrigger | null) => isAskedKind(unit.kind) || event !== null;
 
 // A doc whose turn no student waits for in the chat: a failure gets an error reply (none for an event
-// turn), never a delivery, a notice or a skip. Only an event turn sends a request for a log.
+// turn), never a delivery, a notice or a skip. A log counts as quiet because only an event turn sends a
+// request for one.
 const isQuietDoc = (data: Record<string, any> | undefined) =>
   (data?.kind === "interactive" && data?.replyTo === "interactive") || data?.kind === "log";
 const isQuiet = (unit: ChatUnit) => unit.kind === "interactive" && isQuietDoc(unit.docs[0].data());

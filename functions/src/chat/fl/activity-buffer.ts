@@ -49,7 +49,9 @@ export interface FoldedEvent {
   revision: number;
 }
 
-export interface ActivityBuffer {
+export type ActivityBuffer = BufferFields & (NoFoldOverflow | FoldOverflow);
+
+interface BufferFields {
   // the activity session the events were collected in
   sessionId?: string;
   captureEpoch: string;
@@ -62,10 +64,18 @@ export interface ActivityBuffer {
   entries: BufferEntry[];
   // folds an accepted interval has not covered yet, at most MAX_FOLDED
   folded: FoldedEvent[];
+}
+
+interface NoFoldOverflow {
+  foldOverflow?: undefined;
+  foldOverflowTo?: undefined;
+}
+
+interface FoldOverflow {
   // folds past MAX_FOLDED, counted in coalesced but not named
-  foldOverflow?: number;
-  // the highest revision among those folds; a buffer saved without it counts up to nextCursor - 1
-  foldOverflowTo?: number;
+  foldOverflow: number;
+  // the highest revision among those folds
+  foldOverflowTo: number;
 }
 
 export interface AcceptedActivity {
@@ -135,15 +145,6 @@ export function foldOne(entries: { fold: FoldKind }[]): number {
   return 0;
 }
 
-// The highest revision an overflow fold can have: 0 without overflow, else the one recorded or,
-// when none was recorded, every revision taken so far.
-function overflowTo(buffer: ActivityBuffer): number {
-  if (!buffer.foldOverflow) {
-    return 0;
-  }
-  return buffer.foldOverflowTo ?? buffer.nextCursor - 1;
-}
-
 // Folds one entry into coalesced, naming it among the folds.
 function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
   if (buffer.entries.length === 0) {
@@ -155,7 +156,7 @@ function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
   const record = { logId: event.event_id, run: fold === "run", revision: Number(event.observation_cursor) };
   const full = buffer.folded.length >= MAX_FOLDED;
   const overflow = full
-    ? { foldOverflow: (buffer.foldOverflow ?? 0) + 1, foldOverflowTo: Math.max(overflowTo(buffer), record.revision) }
+    ? { foldOverflow: (buffer.foldOverflow ?? 0) + 1, foldOverflowTo: Math.max(buffer.foldOverflowTo ?? 0, record.revision) }
     : {};
   return {
     ...buffer,
@@ -191,7 +192,7 @@ export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: 
     return buffer;
   }
   const to = Number(between.to_revision);
-  const rebuilt: ActivityBuffer = {
+  const rebuilt: BufferFields = {
     ...(typeof sessionId === "string" ? { sessionId } : {}),
     captureEpoch: between.capture_epoch, acceptedRevision: Number(between.from_revision),
     nextCursor: to + 1, coalesced: 0, entries: [], folded: [],
@@ -200,6 +201,8 @@ export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: 
     return rebuilt;
   }
   const shift = to - buffer.acceptedRevision;
+  const overflow: NoFoldOverflow | FoldOverflow = buffer.foldOverflow === undefined ? {}
+    : { foldOverflow: buffer.foldOverflow, foldOverflowTo: buffer.foldOverflowTo + shift };
   return {
     ...rebuilt,
     nextCursor: buffer.nextCursor + shift,
@@ -208,7 +211,7 @@ export function sentBuffer(buffer: ActivityBuffer, sessionId: unknown, between: 
       ...e, event: { ...e.event, observation_cursor: String(Number(e.event.observation_cursor) + shift) },
     })),
     folded: buffer.folded.map(f => ({ ...f, revision: f.revision + shift })),
-    ...(buffer.foldOverflow ? { foldOverflow: buffer.foldOverflow, foldOverflowTo: overflowTo(buffer) + shift } : {}),
+    ...overflow,
   };
 }
 
@@ -253,15 +256,16 @@ export function acceptInterval(buffer: ActivityBuffer, accepted: AcceptedActivit
   const revision = Number(accepted.to_revision);
   const folded = buffer.folded.filter(f => f.revision > revision);
   const { foldOverflow, foldOverflowTo, ...rest } = buffer;
-  const overflow = revision < overflowTo(buffer) ? foldOverflow ?? 0 : 0;
+  const overflow: NoFoldOverflow | FoldOverflow = foldOverflow !== undefined && revision < foldOverflowTo
+    ? { foldOverflow, foldOverflowTo } : {};
   return {
     ...rest,
-    coalesced: folded.length + overflow,
+    coalesced: folded.length + (overflow.foldOverflow ?? 0),
     acceptedRevision: Math.max(buffer.acceptedRevision, revision),
     nextCursor: Math.max(buffer.nextCursor, revision + 1),
     entries: buffer.entries.filter(e => Number(e.event.observation_cursor) > revision),
     folded,
-    ...(overflow > 0 ? { foldOverflow: overflow, foldOverflowTo: overflowTo(buffer) } : {}),
+    ...overflow,
   };
 }
 

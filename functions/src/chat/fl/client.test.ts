@@ -407,6 +407,13 @@ describe("event-turn requests", () => {
     expect(turn.requestId).toMatch(/^req_2f4e/);
   });
 
+  it("names the request from X-Request-Id on a 2xx stream answer with no body", async () => {
+    const empty = new Response(null, { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    expect(empty.body).toBeNull();
+    expect(await caught(setup(() => empty).client.chat("u", "k", "{}", async () => undefined)))
+      .toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_header" });
+  });
+
   it("posts a recover with the request id and no idempotency key", async () => {
     const { client, calls } = setup(() => json(JSON.stringify({ ...JSON.parse(receipt), status: "committed" })));
     expect(await client.recover("ap-learner", "s 1", "req_9")).toEqual({ status: "committed" });

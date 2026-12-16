@@ -463,6 +463,29 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(await checksOf(s.classRef)).toEqual({});
     });
 
+    it("moves to /recover under the request id the resend's stream named before it was cut", async () => {
+      const { s, o, deps, check } = await lostUnanswered("440");
+      await age(s.classRef, check);
+      stub.script("chat", { cutAfter: "metadata" });
+
+      await handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(1);
+      const after = await onlyCheck(s.classRef);
+      expect(after.requestId).toMatch(/^req_/);
+      expect(after).toMatchObject({ key: check.key, checks: 1 });
+      expect(after.resend).toBeUndefined();
+      stub.requests.length = 0;
+
+      await age(s.classRef, after);
+      stub.script("recover", { recover: "committed" });
+      await handleMessageCreate(await o.sendLog("l2"), o.conversation, deps);
+
+      expect(chats()).toHaveLength(0);
+      expect(calls("recover").map(r => JSON.parse(r.body))).toEqual([{ request_id: after.requestId }]);
+      expect(await checksOf(s.classRef)).toEqual({});
+    });
+
     it("reserves and reports stale the request a committed receipt from the resend names", async () => {
       const { s, o, deps, check } = await lostUnanswered("448");
       await age(s.classRef, check);

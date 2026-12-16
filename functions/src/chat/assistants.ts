@@ -19,7 +19,7 @@ export interface AssistantEntry {
   eventTurns?: boolean;
   // backend-only: logs uploaded as Attention signals
   uploadInteractiveLogs?: boolean;
-  // the Activity Player forwards saved answers when true
+  // the Activity Player forwards saved answers, and the backend uploads them to Attention, when true
   uploadInteractiveState?: boolean;
 }
 

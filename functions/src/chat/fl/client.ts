@@ -366,7 +366,7 @@ export function createFlClient(config: FlConfig): FlClient {
 
         try {
           if (!res.body) {
-            throw unconfirmed();
+            throw unconfirmed(requestId);
           }
           const parser = new SseParser();
           const decoder = new TextDecoder();
