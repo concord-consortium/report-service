@@ -369,6 +369,14 @@ export function createForeverLearningProvider({
         writes.push(...queueWrites(place, first.queued), firstUploadQueuedWrite(recordKey, first.restoredAt));
         restoredAt = first.restoredAt ?? restoredAt;
       }
+    } else if (switches.state && !restoredAt) {
+      // A session whose first upload went with saved answers off gets them now, with no second activity_opened.
+      const docAt = await docPlace(unit.docs[0].data(), unit.activityId);
+      if (docAt) {
+        const restore = await restoreFor(docAt, unit, unit.docs[0].data(), () => catalogFor(classRef, userId, sessionId));
+        writes.push(...queueWrites(place, restoredSignals(sessionId, restore)), firstUploadQueuedWrite(recordKey, restore.restoredAt));
+        restoredAt = restore.restoredAt;
+      }
     }
     if (switches.state) {
       writes.push(...queueWrites(place, await answerSignals(unit, classRef, record, sessionId, restoredAt, userId)));

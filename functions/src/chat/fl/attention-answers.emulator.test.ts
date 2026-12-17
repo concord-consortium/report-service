@@ -360,6 +360,26 @@ describeEmu("saved answers in Attention [emulator]", () => {
     expect(queued?.signal.fields).toMatchObject({ origin: "restored", answer: "before" });
   });
 
+  it("restores the saved answers with the next unit once they are on for a session prepared with only logs on", async () => {
+    const s = student();
+    const o = s.offering("612");
+    await storeAnswer(o, OPEN_RESPONSE, openResponse("before"));
+    const logsOn = { config: assistants({ uploadInteractiveLogs: true }), memoryKeySet: true };
+    await handleMessageCreate(await o.send("u1"), o.conversation, depsFor(logsOn).deps);
+    const first = await recordOf(s.classRef, o);
+    expect(first?.firstUploadQueued).toBe(true);
+    expect(first?.restoredAt).toBeUndefined();
+
+    await handleMessageCreate(await sendAnswer(o, OPEN_RESPONSE, "before"), o.conversation, depsFor(stateOn()).deps);
+
+    const record = await recordOf(s.classRef, o);
+    expect(record?.restoredAt).toBeDefined();
+    const queued = await answerDoc(s.classRef, record?.sessionId as string, OPEN_RESPONSE);
+    expect(queued?.signal.fields).toMatchObject({ origin: "restored", answer: "before" });
+    const docs = await queueOf(s.classRef);
+    expect(docs.filter(d => d.get("signal.type") === "activity_opened")).toHaveLength(1);
+  });
+
   it("builds the first upload at the unit's commit when building it for the preparation fails", async () => {
     const s = student();
     const o = s.offering("610");
