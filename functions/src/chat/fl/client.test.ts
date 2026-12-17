@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { ChatTurnError } from "../codes";
-import { CollectedTurn, FlRequestError, createFlClient, isRefusal } from "./client";
+import { CollectedTurn, Dispatcher, FlRequestError, createFlClient, isRefusal } from "./client";
 import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
 
 const fixtures = path.join(__dirname, "__fixtures__");
@@ -14,7 +14,8 @@ const sse = (text: string) => new Response(text, { status: 200, headers: { "Cont
 const json = (body: string, status = 200) => new Response(body, { status, headers: { "Content-Type": "application/json" } });
 
 const setup = (answer: (call: Call) => Promise<Response> | Response,
-               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number; memory?: { apiKey: string; assignmentId: string } } = {},
+               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number; memory?: { apiKey: string; assignmentId: string };
+                       freshDispatcher?: () => Dispatcher } = {},
                ) => {
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
@@ -349,6 +350,103 @@ describe("the other requests", () => {
     const failed = await caught(setup(() => { throw new TypeError("fetch failed"); }).client.catalog("u", "s"));
     expect([timedOut, failed].map(e => [e instanceof FlRequestError, e.status, isRefusal(e)]))
       .toEqual([[true, undefined, false], [true, undefined, false]]);
+  });
+});
+
+describe("a second try of a call that got no answer", () => {
+  const catalogJson = read("probes/catalog.json");
+  // Answers the calls in turn: "hang" never answers, "fail" throws as a network error does, a status a JSON error.
+  const inTurn = (...answers: Array<"hang" | "fail" | number | (() => Response)>) => {
+    let n = 0;
+    return (call: Call) => {
+      const a = answers[Math.min(n++, answers.length - 1)];
+      if (a === "hang") {
+        return hangs(call);
+      }
+      if (a === "fail") {
+        throw new TypeError("fetch failed");
+      }
+      return typeof a === "number" ? json("{\"code\":\"UNAVAILABLE\"}", a) : a();
+    };
+  };
+  const fresh = () => {
+    const made: Array<{ destroyed: boolean }> = [];
+    const freshDispatcher = () => {
+      const d = { destroyed: false, destroy: async () => { d.destroyed = true; } };
+      made.push(d);
+      return d;
+    };
+    return { made, freshDispatcher };
+  };
+  const later = () => Date.now() + 60_000;
+  const warns = () => jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  afterEach(() => jest.restoreAllMocks());
+
+  it("reads the catalog on the second try after a timeout, on a dispatcher of its own that is destroyed", async () => {
+    warns();
+    const d = fresh();
+    const { client, calls } = setup(inTurn("hang", () => json(catalogJson)), { requestTimeoutMs: 50, freshDispatcher: d.freshDispatcher });
+
+    const catalog = await client.catalog("u", "s", { retryUntil: later() });
+
+    expect(Array.isArray(catalog.registry.activities)).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect((calls[0].init as any).dispatcher).toBeUndefined();
+    expect(d.made).toHaveLength(1);
+    expect((calls[1].init as any).dispatcher).toBe(d.made[0]);
+    expect(d.made[0].destroyed).toBe(true);
+  });
+
+  it("gives the error of a call with no second try when both tries time out", async () => {
+    warns();
+    const once = await caught(setup(hangs, { requestTimeoutMs: 50 }).client.catalog("u", "s"));
+    const { client, calls } = setup(hangs, { requestTimeoutMs: 50 });
+
+    const twice = await caught(client.catalog("u", "s", { retryUntil: later() }));
+
+    expect(calls).toHaveLength(2);
+    expect(twice).toBeInstanceOf(FlRequestError);
+    expect([twice.code, twice.status, twice.message]).toEqual([once.code, once.status, once.message]);
+  });
+
+  it("repeats a prepare that got no answer under the same idempotency key and body", async () => {
+    warns();
+    const { client, calls } = setup(inTurn("fail", () => json(read("replays/hosted-new-http-0.response.json"))));
+
+    expect((await client.prepare("u", "prep-1", { posture: "guided" }, { retryUntil: later() })).sessionId)
+      .toBe("fdb6bc14-0af3-4659-acfd-f3ee5530e3a3");
+
+    expect(calls.map(c => [headersOf(c)["Idempotency-Key"], c.init.body]))
+      .toEqual([["prep-1", "{\"setup\":{\"posture\":\"guided\"}}"], ["prep-1", "{\"setup\":{\"posture\":\"guided\"}}"]]);
+  });
+
+  it("checks a session's status again after a network error", async () => {
+    warns();
+    const { client, calls } = setup(inTurn("fail", () => json(read("probes/status-closed.json"))));
+    expect(await client.sessionStatus("u", "s1", { retryUntil: later() })).toBe("closed");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("makes no second try without a retryUntil, or when the try could not end by it", async () => {
+    const without = setup(inTurn("fail", () => json(catalogJson)));
+    expect(await caught(without.client.catalog("u", "s"))).toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(without.calls).toHaveLength(1);
+
+    const late = setup(inTurn("fail", () => json(catalogJson)), { requestTimeoutMs: 1_000 });
+    expect(await caught(late.client.catalog("u", "s", { retryUntil: Date.now() + 900 }))).toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(late.calls).toHaveLength(1);
+  });
+
+  it("makes no second try after an answer, a 5xx included", async () => {
+    const { client, calls } = setup(inTurn(503, () => json(catalogJson)));
+    expect(await caught(client.catalog("u", "s", { retryUntil: later() }))).toMatchObject({ status: 503 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("never tries a chat twice", async () => {
+    const { client, calls } = setup(inTurn("fail", () => sse(read("replays/hosted-new-http-1.sse"))));
+    expect(await caught(chat(client))).toBeInstanceOf(DeliveryFailure);
+    expect(calls).toHaveLength(1);
   });
 });
 

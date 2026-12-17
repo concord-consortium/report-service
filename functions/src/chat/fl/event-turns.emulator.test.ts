@@ -505,8 +505,8 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
 
   describe("an event turn whose drain started long ago", () => {
     // Deps whose provider sees the drain as started long enough ago to leave `leftMs` of the event turn's limit.
-    const leaving = (leftMs: number) => {
-      const { deps, provider } = depsFor(events);
+    const leaving = (leftMs: number, opts: { requestTimeoutMs?: number } = {}) => {
+      const { deps, provider } = depsFor({ ...events, ...opts });
       const late: TutorProvider = {
         ...provider,
         processTurn: turn => provider.processTurn({
@@ -535,6 +535,21 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
 
       expect(routes()).not.toContain("prepare");
       expect(chats()).toHaveLength(0);
+      warn.mockRestore();
+    });
+
+    it.each([
+      ["leaves the chat its whole timeout", FL_CHAT_TIMEOUT_MS + 3_000, 2],
+      ["would cut into the chat's timeout", FL_CHAT_TIMEOUT_MS + 300, 1],
+    ] as Array<[string, number, number]>)("reads the catalog a second time after a timeout only when that %s", async (_label, leftMs, reads) => {
+      const o = student().offering(`338-${reads}`);
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      const deps = leaving(leftMs, { requestTimeoutMs: 500 });
+      stub.script("catalog", { hang: true });
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps).catch(() => undefined);
+
+      expect(routes().filter(r => r === "catalog")).toHaveLength(reads);
       warn.mockRestore();
     });
 

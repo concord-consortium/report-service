@@ -91,7 +91,7 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
   });
   if (prepare) {
     await openActivitySession(classRef, client, userId, recordKey, budget, { current: true, retentionDays, firstUpload },
-      deadline, deadline);
+      { callDeadline: deadline, endBy: deadline });
   }
   if (reread && input.reread && deadline - Date.now() >= FIRST_UPLOAD_MS) {
     await rereadAnswers(classRef, recordKey, reread, retentionDays, input.reread);

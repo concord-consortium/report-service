@@ -118,8 +118,9 @@ export interface Openness {
 }
 
 // Reads what a session's first upload, or a re-read of its saved answers, carries, and gives the write
-// that queues it, or undefined when it cannot be built now and is left to a later doc.
-export type FirstUpload = (sessionId: string) => Promise<FirstUploadWrite | undefined>;
+// that queues it, or undefined when it cannot be built now and is left to a later doc. A call it makes
+// may be tried once more only when that try ends by retryUntil.
+export type FirstUpload = (sessionId: string, retryUntil?: number) => Promise<FirstUploadWrite | undefined>;
 // Queues the signals in the caller's transaction, and gives the record's restoredAt.
 export type FirstUploadWrite = (tx: Transaction) => { restoredAt?: admin.firestore.Timestamp };
 
@@ -175,18 +176,26 @@ async function dropClose(classRef: DocumentReference, sessionId: string): Promis
 // The longest a first upload, or a re-read of saved answers, takes: an activity fetch and a catalog call.
 export const FIRST_UPLOAD_MS = FETCH_TIMEOUT_MS + FL_REQUEST_TIMEOUT_MS;
 
+export interface PrepareTimes {
+  // bounds the discard and second prepare at the limit: a turn's lease deadline (the default), or the
+  // drain's for a preparation no student waits on
+  callDeadline?: number;
+  // when every call must have ended: no prepare starts without a request's time left, and a first upload
+  // without the time of its activity fetch and catalog call is left to the unit's commit
+  endBy?: number;
+  // when a second try of a call that got no answer must have ended, besides the lease's own end
+  retryUntil?: number;
+}
+
 // The activity's open session, prepared when it has none. Preparation runs under the class lease with
 // the record's saved key, so a prepare that timed out is answered with the same session next time, and
 // a refused key is deleted before anyone else can send it. A preparation limit discards the learner's
 // oldest unused session and prepares once more, and a session prepared closed is prepared again under
 // a new key; a replaced session gets a close.
-// `callDeadline` bounds the discard and second prepare at the limit: a turn's lease deadline, or the
-// drain's for a preparation no student waits on. `endBy` is when every
-// call must have ended: no prepare starts without a request's time left, and a first upload without the
-// time of its activity fetch and catalog call is left to the unit's commit.
 export async function openActivitySession(classRef: DocumentReference, client: FlClient, userId: string,
                                           recordKey: string, budget: LeaseBudget, openness: Openness,
-                                          callDeadline = budget.deadline, endBy = Infinity): Promise<string> {
+                                          times: PrepareTimes = {}): Promise<string> {
+  const { callDeadline = budget.deadline, endBy = Infinity, retryUntil = endBy } = times;
   const db = classRef.firestore;
   const first = classFlStateOf(await classRef.get());
   const known = first.activities?.[recordKey];
@@ -194,8 +203,9 @@ export async function openActivitySession(classRef: DocumentReference, client: F
     return known.sessionId;
   }
   // A preparation makes at most four calls (a prepare, a discard and two more prepares), then its first
-  // upload's activity fetch and catalog call.
-  return withClassLease(classRef, "lease", 5 * FL_REQUEST_TIMEOUT_MS + FETCH_TIMEOUT_MS, budget, async () => {
+  // upload's activity fetch and catalog call; a second try of a call that got no answer fits in what is left.
+  return withClassLease(classRef, "lease", 5 * FL_REQUEST_TIMEOUT_MS + FETCH_TIMEOUT_MS, budget, async leaseEnd => {
+    const retryEnd = Math.min(leaseEnd, endBy, retryUntil);
     let retriedLimit = false;
     let retriedClosed = false;
     for (;;) {
@@ -220,7 +230,7 @@ export async function openActivitySession(classRef: DocumentReference, client: F
       }
       let prepared: Prepared;
       try {
-        prepared = await client.prepare(userId, key, SESSION_SETUP);
+        prepared = await client.prepare(userId, key, SESSION_SETUP, { retryUntil: retryEnd });
       } catch (e) {
         // A refused prepare, a preparation limit included, was never accepted, so the next one needs a new
         // key; any other failure may have been, so its key is kept to get the same session back.
@@ -248,7 +258,7 @@ export async function openActivitySession(classRef: DocumentReference, client: F
       if (openness.firstUpload && !uploadFits) {
         console.warn(`[fl] first upload of session ${prepared.sessionId} left to the unit's commit: no time left`);
       }
-      const firstUpload = uploadFits && openness.firstUpload && await openness.firstUpload(prepared.sessionId).catch(e => {
+      const firstUpload = uploadFits && openness.firstUpload && await openness.firstUpload(prepared.sessionId, retryEnd).catch(e => {
         console.warn(`[fl] first upload of session ${prepared.sessionId} left to the unit's commit: ${e?.message ?? e}`);
         return undefined;
       });

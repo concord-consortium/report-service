@@ -11,6 +11,7 @@
 import * as admin from "firebase-admin";
 import * as functions from "firebase-functions";
 import { defineSecret, defineString } from "firebase-functions/params";
+import { Agent } from "undici";
 
 import { defaultAssistantLoader } from "./chat/assistants";
 import { learnerConversation, legacyConversation } from "./chat/conversation";
@@ -53,6 +54,7 @@ const loadStagingMap = defaultStagingMapLoader();
 const flClient = () => createFlClient({
   baseUrl: flBaseUrl.value(), assignmentId: flAssignmentId.value(), apiKey: flApiKey.value(),
   memory: { apiKey: flMemoryKey.value(), assignmentId: flMemoryAssignmentId.value() },
+  freshDispatcher: () => new Agent(),
 });
 const retentionDays = () => Number(flAttentionRetentionDays.value()) || undefined;
 

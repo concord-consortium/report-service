@@ -15,6 +15,13 @@ export interface FlConfig {
   chatTimeoutMs?: number;
   requestTimeoutMs?: number;
   memory?: { apiKey: string; assignmentId: string };
+  // makes a fetch dispatcher of its own, for a second try that must not reuse a pooled connection
+  freshDispatcher?: () => Dispatcher;
+}
+
+// A fetch dispatcher (an undici Agent), destroyed after its one request.
+export interface Dispatcher {
+  destroy(): Promise<unknown>;
 }
 
 // body is undefined when the answer has no JSON body.
@@ -82,12 +89,18 @@ export interface Prepared {
 // An end or discard's answer: "refused" is a 403, "in_progress" a 409 REQUEST_IN_PROGRESS.
 export type CloseResult = "completed" | "pending" | "refused" | "in_progress";
 
+// For a call that is safe to repeat: with no answer (a network error or a timeout), it is made once more on a
+// new connection when that try can end by retryUntil.
+export interface RetryOpts {
+  retryUntil?: number;
+}
+
 export interface FlClient {
-  prepare(userId: string, key: string, setup: object): Promise<Prepared>;
+  prepare(userId: string, key: string, setup: object, opts?: RetryOpts): Promise<Prepared>;
   end(userId: string, sessionId: string, operationId: string): Promise<CloseResult>;
   discard(userId: string, sessionId: string, operationId: string): Promise<CloseResult>;
-  catalog(userId: string, sessionId: string): Promise<ApCatalog>;
-  sessionStatus(userId: string, sessionId: string, opts?: { timeoutMs?: number }): Promise<SessionStatus>;
+  catalog(userId: string, sessionId: string, opts?: RetryOpts): Promise<ApCatalog>;
+  sessionStatus(userId: string, sessionId: string, opts?: { timeoutMs?: number } & RetryOpts): Promise<SessionStatus>;
   // Sends a saved body under its saved key; onRequestId runs as soon as the request's id is known. A
   // timeoutMs can shorten the client's chat timeout, never lengthen it.
   chat(userId: string, key: string, body: string, onRequestId: (id: string) => Promise<void>,
@@ -149,12 +162,13 @@ export function createFlClient(config: FlConfig): FlClient {
     ...extra,
   });
 
-  // A request other than chat: any failure, a refusal included, throws an FlRequestError, which is
-  // PROVIDER_ERROR.
-  const request = async (method: string, path: string, userId: string,
-                         opts: { body?: object; key?: string; timeoutMs?: number } = {}) => {
+  // One try of a request: no answer, or one whose body did not arrive in time, throws an FlRequestError
+  // with no status. A dispatcher of its own sends it on a new connection, never a pooled one that may
+  // have gone stale while idle.
+  const send = async (method: string, path: string, userId: string, timeoutMs: number,
+                      opts: { body?: object; key?: string }, dispatcher?: Dispatcher) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? requestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const extra: Record<string, string> = {};
       if (opts.body !== undefined) {
@@ -171,20 +185,48 @@ export function createFlClient(config: FlConfig): FlClient {
           headers: headers(userId, extra),
           body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
           signal: controller.signal,
-        });
+          ...dispatcher ? { dispatcher } : {},
+        } as RequestInit);
         json = await readJson(res);
       } catch (e: any) {
         throw new FlRequestError(`ForeverLearning ${path} failed: ${e?.name ?? e}`);
       }
-      if (!res.ok) {
-        logRefusal(path, res.status, json);
-        throw new FlRequestError(`ForeverLearning ${path} answered ${res.status} ${json?.code ?? ""}`.trim(), res.status,
-          typeof json?.code === "string" ? json.code : undefined);
+      if (controller.signal.aborted) {
+        throw new FlRequestError(`ForeverLearning ${path} failed: AbortError`);
       }
-      return json;
+      return { res, json };
     } finally {
       clearTimeout(timer);
     }
+  };
+
+  // A request other than chat: any failure, a refusal included, throws an FlRequestError, which is
+  // PROVIDER_ERROR.
+  const request = async (method: string, path: string, userId: string,
+                         opts: { body?: object; key?: string; timeoutMs?: number } & RetryOpts = {}) => {
+    const timeoutMs = opts.timeoutMs ?? requestTimeoutMs;
+    let answer: { res: Response; json: any };
+    try {
+      answer = await send(method, path, userId, timeoutMs, opts);
+    } catch (e: any) {
+      if (opts.retryUntil === undefined || Date.now() + timeoutMs > opts.retryUntil) {
+        throw e;
+      }
+      console.warn(`[fl] ${e.message}; trying once more on a new connection`);
+      const dispatcher = config.freshDispatcher?.();
+      try {
+        answer = await send(method, path, userId, timeoutMs, opts, dispatcher);
+      } finally {
+        dispatcher?.destroy().catch(() => undefined);
+      }
+    }
+    const { res, json } = answer;
+    if (!res.ok) {
+      logRefusal(path, res.status, json);
+      throw new FlRequestError(`ForeverLearning ${path} answered ${res.status} ${json?.code ?? ""}`.trim(), res.status,
+        typeof json?.code === "string" ? json.code : undefined);
+    }
+    return json;
   };
 
   // An end or discard: no answer, a 5xx or another refusal throws.
@@ -210,8 +252,8 @@ export function createFlClient(config: FlConfig): FlClient {
   };
 
   return {
-    async prepare(userId, key, setup) {
-      const json = await request("POST", "/v1/quest/sessions", userId, { body: { setup }, key });
+    async prepare(userId, key, setup, opts = {}) {
+      const json = await request("POST", "/v1/quest/sessions", userId, { body: { setup }, key, retryUntil: opts.retryUntil });
       if (typeof json?.session_id !== "string") {
         throw new ChatTurnError("PROVIDER_ERROR", "ForeverLearning prepared no session id");
       }
@@ -227,8 +269,9 @@ export function createFlClient(config: FlConfig): FlClient {
     end: (userId, sessionId, operationId) => close("end", userId, sessionId, operationId),
     discard: (userId, sessionId, operationId) => close("discard", userId, sessionId, operationId),
 
-    async catalog(userId, sessionId) {
-      const json = await request("GET", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/catalog`, userId);
+    async catalog(userId, sessionId, opts = {}) {
+      const json = await request("GET", `/v1/activity-player/sessions/${encodeURIComponent(sessionId)}/catalog`, userId,
+        { retryUntil: opts.retryUntil });
       if (!Array.isArray(json?.registry?.activities)) {
         throw new ChatTurnError("PROVIDER_ERROR", "ForeverLearning sent a catalog with no activities");
       }
@@ -238,7 +281,7 @@ export function createFlClient(config: FlConfig): FlClient {
     async sessionStatus(userId, sessionId, opts = {}) {
       try {
         const json = await request("GET", `/v1/session/status?session_id=${encodeURIComponent(sessionId)}`, userId,
-          { timeoutMs: opts.timeoutMs });
+          { timeoutMs: opts.timeoutMs, retryUntil: opts.retryUntil });
         const status = json?.session?.status;
         return status === "active" || status === "closed" ? status : "unknown";
       } catch (e) {

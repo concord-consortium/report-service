@@ -8,7 +8,7 @@ import { handleMessageCreate } from "../handle-create";
 import * as attentionUpload from "./attention-upload";
 import { answerHash, answersQuestionIdToRefId } from "./attention-answers";
 import { ATTENTION_QUEUE } from "./attention-queue";
-import { clearCatalogCache } from "./catalog";
+import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
 import { FIXTURES, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { FlStub, startFlStub } from "./stub";
 
@@ -289,6 +289,7 @@ describeEmu("saved answers in Attention [emulator]", () => {
     const { deps } = depsFor(stateOn());
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
     clearCatalogCache();
+    await s.classRef.collection(SESSION_CATALOGS).doc(await sessionOf(s, o)).delete();
     stub.script("catalog", { body: { error: { code: "UNAVAILABLE" } }, status: 503 });
     const sent = await sendAnswer(o, OPEN_RESPONSE, "lost");
 

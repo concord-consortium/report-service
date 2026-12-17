@@ -3,6 +3,7 @@ import * as admin from "firebase-admin";
 import { setTimeout as sleep } from "timers/promises";
 
 import { ChatTurnError } from "../codes";
+import { FL_LEASE_MARGIN_MS } from "./constants";
 import { newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -28,6 +29,20 @@ describeEmu("the class lease [emulator]", () => {
   };
   const leaseOf = async (ref: admin.firestore.DocumentReference) =>
     (await ref.get()).get("providerState.foreverlearning.lease");
+
+  it("gives the call the end of its time under the lease, a margin before the lease expires", async () => {
+    const ref = await seededClass();
+    const before = Date.now();
+    let held: { endBy: number; expiresAt: number } | undefined;
+
+    await withClassLease(ref, "lease", 7_000, newLeaseBudget(), async endBy => {
+      held = { endBy, expiresAt: (await leaseOf(ref))?.expiresAt };
+    });
+
+    expect(held?.endBy).toBeGreaterThanOrEqual(before + 7_000);
+    expect(held?.endBy).toBeLessThanOrEqual(Date.now() + 7_000);
+    expect(held?.expiresAt).toBe((held?.endBy as number) + FL_LEASE_MARGIN_MS);
+  });
 
   it("runs two calls started together one after the other", async () => {
     const ref = await seededClass();

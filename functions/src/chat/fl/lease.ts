@@ -35,10 +35,12 @@ async function releaseClassLease(classRef: DocumentReference, field: LeaseField,
 
 // Throws ChatTurnError("SESSION_BUSY") without calling `call` when the lease cannot be had by the
 // budget's deadline, checked in the transaction that takes it, so no lease is taken after it. A lease
-// past its expiresAt belongs to a holder that died and is taken over.
+// past its expiresAt belongs to a holder that died and is taken over. `call` is given when its time
+// under the lease ends, callTimeoutMs after the lease was taken, which a retry inside it must keep to.
 export async function withClassLease<T>(classRef: DocumentReference, field: LeaseField, callTimeoutMs: number,
-                                        budget: LeaseBudget, call: () => Promise<T>): Promise<T> {
+                                        budget: LeaseBudget, call: (endBy: number) => Promise<T>): Promise<T> {
   const holder = randomUUID();
+  let takenAt = 0;
   for (;;) {
     const taken = await classRef.firestore.runTransaction(async tx => {
       const lease = (await tx.get(classRef)).get(leaseField(field));
@@ -48,7 +50,8 @@ export async function withClassLease<T>(classRef: DocumentReference, field: Leas
       if (Date.now() > budget.deadline) {
         return "late";
       }
-      tx.update(classRef, leaseField(field), { holder, expiresAt: Date.now() + callTimeoutMs + FL_LEASE_MARGIN_MS });
+      takenAt = Date.now();
+      tx.update(classRef, leaseField(field), { holder, expiresAt: takenAt + callTimeoutMs + FL_LEASE_MARGIN_MS });
       return "taken";
     });
     if (taken === "taken") {
@@ -60,7 +63,7 @@ export async function withClassLease<T>(classRef: DocumentReference, field: Leas
     await sleep(LEASE_POLL_MS);
   }
   try {
-    return await call();
+    return await call(takenAt + callTimeoutMs);
   } finally {
     // A lease left behind expires on its own, so a failed release never costs the call its result.
     await releaseClassLease(classRef, field, holder).catch(e => {

@@ -569,6 +569,12 @@
       "indexes": []
     },
     {
+      "collectionGroup": "sessionCatalogs",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "answers_async",
       "fieldPath": "updated",
       "ttl": false,

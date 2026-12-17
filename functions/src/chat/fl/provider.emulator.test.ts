@@ -8,7 +8,8 @@ import { legacyConversation } from "../conversation";
 import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
-import { clearCatalogCache } from "./catalog";
+import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
+import { FL_CATALOG_TTL_MS } from "./constants";
 import {
   BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
 } from "./emulator-harness";
@@ -81,6 +82,69 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     const parent = (await o.parentRef.get()).data() as any;
     expect(parent.delivery).toBeUndefined();
     expect(parent.status).toBe("idle");
+  });
+
+  describe("a call that gets no answer", () => {
+    const routes = () => stub.requests.map(r => r.route);
+    beforeEach(() => {
+      jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it("reads the catalog a second time after a timeout and answers the turn", async () => {
+      const o = student().offering("130");
+      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      stub.script("catalog", { hang: true });
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(routes()).toEqual(["prepare", "catalog", "catalog", "chat"]);
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+    });
+
+    it("prepares a second time under the same key after a timeout and answers the turn", async () => {
+      const o = student().offering("131");
+      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      stub.script("prepare", { hang: true });
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      const prepares = stub.requests.filter(r => r.route === "prepare");
+      expect(prepares).toHaveLength(2);
+      expect(prepares[1].headers["idempotency-key"]).toBe(prepares[0].headers["idempotency-key"]);
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+    });
+
+    it("fails the turn as today when the second try times out too", async () => {
+      const o = student().offering("132");
+      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      stub.script("catalog", { hang: true }, { hang: true });
+
+      await expect(handleMessageCreate(await o.send("u1"), o.conversation, deps)).rejects.toMatchObject({
+        code: "PROVIDER_ERROR", message: expect.stringMatching(/\/catalog failed: AbortError$/),
+      });
+
+      expect(routes()).toEqual(["prepare", "catalog", "catalog"]);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+    });
+  });
+
+  it("reads a session's kept catalog on an instance with none cached, with no catalog call", async () => {
+    const { classRef, offering } = student();
+    const o = offering("133");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const sessionId = (await recordOf(classRef, o))?.sessionId as string;
+    const kept = (await classRef.collection(SESSION_CATALOGS).doc(sessionId).get()).data();
+    expect(JSON.parse(kept?.catalog).registry.activities).toEqual(expect.any(Array));
+    expect(kept?.expireAt.toMillis()).toBeGreaterThan(Date.now() + FL_CATALOG_TTL_MS - 60_000);
+    clearCatalogCache();
+    stub.requests.length = 0;
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
+    expect(await replies(o.messagesCol)).toHaveLength(2);
   });
 
   it("never calls ForeverLearning for an anonymous run or another provider's activity", async () => {

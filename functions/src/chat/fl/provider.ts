@@ -22,7 +22,7 @@ import { sessionRef } from "../session";
 import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
 import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
-import { ApCatalog, cachedCatalog, catalogPlace } from "./catalog";
+import { ApCatalog, catalogPlace, keptCatalog } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
@@ -205,9 +205,11 @@ export function createForeverLearningProvider({
   const shortBudget = (): LeaseBudget => ({ deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) });
   const queuePlaceOf = (unit: Omit<AttentionUnit, "docs">, assistant: AssistantEntry, sessionId: string): QueuePlace =>
     ({ activityId: unit.activityId, sessionId, entryId: assistant.id });
-  const catalogFor = (classRef: DocumentReference, userId: string, sessionId: string, budget = shortBudget()) =>
-    cachedCatalog(sessionId,
-      () => withClassLease(classRef, "lease", FL_REQUEST_TIMEOUT_MS, budget, () => client.catalog(userId, sessionId)));
+  // The session's catalog, whose read has the lease's time for a second try, ending by retryUntil.
+  const catalogFor = (classRef: DocumentReference, userId: string, sessionId: string, budget = shortBudget(),
+                      retryUntil = Infinity) =>
+    keptCatalog(classRef, sessionId, () => withClassLease(classRef, "lease", 2 * FL_REQUEST_TIMEOUT_MS, budget,
+      leaseEnd => client.catalog(userId, sessionId, { retryUntil: Math.min(leaseEnd, retryUntil) })));
 
   // The doc's activity's saved answers, as a restore read finds them.
   const restoreFor = async (place: DocPlace, unit: Omit<AttentionUnit, "docs">, doc: Record<string, any>,
@@ -250,9 +252,9 @@ export function createForeverLearningProvider({
     if (!assistant || !attentionOn(attentionSwitches(assistant, memoryKeySet))) {
       return undefined;
     }
-    return async sessionId => {
+    return async (sessionId, retryUntil) => {
       const first = await firstSignals(sessionId, unit, doc,
-        () => cachedCatalog(sessionId, () => client.catalog(userId, sessionId)));
+        () => keptCatalog(classRef, sessionId, () => client.catalog(userId, sessionId, { retryUntil })));
       if (!first) {
         return undefined;
       }
@@ -453,21 +455,24 @@ export function createForeverLearningProvider({
   // cannot get the lease, leaves the refusal unknown, so the student can resend the saved request;
   // any other answer is blocked. The check has a try at the lease even after the turn's waits have
   // run out, since a refusal can come late in a stream, and one that must end by `until` gets what is
-  // left, or no answer when nothing is.
+  // left, or no answer when nothing is. A check that got no answer is tried once more only when that ends
+  // by `limit`, the turn's.
   const refusal = async (classRef: DocumentReference, userId: string, recordKey: string, sessionId: string,
-                         budget: LeaseBudget, e: SessionRefused, until?: number): Promise<DeliveryFailure> => {
+                         budget: LeaseBudget, e: SessionRefused, limit: number, until?: number): Promise<DeliveryFailure> => {
     let status: SessionStatus;
     try {
-      status = await withClassLease<SessionStatus>(classRef, "lease", FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget), async () => {
-        if (until === undefined) {
-          return client.sessionStatus(userId, sessionId);
-        }
-        const left = Math.min(FL_REQUEST_TIMEOUT_MS, until - Date.now());
-        if (left <= 0) {
-          return "unanswered";
-        }
-        return client.sessionStatus(userId, sessionId, { timeoutMs: left });
-      });
+      status = await withClassLease<SessionStatus>(classRef, "lease", 2 * FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
+        async leaseEnd => {
+          const retryUntil = Math.min(leaseEnd, limit);
+          if (until === undefined) {
+            return client.sessionStatus(userId, sessionId, { retryUntil });
+          }
+          const left = Math.min(FL_REQUEST_TIMEOUT_MS, until - Date.now());
+          if (left <= 0) {
+            return "unanswered";
+          }
+          return client.sessionStatus(userId, sessionId, { timeoutMs: left, retryUntil });
+        });
     } catch (err) {
       status = "unanswered";
     }
@@ -499,7 +504,7 @@ export function createForeverLearningProvider({
   // buffer it starts from. An event turn's comes from its triggering log, and its interval is the
   // session's buffer with the unit's logs, ending with the observation.
   const buildBody = async (turn: ChatTurn, state: FlConversationState, userId: string, sessionId: string,
-                           classRef: DocumentReference, budget: LeaseBudget, until?: number) => {
+                           classRef: DocumentReference, budget: LeaseBudget, retryUntil: number, until?: number) => {
     const event = turn.event;
     const doc = turn.unit.docs[event ? turn.unit.docs.length - 1 : 0].data();
     const lessonId = resolveActivityUrl({
@@ -508,7 +513,7 @@ export function createForeverLearningProvider({
     const activity = await getActivityResource(lessonId,
       until === undefined ? {} : { timeoutMs: until - Date.now() });
     const page = findPage(activity, turn.pageKey);
-    const catalog = await catalogFor(classRef, userId, sessionId, budget);
+    const catalog = await catalogFor(classRef, userId, sessionId, budget, retryUntil);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
     const parts = interactiveParts(doc.interactive, page, place.place.page);
@@ -580,6 +585,8 @@ export function createForeverLearningProvider({
     const firstUpload = firstUploadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId);
     const started = Date.now();
     const limit = event ? turn.drainStartedAt + FL_EVENT_TURN_DEADLINE_MS : started + FL_TURN_BUDGET_MS;
+    // A second try of a call that got no answer leaves the chat its whole timeout before the limit.
+    const retryUntil = limit - FL_CHAT_TIMEOUT_MS;
     // An event turn's lease waits end a request's time before its limit, and every call it makes ends by it.
     const turnBudget = (): LeaseBudget =>
       event ? { deadline: Math.min(newBudget().deadline, limit - FL_REQUEST_TIMEOUT_MS) } : newBudget();
@@ -608,7 +615,7 @@ export function createForeverLearningProvider({
     // A refused session's status decides its failure, which keeps whether it was refused at the door.
     const refused = async (saved: Reservation, leaseBudget: LeaseBudget, e: SessionRefused) => {
       const failure = await refusal(classRef, userId, saved.recordKey ?? turnKey, saved.sessionId, leaseBudget, e,
-        event ? limit : undefined);
+        limit, event ? limit : undefined);
       failure.atDoor = e.atDoor;
       return failure;
     };
@@ -786,8 +793,9 @@ export function createForeverLearningProvider({
       }
       const openSession = (after.dropSession ? undefined : mine)
         ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload },
-          undefined, event ? limit : undefined);
-      const body = await buildBody(turn, built, userId, openSession, classRef, budget, event ? limit : undefined);
+          { endBy: event ? limit : undefined, retryUntil });
+      const body = await buildBody(turn, built, userId, openSession, classRef, budget, retryUntil,
+        event ? limit : undefined);
       const reserved = await reserve(ref, sourceIds,
         () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }), classRef);
       if (event && reserved.bodyJson === body.bodyJson) {
@@ -860,8 +868,9 @@ export function createForeverLearningProvider({
           // The lease waits leave the chat at least one request's time before the limit.
           leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
           const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
-            { current: true, retentionDays, firstUpload }, undefined, event ? limit : undefined);
-          const body = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, event ? limit : undefined);
+            { current: true, retentionDays, firstUpload }, { endBy: event ? limit : undefined, retryUntil });
+          const body = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, retryUntil,
+            event ? limit : undefined);
           saved = await replaceReservation(ref, sourceIds,
             { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }, classRef);
           if (event) {

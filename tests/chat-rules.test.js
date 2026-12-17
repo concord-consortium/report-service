@@ -1,7 +1,7 @@
 // Chat security rules against the Firestore emulator: the old per-page path (anonymous and learner
 // docs under chats/{key}/activities/{activityId}/pages/{pageId}), the learner path
 // (chats/{uid}/offerings/{offeringId}), and the backend-only docs (server/session, the learner class
-// doc and its attentionQueue, attentionBatches and attentionReceipts, config/chatAssistants,
+// doc and its attentionQueue, attentionBatches, attentionReceipts and sessionCatalogs, config/chatAssistants,
 // config/flStagingIdMap, chatWakes).
 //
 // Run from tests/ with:  npx firebase -c ../firebase.json emulators:exec --only firestore "npm test"
@@ -526,10 +526,10 @@ describe("chat rules: learner path reads and backend-only docs", () => {
     await firebase.assertFails(learner.firestore().doc(classDoc).set({ learnerId: "ap-2" }));
   });
 
-  it("DENIES the owner reading or writing the class doc's Attention queue, saved batch and receipts", async () => {
+  it("DENIES the owner reading or writing the class doc's Attention queue, saved batch, receipts and kept catalogs", async () => {
     const classDoc = `sources/example.com/chats/${LEARNER_UID}/classes/ctx-1`;
     for (const path of [`${classDoc}/attentionQueue/s1:l1`, `${classDoc}/attentionBatches/b1`,
-      `${classDoc}/attentionReceipts/b1`]) {
+      `${classDoc}/attentionReceipts/b1`, `${classDoc}/sessionCatalogs/s1`]) {
       await adminDb().doc(path).set({ sessionId: "s1" });
       await firebase.assertFails(learner.firestore().doc(path).get());
       await firebase.assertFails(learner.firestore().doc(path).set({ sessionId: "s2" }));
