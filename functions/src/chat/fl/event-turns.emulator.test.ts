@@ -228,6 +228,20 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       .toEqual(["l1", "l2", "e1", "opportunity-e1"]);
   });
 
+  it("sends no log of an activity whose session could not be prepared with another activity's turn", async () => {
+    const o = student().offering("312");
+    const { deps } = depsFor(events);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const onB = { activityId: 14385, pageId: 164327, pageVisitId: "pv-164327" };
+    stub.script("prepare", { json: "synthetic/refusal-503-unavailable.json", status: 503 });
+
+    await handleMessageCreate(await o.sendLog("l1", onB), o.conversation, deps);
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect(bodyOf(chats()[1]).context.between_turn_activity.events).toEqual([]);
+  });
+
   // The first event turn on activity 14385's session, whose drain dies after saving its request and
   // before sending it: the next drain resends the saved body, and the next typed turn sends none of the
   // unit's logs again.

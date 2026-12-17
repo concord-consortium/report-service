@@ -54,6 +54,8 @@ export type ActivityBuffer = BufferFields & (NoFoldOverflow | FoldOverflow);
 interface BufferFields {
   // the activity session the events were collected in
   sessionId?: string;
+  // the activity record a buffer of no session was collected in, until its session takes it
+  recordKey?: string;
   captureEpoch: string;
   // the last revision ForeverLearning accepted for this epoch
   acceptedRevision: number;
@@ -83,8 +85,8 @@ export interface AcceptedActivity {
   to_revision: string;
 }
 
-export const newBuffer = (sessionId?: string): ActivityBuffer => ({
-  ...(sessionId ? { sessionId } : {}),
+export const newBuffer = (sessionId?: string, recordKey?: string): ActivityBuffer => ({
+  ...(sessionId ? { sessionId } : recordKey ? { recordKey } : {}),
   captureEpoch: randomUUID(), acceptedRevision: 0, nextCursor: 1, coalesced: 0, entries: [], folded: [],
 });
 
@@ -101,12 +103,29 @@ export function bufferOf(state: { buffer?: ActivityBuffer; interval?: unknown })
   return newBuffer();
 }
 
-// The buffer when it belongs to sessionId, or belongs to no session yet; else a new epoch for sessionId.
-export function forSession(buffer: ActivityBuffer, sessionId: string): ActivityBuffer {
+const sameActivity = (buffer: ActivityBuffer, recordKey: string) =>
+  buffer.recordKey === undefined || buffer.recordKey === recordKey;
+
+// The buffer when it belongs to sessionId, or to no session yet and no other activity record; else a new
+// epoch for sessionId.
+export function forSession(buffer: ActivityBuffer, sessionId: string, recordKey: string): ActivityBuffer {
   if (buffer.sessionId === sessionId) {
     return buffer;
   }
-  return buffer.sessionId === undefined ? { ...buffer, sessionId } : newBuffer(sessionId);
+  if (buffer.sessionId === undefined && sameActivity(buffer, recordKey)) {
+    const { recordKey: _held, ...rest } = buffer;
+    return { ...rest, sessionId } as ActivityBuffer;
+  }
+  return newBuffer(sessionId);
+}
+
+// The buffer for logs of an activity with no session: the buffer when it belongs to no session and no other
+// activity record, else a new one for recordKey.
+export function forUnprepared(buffer: ActivityBuffer, recordKey: string): ActivityBuffer {
+  if (buffer.sessionId === undefined && sameActivity(buffer, recordKey)) {
+    return { ...buffer, recordKey };
+  }
+  return newBuffer(undefined, recordKey);
 }
 
 export const eventId = (docId: string) => docId.length <= MAX_EVENT_ID

@@ -32,7 +32,7 @@ import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed, unread
 import { checkFromRequest, claimCheck, eventChecksOf, outcomeOpen, recordCheck, runCheck } from "./event-recovery";
 import {
   ActivityBuffer, acceptInterval, addLogs, betweenTurnActivity, bufferOf, eventInterval, fitToBytes, forSession,
-  newBuffer, sentBuffer,
+  forUnprepared, sentBuffer,
 } from "./activity-buffer";
 import { LeaseBudget, newLeaseBudget, oneMoreTry, withClassLease } from "./lease";
 import { buildContext, placeIds, turnPlace } from "./packet";
@@ -523,7 +523,7 @@ export function createForeverLearningProvider({
     const between = (buffer: ActivityBuffer) => event
       ? eventInterval(buffer, completenessFlags(doc), acceptedLogs, cursor => opportunityObservedEvent(event, cursor))
       : betweenTurnActivity(buffer);
-    const session = forSession(state.buffer, sessionId);
+    const session = forSession(state.buffer, sessionId, recordKeyOf(turn.owner, turn.activityId));
     const start = event ? addLogs(session, logDocsOf(turn)) : session;
     const { context } = fitToBytes(start, buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
@@ -897,7 +897,7 @@ export function createForeverLearningProvider({
       await unmarkTutorRequest(classRef, recordKey, sessionId, reservation.key);
       return {
         reply: null,
-        state: { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId), receipt.accepted_activity) },
+        state: { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId, recordKey), receipt.accepted_activity) },
         serverDocs: { request: null },
       };
     }
@@ -934,7 +934,7 @@ export function createForeverLearningProvider({
     if (collected.sessionEnded) {
       await markActivitySessionClosed(classRef, recordKey, sessionId);
     }
-    const nextState = { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId), accepted) };
+    const nextState = { ...sent, sessions, buffer: acceptInterval(forSession(sent.buffer, sessionId, recordKey), accepted) };
     if (event && packet.disposition === "no_reply") {
       return { reply: null, state: nextState, serverDocs: { request: null } };
     }
@@ -967,11 +967,10 @@ export function createForeverLearningProvider({
         throw askedAfter.dropSession ? withTurnState(e, keptState(askedAfter, turnKey)) : e;
       }
     }
-    // Logs of an activity with no session yet go in a buffer of no session, which the activity's first
-    // session takes, never in another activity's session's buffer.
+    // Logs of an activity with no session yet go in a buffer of no session kept for that activity, which
+    // its first session takes, never in another activity's buffer.
     const held = classFlStateOf(await classRef.get()).activities?.[turnKey];
-    const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId)
-      : state.buffer.sessionId === undefined ? state.buffer : newBuffer();
+    const buffer = held?.sessionId ? forSession(state.buffer, held.sessionId, turnKey) : forUnprepared(state.buffer, turnKey);
     const withLogs = addLogs(buffer, logDocsOf(turn));
     if (!turn.event) {
       return { reply: null, state: { ...state, buffer: withLogs } };

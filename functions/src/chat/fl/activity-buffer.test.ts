@@ -1,7 +1,7 @@
 import { flattenContext } from "../interactive-context";
 import {
   AcceptedActivity, ActivityBuffer, BufferedEvent, MAX_EVENTS, NO_OBSERVATION, acceptInterval, addLogs, betweenTurnActivity,
-  bufferOf, eventInterval, sentBuffer, fitToBytes, foldOne, forSession, newBuffer,
+  bufferOf, eventInterval, sentBuffer, fitToBytes, foldOne, forSession, forUnprepared, newBuffer,
 } from "./activity-buffer";
 import { contextFixture } from "./test-activity";
 import { MAX_CONTEXT_BYTES, validateContext } from "./validate";
@@ -212,9 +212,9 @@ describe("sentBuffer", () => {
       event_id: "opportunity", observation_cursor: cursor, name: "APOpportunityObserved", actor: "system",
       occurred_at: AT.toISOString(), run_id: null, details: {},
     });
-    const built = addLogs(forSession(other, "s1"), unit);
+    const built = addLogs(forSession(other, "s1", "k"), unit);
     const sent = eventInterval(built, NO_OBSERVATION, new Set(), observation);
-    const again = addLogs(forSession(other, "s1"), unit);
+    const again = addLogs(forSession(other, "s1", "k"), unit);
     const kept = { ...again, nextCursor: again.nextCursor + 1 };
     expect(kept.captureEpoch).not.toBe(sent.capture_epoch);
 
@@ -235,11 +235,30 @@ describe("sentBuffer", () => {
 describe("forSession", () => {
   it("keeps the buffer of the same session, adopts one of no session, and starts a new epoch for another", () => {
     const buffer = addLogs(newBuffer("s1"), logs(2));
-    expect(forSession(buffer, "s1")).toBe(buffer);
-    expect(forSession({ ...buffer, sessionId: undefined }, "s2")).toMatchObject({ sessionId: "s2", captureEpoch: buffer.captureEpoch });
-    const other = forSession(buffer, "s2");
+    expect(forSession(buffer, "s1", "k")).toBe(buffer);
+    expect(forSession({ ...buffer, sessionId: undefined }, "s2", "k")).toMatchObject({ sessionId: "s2", captureEpoch: buffer.captureEpoch });
+    const other = forSession(buffer, "s2", "k");
     expect(other).toMatchObject({ sessionId: "s2", acceptedRevision: 0, nextCursor: 1, entries: [] });
     expect(other.captureEpoch).not.toBe(buffer.captureEpoch);
+  });
+
+  it("adopts a buffer of no session only for the activity record it was collected in", () => {
+    const unprepared = addLogs(forUnprepared(newBuffer(), "a"), logs(2));
+    const adopted = forSession(unprepared, "s1", "a");
+    expect(adopted).toMatchObject({ sessionId: "s1", captureEpoch: unprepared.captureEpoch, entries: unprepared.entries });
+    expect(adopted.recordKey).toBeUndefined();
+    const other = forSession(unprepared, "s1", "b");
+    expect(other).toMatchObject({ sessionId: "s1", entries: [] });
+    expect(other.captureEpoch).not.toBe(unprepared.captureEpoch);
+  });
+});
+
+describe("forUnprepared", () => {
+  it("keeps a buffer of no session for its own activity record and starts a new one for another", () => {
+    const unprepared = addLogs(forUnprepared(newBuffer(), "a"), logs(2));
+    expect(forUnprepared(unprepared, "a")).toEqual(unprepared);
+    expect(forUnprepared(unprepared, "b")).toMatchObject({ recordKey: "b", entries: [] });
+    expect(forUnprepared(addLogs(newBuffer("s1"), logs(1)), "a")).toMatchObject({ recordKey: "a", entries: [] });
   });
 });
 
