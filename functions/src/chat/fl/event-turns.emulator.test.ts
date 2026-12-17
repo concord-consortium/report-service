@@ -516,6 +516,28 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
       return { ...deps, providers: () => createProviderRegistry({ foreverlearning: () => late }) };
     };
 
+    it("prepares no session for an event log with less than a request's time left of its drain", async () => {
+      const o = student().offering("337");
+      const { deps, provider } = depsFor(events);
+      const late: TutorProvider = {
+        ...provider,
+        switchActivity: doc => provider.switchActivity!({
+          ...doc, drainStartedAt: doc.drainStartedAt - (FL_EVENT_TURN_DEADLINE_MS - 4_000),
+        }),
+        processTurn: turn => provider.processTurn({
+          ...turn, drainStartedAt: turn.drainStartedAt - (FL_EVENT_TURN_DEADLINE_MS - 4_000),
+        }),
+      };
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation,
+        { ...deps, providers: () => createProviderRegistry({ foreverlearning: () => late }) });
+
+      expect(routes()).not.toContain("prepare");
+      expect(chats()).toHaveLength(0);
+      warn.mockRestore();
+    });
+
     it("ends a chat with no answer by the limit, and sends it no more", async () => {
       const o = student().offering("335");
       stub.script("chat", { hang: true });

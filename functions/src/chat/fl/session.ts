@@ -172,16 +172,21 @@ async function dropClose(classRef: DocumentReference, sessionId: string): Promis
   });
 }
 
+// The longest a first upload, or a re-read of saved answers, takes: an activity fetch and a catalog call.
+export const FIRST_UPLOAD_MS = FETCH_TIMEOUT_MS + FL_REQUEST_TIMEOUT_MS;
+
 // The activity's open session, prepared when it has none. Preparation runs under the class lease with
 // the record's saved key, so a prepare that timed out is answered with the same session next time, and
 // a refused key is deleted before anyone else can send it. A preparation limit discards the learner's
 // oldest unused session and prepares once more, and a session prepared closed is prepared again under
 // a new key; a replaced session gets a close.
-// `callDeadline` bounds the discard and second prepare at the limit: a turn's lease deadline, or none
-// for a preparation no student waits on, whose lease already covers every call.
+// `callDeadline` bounds the discard and second prepare at the limit: a turn's lease deadline, or the
+// drain's for a preparation no student waits on. `endBy` is when every
+// call must have ended: no prepare starts without a request's time left, and a first upload without the
+// time of its activity fetch and catalog call is left to the unit's commit.
 export async function openActivitySession(classRef: DocumentReference, client: FlClient, userId: string,
                                           recordKey: string, budget: LeaseBudget, openness: Openness,
-                                          callDeadline = budget.deadline): Promise<string> {
+                                          callDeadline = budget.deadline, endBy = Infinity): Promise<string> {
   const db = classRef.firestore;
   const first = classFlStateOf(await classRef.get());
   const known = first.activities?.[recordKey];
@@ -210,6 +215,9 @@ export async function openActivitySession(classRef: DocumentReference, client: F
         return open.sessionId;
       }
       const key = open.key as string;
+      if (endBy - Date.now() < FL_REQUEST_TIMEOUT_MS) {
+        throw new FlRequestError("no time left to prepare a ForeverLearning session");
+      }
       let prepared: Prepared;
       try {
         prepared = await client.prepare(userId, key, SESSION_SETUP);
@@ -236,7 +244,11 @@ export async function openActivitySession(classRef: DocumentReference, client: F
         retriedClosed = true;
         continue;
       }
-      const firstUpload = openness.firstUpload && await openness.firstUpload(prepared.sessionId).catch(e => {
+      const uploadFits = endBy - Date.now() >= FIRST_UPLOAD_MS;
+      if (openness.firstUpload && !uploadFits) {
+        console.warn(`[fl] first upload of session ${prepared.sessionId} left to the unit's commit: no time left`);
+      }
+      const firstUpload = uploadFits && openness.firstUpload && await openness.firstUpload(prepared.sessionId).catch(e => {
         console.warn(`[fl] first upload of session ${prepared.sessionId} left to the unit's commit: ${e?.message ?? e}`);
         return undefined;
       });

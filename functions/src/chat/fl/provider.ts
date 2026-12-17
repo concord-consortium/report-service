@@ -777,7 +777,8 @@ export function createForeverLearningProvider({
         after.dropSession = true;
       }
       const openSession = (after.dropSession ? undefined : mine)
-        ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload });
+        ?? await openActivitySession(classRef, client, userId, turnKey, budget, { current: true, retentionDays, firstUpload },
+          undefined, event ? limit : undefined);
       const body = await buildBody(turn, built, userId, openSession, classRef, budget, event ? limit : undefined);
       const reserved = await reserve(ref, sourceIds,
         () => ({ sessionId: openSession, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }), classRef);
@@ -851,7 +852,7 @@ export function createForeverLearningProvider({
           // The lease waits leave the chat at least one request's time before the limit.
           leaseBudget = { deadline: limit - FL_REQUEST_TIMEOUT_MS };
           const fresh = await openActivitySession(classRef, client, userId, turnKey, leaseBudget,
-            { current: true, retentionDays, firstUpload });
+            { current: true, retentionDays, firstUpload }, undefined, event ? limit : undefined);
           const body = await buildBody(turn, built, userId, fresh, classRef, leaseBudget, event ? limit : undefined);
           saved = await replaceReservation(ref, sourceIds,
             { sessionId: fresh, recordKey: turnKey, key: randomUUID(), bodyJson: body.bodyJson }, classRef);
@@ -1064,7 +1065,7 @@ export function createForeverLearningProvider({
 
   // A log or answer whose session cannot be prepared now is left for a later doc to try again, waiting
   // for the lease no longer than one request takes; a user or interactive doc's turn prepares its own.
-  const switchActivity = async ({ conversation, owner, doc, learnerId, routed, assistant }: ActivityDoc) => {
+  const switchActivity = async ({ conversation, owner, doc, learnerId, routed, assistant, drainStartedAt }: ActivityDoc) => {
     const kind = doc.get("kind");
     const activityId = String(doc.get("activityId"));
     const recordKey = recordKeyOf(owner, activityId);
@@ -1082,7 +1083,7 @@ export function createForeverLearningProvider({
         reread: routed ? rereadFor(classRef, attentionAt, doc.data(), learnerId) : undefined,
         pageId: String(doc.get("pageId")),
         kind, activityId, client, userId: learnerId, retentionDays, routed: prepares && !recent,
-        budget: turnDoc ? newBudget() : shortBudget(),
+        budget: turnDoc ? newBudget() : shortBudget(), deadline: drainStartedAt + FL_EVENT_TURN_DEADLINE_MS,
       });
     } catch (e: any) {
       if (turnDoc) {

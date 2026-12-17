@@ -364,7 +364,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     for (const doc of docs) {
       await asProviderError(() => switcher.switchActivity!({
         conversation, owner, doc, learnerId: learnerDoc.learnerId, routed: switcher === routed,
-        assistant: switcher === routed ? assistant : undefined,
+        assistant: switcher === routed ? assistant : undefined, drainStartedAt: startedAt,
       }));
     }
     // The switch writes the session doc, and the turn's state must start from what it wrote.

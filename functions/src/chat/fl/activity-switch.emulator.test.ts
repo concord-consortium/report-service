@@ -11,7 +11,8 @@ import { SwitchInput, activitySwitch } from "./activity-switch";
 import { createFlClient } from "./client";
 import { FIXTURES, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { newLeaseBudget } from "./lease";
-import { classFlStateOf } from "./session";
+import { FL_REQUEST_TIMEOUT_MS } from "./constants";
+import { FIRST_UPLOAD_MS, classFlStateOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -431,7 +432,7 @@ describeEmu("moving between activities [emulator]", () => {
         ...extra,
         classRef, sessionDocRef: o.parentRef.collection("server").doc("session"), owner: o.owner, kind,
         activityId: String(activityId), pageId: extra.pageId ?? "1", userId: "ap-1", budget: newLeaseBudget(),
-        retentionDays: 30, routed,
+        retentionDays: 30, routed, deadline: extra.deadline ?? Infinity,
         client: createFlClient({ baseUrl: stub.url, assignmentId: "asg_test", apiKey: "key_test" }),
       });
     const seeded = async (offeringId: string, current?: number, activities: Record<string, unknown> = {}) => {
@@ -453,6 +454,16 @@ describeEmu("moving between activities [emulator]", () => {
       };
       beforeEach(() => {
         rereads.length = 0;
+      });
+
+      it("does not run without the time of an activity fetch and a catalog call left", async () => {
+        const { o, classRef } = await seeded("325", A, { [`325:${A}`]: stale() });
+
+        await switchFor(o, classRef, "log", A, true,
+          { pageId: "8", reread: reread(), deadline: Date.now() + FIRST_UPLOAD_MS - 1_000 });
+
+        expect(rereads).toEqual([]);
+        expect((await recordOf(classRef, o, A))?.restoredAt).toBeUndefined();
       });
 
       it("runs for a log from another page and counts the stored answers' age from it", async () => {
@@ -559,6 +570,32 @@ describeEmu("moving between activities [emulator]", () => {
 
       expect(routes()).toEqual(["prepare"]);
       expect((await recordOf(classRef, o, A))?.sessionId).toEqual(expect.any(String));
+    });
+
+    it("prepares nothing for a log with less than a request's time left, while still recording the move", async () => {
+      const { o, classRef } = await seeded("326", A);
+
+      await expect(switchFor(o, classRef, "log", B, true, { deadline: Date.now() + FL_REQUEST_TIMEOUT_MS - 1_000 }))
+        .rejects.toThrow("no time left");
+
+      expect(routes()).toEqual([]);
+      expect(await currentOf(o)).toBe(String(B));
+      expect((await recordOf(classRef, o, B))?.sessionId).toBeUndefined();
+    });
+
+    it("prepares a session but leaves its first upload to the unit's commit without the time for it", async () => {
+      const { o, classRef } = await seeded("327", A);
+      const firstUpload = jest.fn();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      await switchFor(o, classRef, "log", B, true, { firstUpload, deadline: Date.now() + FIRST_UPLOAD_MS - 1_000 });
+
+      expect(routes()).toEqual(["prepare"]);
+      expect(firstUpload).not.toHaveBeenCalled();
+      const record = await recordOf(classRef, o, B);
+      expect(record?.sessionId).toEqual(expect.any(String));
+      expect(record?.firstUploadAt).toBeUndefined();
+      warn.mockRestore();
     });
 
     it("prepares nothing for a log routed elsewhere, while still recording the move", async () => {

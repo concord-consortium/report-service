@@ -3,7 +3,8 @@ import * as admin from "firebase-admin";
 import { FlClient } from "./client";
 import { LeaseBudget } from "./lease";
 import {
-  FirstUpload, addClose, classFlStateOf, flPath, isOpen, isStale, needsClose, openActivitySession, recordKeyOf,
+  FIRST_UPLOAD_MS, FirstUpload, addClose, classFlStateOf, flPath, isOpen, isStale, needsClose, openActivitySession,
+  recordKeyOf,
 } from "./session";
 
 type DocumentReference = admin.firestore.DocumentReference;
@@ -19,6 +20,8 @@ export interface SwitchInput {
   client: FlClient;
   userId: string;
   budget: LeaseBudget;
+  // when every call the switch makes must have ended
+  deadline: number;
   retentionDays: number;
   // false when nothing may be prepared for the doc (it is routed elsewhere, or its preparation failed too
   // recently): the move is still recorded
@@ -38,7 +41,8 @@ export interface SwitchInput {
 // tutor request does so itself.
 export async function activitySwitch(input: SwitchInput): Promise<void> {
   const {
-    classRef, sessionDocRef, owner, kind, activityId, pageId, client, userId, budget, retentionDays, routed, firstUpload,
+    classRef, sessionDocRef, owner, kind, activityId, pageId, client, userId, budget, deadline, retentionDays, routed,
+    firstUpload,
   } = input;
   const recordKey = recordKeyOf(owner, activityId);
   const { prepare, reread } = await classRef.firestore.runTransaction(async tx => {
@@ -87,9 +91,9 @@ export async function activitySwitch(input: SwitchInput): Promise<void> {
   });
   if (prepare) {
     await openActivitySession(classRef, client, userId, recordKey, budget, { current: true, retentionDays, firstUpload },
-      Infinity);
+      deadline, deadline);
   }
-  if (reread && input.reread) {
+  if (reread && input.reread && deadline - Date.now() >= FIRST_UPLOAD_MS) {
     await rereadAnswers(classRef, recordKey, reread, retentionDays, input.reread);
   }
 }

@@ -202,6 +202,8 @@ export interface ActivityDoc {
   routed: boolean;
   // the doc's assistant entry, when routed
   assistant?: AssistantEntry | null;
+  // when the drain started, as atIdle's startedAt
+  drainStartedAt: number;
 }
 
 export interface IdleInput {
