@@ -210,22 +210,31 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(await queueOf(s)).toHaveLength(1);
   });
 
-  it.each<[string, any]>([
-    ["no answer", { hang: true }],
-    ["408", { body: {}, status: 408 }],
-    ["425", { body: {}, status: 425 }],
-    ["a success with no receipt", { body: {}, status: 200 }],
-    ["409 REQUEST_IN_PROGRESS", { body: { code: "REQUEST_IN_PROGRESS" }, status: 409 }],
-    ["409 DEVELOPER_REQUEST_IN_PROGRESS", { body: { code: "DEVELOPER_REQUEST_IN_PROGRESS" }, status: 409 }],
-    ["409 DEVELOPER_MEMORY_CONFLICT", { body: { code: "DEVELOPER_MEMORY_CONFLICT" }, status: 409 }],
-  ])("keeps the batch unchanged after %s", async (_name, answer) => {
+  it.each<[string, any, string]>([
+    ["no answer", { hang: true }, "kept: ForeverLearning /v1/attention/events failed: AbortError"],
+    ["408", { body: {}, status: 408 }, "kept: 408 "],
+    ["425", { body: {}, status: 425 }, "kept: 425 "],
+    ["a 503", { body: { code: "UNAVAILABLE" }, status: 503 }, "kept: 503 UNAVAILABLE"],
+    ["a success with no receipt", { body: {}, status: 200 }, "kept: 200 "],
+    ["409 REQUEST_IN_PROGRESS", { body: { code: "REQUEST_IN_PROGRESS" }, status: 409 }, "kept: 409 REQUEST_IN_PROGRESS"],
+    ["409 DEVELOPER_REQUEST_IN_PROGRESS", { body: { code: "DEVELOPER_REQUEST_IN_PROGRESS" }, status: 409 },
+      "kept: 409 DEVELOPER_REQUEST_IN_PROGRESS"],
+    ["409 DEVELOPER_MEMORY_CONFLICT", { body: { code: "DEVELOPER_MEMORY_CONFLICT" }, status: 409 },
+      "kept: 409 DEVELOPER_MEMORY_CONFLICT"],
+  ])("keeps the batch unchanged after %s, and logs why", async (_name, answer, why) => {
     const { s, sessionId, o } = await started("705");
     await queueAnswers(s, o, sessionId, ["one"]);
     stub.script("attention", answer);
+    const warns = jest.spyOn(console, "warn").mockImplementation(() => undefined);
 
     expect(await upload(s)).toBe("sent");
     later();
     expect(await upload(s)).toBe("sent");
+
+    const kept = warns.mock.calls.map(c => String(c[0])).filter(m => /^\[fl\] Attention batch \S+ kept: /.test(m));
+    warns.mockRestore();
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toContain(why);
 
     expect(uploads()[2].body).toBe(uploads()[1].body);
     expect(uploads()[2].headers["idempotency-key"]).toBe(uploads()[1].headers["idempotency-key"]);

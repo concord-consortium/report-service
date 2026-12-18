@@ -196,6 +196,9 @@ const errorCode = (answer: UploadAnswer): string | undefined => answer.body?.cod
 const isReceipt = (answer: UploadAnswer) =>
   answer.status >= 200 && answer.status < 300 && typeof answer.body?.accepted === "number";
 const KEEP_409 = ["DEVELOPER_REQUEST_IN_PROGRESS", "REQUEST_IN_PROGRESS", "DEVELOPER_MEMORY_CONFLICT"];
+const keepsBatch = (status: number, code: unknown) =>
+  status === 408 || status === 425 || status >= 500 || (status >= 200 && status < 300)
+  || (status === 409 && KEEP_409.includes(String(code)));
 
 // The record of the batch's session, with its key, or undefined once the session is gone.
 function recordOf(snap: DocumentSnapshot, sessionId: string): [string, ActivitySession] | undefined {
@@ -336,6 +339,9 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
       flPath("attention", "refused"), true);
   };
   const refusal = { value: false };
+  if (!isReceipt(answer) && keepsBatch(answer.status, code)) {
+    console.warn(`[fl] Attention batch ${batch.batchId} kept: ${answer.status} ${code ?? ""}`);
+  }
   await classRef.firestore.runTransaction(async tx => {
     refusal.value = false;
     const snap = await tx.get(classRef);
@@ -346,8 +352,7 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
       return;
     }
     const status = answer.status;
-    if (status === 408 || status === 425 || status >= 500 || (status >= 200 && status < 300)
-        || (status === 409 && KEEP_409.includes(String(code)))) {
+    if (keepsBatch(status, code)) {
       return;
     }
     if (status === 429) {
