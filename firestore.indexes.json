@@ -575,6 +575,12 @@
       "indexes": []
     },
     {
+      "collectionGroup": "sessionCatalogs",
+      "fieldPath": "catalog",
+      "ttl": false,
+      "indexes": []
+    },
+    {
       "collectionGroup": "answers_async",
       "fieldPath": "updated",
       "ttl": false,
