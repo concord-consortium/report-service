@@ -263,15 +263,22 @@ describeEmu("Attention uploads [emulator]", () => {
   it.each<[string, any]>([
     ["409 REQUEST_FAILED", { body: { code: "REQUEST_FAILED" }, status: 409 }],
     ["422 IDEMPOTENCY_KEY_REUSED", { body: { code: "IDEMPOTENCY_KEY_REUSED" }, status: 422 }],
-  ])("sends the same batch under a new key after %s, and after five new keys refuses, then offers a new one", async (_n, failed) => {
+  ])("sends the same batch under a new key after %s, and after five new keys refuses, then offers a new one", async (name, failed) => {
     const { s, sessionId, o } = await started("707");
     await queueAnswers(s, o, sessionId, ["one"]);
     stub.script("attention", failed, failed, failed, failed, failed, failed);
+    const warns = jest.spyOn(console, "warn").mockImplementation(() => undefined);
 
     for (let i = 0; i < 6; i++) {
       await upload(s);
       later();
     }
+
+    const logged = warns.mock.calls.map(c => String(c[0])).filter(m => /^\[fl\] Attention batch /.test(m));
+    warns.mockRestore();
+    expect(logged.map(m => m.replace(/^\[fl\] Attention batch \S+ /, ""))).toEqual([
+      ...Array(5).fill(`gets a new key: ${name}`), `refused after 5 new keys: ${name}`,
+    ]);
 
     const keys = uploads().slice(1).map(r => r.headers["idempotency-key"]);
     expect(new Set(keys).size).toBe(6);

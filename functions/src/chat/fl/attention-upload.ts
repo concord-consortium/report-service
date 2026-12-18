@@ -199,6 +199,8 @@ const KEEP_409 = ["DEVELOPER_REQUEST_IN_PROGRESS", "REQUEST_IN_PROGRESS", "DEVEL
 const keepsBatch = (status: number, code: unknown) =>
   status === 408 || status === 425 || status >= 500 || (status >= 200 && status < 300)
   || (status === 409 && KEEP_409.includes(String(code)));
+const needsNewKey = (status: number, code: unknown) =>
+  (status === 409 && code === "REQUEST_FAILED") || (status === 422 && code === "IDEMPOTENCY_KEY_REUSED");
 
 // The record of the batch's session, with its key, or undefined once the session is gone.
 function recordOf(snap: DocumentSnapshot, sessionId: string): [string, ActivitySession] | undefined {
@@ -342,6 +344,10 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
   if (!isReceipt(answer) && keepsBatch(answer.status, code)) {
     console.warn(`[fl] Attention batch ${batch.batchId} kept: ${answer.status} ${code ?? ""}`);
   }
+  if (needsNewKey(answer.status, code)) {
+    const outcome = batch.keysUsed - 1 >= MAX_NEW_KEYS ? `refused after ${MAX_NEW_KEYS} new keys` : "gets a new key";
+    console.warn(`[fl] Attention batch ${batch.batchId} ${outcome}: ${answer.status} ${code}`);
+  }
   await classRef.firestore.runTransaction(async tx => {
     refusal.value = false;
     const snap = await tx.get(classRef);
@@ -361,7 +367,7 @@ async function applyAnswer(classRef: DocumentReference, batch: SavedBatch, answe
         flPath("attention", "refused"), FieldValue.delete());
       return;
     }
-    if ((status === 409 && code === "REQUEST_FAILED") || (status === 422 && code === "IDEMPOTENCY_KEY_REUSED")) {
+    if (needsNewKey(status, code)) {
       const nextKey = `${batch.batchId}:k${Number(/:k(\d+)$/.exec(batch.key)?.[1] ?? batch.keysUsed) + 1}`;
       if (batch.keysUsed - 1 >= MAX_NEW_KEYS) {
         refuse(tx);
