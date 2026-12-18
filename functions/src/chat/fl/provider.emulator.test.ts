@@ -9,7 +9,7 @@ import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
-import { FL_CATALOG_TTL_MS } from "./constants";
+import { FL_CATALOG_TTL_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
 import {
   BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
 } from "./emulator-harness";
@@ -92,9 +92,9 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     });
     afterEach(() => jest.restoreAllMocks());
 
-    it("reads the catalog a second time after a timeout and answers the turn", async () => {
+    it("reads the catalog a second time after a timeout of the production length and answers the turn", async () => {
       const o = student().offering("130");
-      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      const { deps } = depsFor({ requestTimeoutMs: FL_REQUEST_TIMEOUT_MS });
       stub.script("catalog", { hang: true });
 
       await handleMessageCreate(await o.send("u1"), o.conversation, deps);
@@ -450,6 +450,22 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state, code });
     expect((await recordOf(classRef, o))?.closed).toBeUndefined();
+  });
+
+  it("checks a refused session's status a second time after a timeout of the production length", async () => {
+    const { classRef, offering } = student();
+    const o = offering("114c");
+    const { deps } = depsFor({ requestTimeoutMs: FL_REQUEST_TIMEOUT_MS });
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    stub.requests.length = 0;
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
+    stub.script("status", { hang: true }, { json: "probes/status-closed.json" });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["chat", "status", "status"]);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
   });
 
   it("records a refusal as unknown when its status check cannot get the class lease", async () => {

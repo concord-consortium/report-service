@@ -5,6 +5,9 @@ export const FL_API_VERSION = "2026-12-01";
 export const AP_REPLY_TIMEOUT_MS = 75_000;
 export const FL_CHAT_TIMEOUT_MS = 50_000;
 export const FL_REQUEST_TIMEOUT_MS = 5_000;
+// A lease's time for a call that may be tried twice: both tries, and the time to start each after
+// the lease is taken.
+export const FL_RETRIED_CALL_MS = 2 * FL_REQUEST_TIMEOUT_MS + 1_000;
 // A delivery call that errors or times out is made again, identically, up to this many calls in all,
 // this long apart.
 export const FL_DELIVERY_ATTEMPTS = 3;

@@ -26,7 +26,7 @@ import { ApCatalog, catalogPlace, keptCatalog } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
-  FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_TURN_BUDGET_MS,
+  FL_IN_PROGRESS_RETRY_MS, FL_PREPARE_RETRY_MS, FL_REQUEST_TIMEOUT_MS, FL_RETRIED_CALL_MS, FL_TURN_BUDGET_MS,
 } from "./constants";
 import { DeliveryFailure, RequestInProgress, SessionRefused, unconfirmed, unreadableReply } from "./errors";
 import { checkFromRequest, claimCheck, eventChecksOf, outcomeOpen, recordCheck, runCheck } from "./event-recovery";
@@ -208,7 +208,7 @@ export function createForeverLearningProvider({
   // The session's catalog, whose read has the lease's time for a second try, ending by retryUntil.
   const catalogFor = (classRef: DocumentReference, userId: string, sessionId: string, budget = shortBudget(),
                       retryUntil = Infinity) =>
-    keptCatalog(classRef, sessionId, () => withClassLease(classRef, "lease", 2 * FL_REQUEST_TIMEOUT_MS, budget,
+    keptCatalog(classRef, sessionId, () => withClassLease(classRef, "lease", FL_RETRIED_CALL_MS, budget,
       leaseEnd => client.catalog(userId, sessionId, { retryUntil: Math.min(leaseEnd, retryUntil) })));
 
   // The doc's activity's saved answers, as a restore read finds them.
@@ -461,7 +461,7 @@ export function createForeverLearningProvider({
                          budget: LeaseBudget, e: SessionRefused, limit: number, until?: number): Promise<DeliveryFailure> => {
     let status: SessionStatus;
     try {
-      status = await withClassLease<SessionStatus>(classRef, "lease", 2 * FL_REQUEST_TIMEOUT_MS, oneMoreTry(budget),
+      status = await withClassLease<SessionStatus>(classRef, "lease", FL_RETRIED_CALL_MS, oneMoreTry(budget),
         async leaseEnd => {
           const retryUntil = Math.min(leaseEnd, limit);
           if (until === undefined) {
