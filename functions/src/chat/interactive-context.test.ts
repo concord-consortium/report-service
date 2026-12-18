@@ -39,6 +39,16 @@ describe("flattenContext", () => {
     expect(result.dropped).toBe(0);
   });
 
+  it("keeps exactly 12 values with none dropped, and drops the 13th", () => {
+    const values = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${String(i).padStart(2, "0")}`, i]));
+    const twelve = flattenContext(values(12));
+    expect(Object.keys(twelve.snapshot)).toHaveLength(12);
+    expect(twelve.dropped).toBe(0);
+    const thirteen = flattenContext(values(13));
+    expect(Object.keys(thirteen.snapshot)).toEqual(Object.keys(twelve.snapshot));
+    expect(thirteen.dropped).toBe(1);
+  });
+
   it("gives indexed paths for a list of maps", () => {
     const { snapshot } = flattenContext({ zones: [{ vegetation: "grass" }, { vegetation: "shrub" }] });
     expect(snapshot["zones.1.vegetation"]).toBe("shrub");

@@ -77,7 +77,8 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(docs[0].data()).toMatchObject({ needsReservation: true, sourceMessageId: "u1", activityId: 14384, pageId: 164319 });
     expect(docs[0].get("userText")).toMatch(/^I can help you find it\./);
     const record = (await o.parentRef.collection("server").doc(`reply-${docs[0].id}`).get()).data();
-    expect(record).toMatchObject({ requestId: expect.stringMatching(/^req_/), pageVisitId: "pv-164319" });
+    expect(chats()[0].requestId).toMatch(/^req_/);
+    expect(record).toMatchObject({ requestId: chats()[0].requestId, pageVisitId: "pv-164319" });
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
     const parent = (await o.parentRef.get()).data() as any;
     expect(parent.delivery).toBeUndefined();

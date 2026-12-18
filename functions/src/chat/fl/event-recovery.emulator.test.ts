@@ -75,15 +75,17 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     stub.script("chat", { cutAfter: "metadata" });
     stub.script("recover", { recover: "in_progress" });
     await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
+    const requestId = chats()[0].requestId;
     stub.requests.length = 0;
-    return { s, o, deps, provider, check: await onlyCheck(s.classRef) };
+    return { s, o, deps, provider, requestId, check: await onlyCheck(s.classRef) };
   };
 
   it("records the check with the request's binding when /recover answers in_progress", async () => {
-    const { o, check } = await unsettled("401");
+    const { o, check, requestId } = await unsettled("401");
 
+    expect(requestId).toMatch(/^req_/);
     expect(check).toMatchObject({
-      requestId: expect.stringMatching(/^req_/), conversation: o.conversation.parentPath, checks: 0,
+      requestId, conversation: o.conversation.parentPath, checks: 0,
       binding: { page_visit_id: "pv-164319", interactive_id: null, basis: null },
     });
     expect(check.resend).toBeUndefined();
@@ -369,7 +371,9 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
 
     expect(chats()).toHaveLength(2);
-    expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+    expect(chats()[1].headers["idempotency-key"]).toBe(chats()[0].headers["idempotency-key"]);
+    expect(chats()[1].requestId).toBe(chats()[0].requestId);
+    expect((await onlyCheck(s.classRef)).requestId).toBe(chats()[0].requestId);
   });
 
   it("leaves no check when /recover answers retired", async () => {
@@ -434,7 +438,7 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, deps);
 
     expect(calls("recover")).toHaveLength(1);
-    expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+    expect((await onlyCheck(s.classRef)).requestId).toBe(chats()[0].requestId);
   });
 
   it("leaves no check when the resend /recover asked for as recoverable is refused", async () => {
@@ -518,6 +522,7 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
       expect(routes()).not.toContain("recover");
       const stored = calls("delivery").map(r => JSON.parse(r.body));
       expect(stored.map(b => b.status)).toEqual(["reserved", "stale"]);
+      expect(stored[0].request_id).toBe(chats()[0].requestId);
       expect(stored[0].request_id).toMatch(/^req_/);
       expect(stored[0].binding.page_visit_id).toBe(bodyOf(sent).context.activity_context.page_visit_id);
       expect(await replies(o.messagesCol)).toHaveLength(0);
@@ -571,6 +576,7 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
 
       expect(chats()).toHaveLength(1);
       const after = await onlyCheck(s.classRef);
+      expect(after.requestId).toBe(chats()[0].requestId);
       expect(after.requestId).toMatch(/^req_/);
       expect(after).toMatchObject({ key: check.key, checks: 1 });
       expect(after.resend).toBeUndefined();
@@ -760,7 +766,8 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
         o.conversation, deps);
 
       expect(failed).toBe(true);
-      expect((await onlyCheck(s.classRef)).requestId).toMatch(/^req_/);
+      expect(chats()).toHaveLength(1);
+      expect((await onlyCheck(s.classRef)).requestId).toBe(chats()[0].requestId);
       expect(await replies(o.messagesCol)).toHaveLength(0);
       expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("l9");
       const buffer = (await o.parentRef.collection("server").doc("session").get()).get("providerState.foreverlearning.buffer");

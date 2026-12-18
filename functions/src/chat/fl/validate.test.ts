@@ -3,8 +3,8 @@ import * as path from "path";
 
 import { SseParser } from "./sse";
 import {
-  MAX_CONTEXT_BYTES, MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, validateContext, validateOpportunityReceipt,
-  validateResponse,
+  MAX_CONTEXT_BYTES, MAX_SAVED_BEFORE_MS, MAX_UNSAVED_ANSWERS, MAX_UNSAVED_BYTES, contextBytes, unsavedBytes, validateContext,
+  validateOpportunityReceipt, validateResponse,
 } from "./validate";
 
 const fixtures = path.join(__dirname, "__fixtures__");
@@ -74,6 +74,38 @@ describe("validateContext", () => {
   it("refuses unsaved_answers over their own byte limit", () => {
     const c = { ...context(), unsaved_answers: answers(5, 3_500) };
     expect(validateContext(c)).toEqual({ ok: false, errors: [expect.stringContaining(`over ${MAX_UNSAVED_BYTES}`)] });
+  });
+
+  // Five answers whose JSON is exactly `bytes` long.
+  const answersOf = (bytes: number) => {
+    const list = answers(5, 0);
+    const room = bytes - unsavedBytes(list);
+    list.forEach((a, i) => {
+      a.text = "a".repeat(Math.floor(room / 5) + (i < room % 5 ? 1 : 0));
+    });
+    expect(unsavedBytes(list)).toBe(bytes);
+    return list;
+  };
+
+  it("takes unsaved_answers of exactly their byte limit, and refuses one byte more", () => {
+    expect(validateContext({ ...context(), unsaved_answers: answersOf(MAX_UNSAVED_BYTES) })).toEqual({ ok: true, errors: [] });
+    expect(validateContext({ ...context(), unsaved_answers: answersOf(MAX_UNSAVED_BYTES + 1) }))
+      .toEqual({ ok: false, errors: [`unsaved_answers is ${MAX_UNSAVED_BYTES + 1} bytes, over ${MAX_UNSAVED_BYTES}`] });
+  });
+
+  it("passes a context of exactly its byte limit on to the schema, and refuses one byte more before it", () => {
+    const sized = (bytes: number) => {
+      const c = context();
+      c.padding = "";
+      c.padding = "x".repeat(bytes - contextBytes(c));
+      expect(contextBytes(c)).toBe(bytes);
+      return c;
+    };
+    const atLimit = validateContext(sized(MAX_CONTEXT_BYTES));
+    expect(atLimit.errors.length).toBeGreaterThan(0);
+    expect(atLimit.errors.some(e => e.includes("bytes, over"))).toBe(false);
+    expect(validateContext(sized(MAX_CONTEXT_BYTES + 1)))
+      .toEqual({ ok: false, errors: [`context is ${MAX_CONTEXT_BYTES + 1} bytes, over ${MAX_CONTEXT_BYTES}`] });
   });
 
   it("takes unsaved_answers that bring the whole packet over the context's byte limit", () => {

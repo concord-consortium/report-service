@@ -35,11 +35,15 @@ export interface RecordedRequest {
   body: string;
   start: number;
   end?: number;
+  // the request id a chat's reply stream named
+  requestId?: string;
 }
+
+const DEFAULT_REPLY = "replays/hosted-new-http-1.sse";
 
 const DEFAULTS: Record<Route, Answer> = {
   prepare: { json: "replays/hosted-new-http-0.response.json" },
-  chat: { sse: "replays/hosted-new-http-1.sse" },
+  chat: { sse: DEFAULT_REPLY },
   catalog: { json: "probes/catalog.json" },
   status: { json: "probes/status-active.json" },
   delivery: { json: "probes/delivery-reserved.json" },
@@ -159,6 +163,13 @@ const acceptSent = (sse: string, requestBody: string) => {
   return sse.replace(/\\"accepted_activity\\":\{[^}]*\}/g, () => `\\"accepted_activity\\":${accepted}`);
 };
 
+// The default reply's request id made one of its own for each Idempotency-Key, so chats under different keys
+// name different requests; a stream a test names keeps the id the test expects.
+const distinctId = (sse: string, n: number) => {
+  const id = metadataId(sse);
+  return id ? sse.split(id).join(`${id.slice(0, 40)}_${n}`) : sse;
+};
+
 export interface FlStub {
   url: string;
   requests: RecordedRequest[];
@@ -182,6 +193,15 @@ export async function startFlStub(port = 0): Promise<FlStub> {
   const served = new Map<string, string>();
   const open = new Set<http.ServerResponse>();
   let locked = false;
+  // Each chat's Idempotency-Key, numbered as first seen, since a resend under one key is the same request.
+  const chatKeys = new Map<string, number>();
+  const keyNumber = (key: unknown) => {
+    const k = String(key ?? "");
+    if (!chatKeys.has(k)) {
+      chatKeys.set(k, chatKeys.size + 1);
+    }
+    return chatKeys.get(k) as number;
+  };
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -271,8 +291,12 @@ export async function startFlStub(port = 0): Promise<FlStub> {
       if ("recover" in answer) {
         throw new Error(`a recover answer scripted on ${route}`);
       }
-      const sse = "sseText" in answer ? answer.sseText : acceptSent(read(answer.sse ?? "replays/hosted-new-http-1.sse"), recorded.body);
+      const file = "sseText" in answer ? undefined : (answer as { sse?: string }).sse ?? DEFAULT_REPLY;
+      const sse = file === undefined ? (answer as { sseText: string }).sseText
+        : file === DEFAULT_REPLY ? distinctId(acceptSent(read(file), recorded.body), keyNumber(req.headers["idempotency-key"]))
+        : acceptSent(read(file), recorded.body);
       const requestId = metadataId(sse);
+      recorded.requestId = requestId;
       if (requestId) {
         served.set(requestId, sse);
       }

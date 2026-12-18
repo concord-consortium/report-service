@@ -36,11 +36,22 @@ const fieldSchema = (kind: any): object => {
   }
   throw new Error(`unknown field kind ${JSON.stringify(kind)}`);
 };
-const ajv = new Ajv();
+// The list leaves out a field with no value, so only the fields every signal built here has a value for are
+// required: its identity, never the run's or the feedback's details, which a log may not carry.
+const REQUIRED: Record<string, string[]> = {
+  activity_opened: ["activity_id", "restored_answers"],
+  page_opened: ["page_id"],
+  setting_changed: ["interactive_id", "setting"],
+  sim_run: [],
+  feedback_shown: ["interactive_id", "kind"],
+  answer_saved: ["question_id", "origin", "saved_before_ms", "over_length"],
+};
+const ajv = new Ajv({ allErrors: true });
 const validators = Object.fromEntries(Object.entries(EVENTS).map(([type, { fields }]) => [type, ajv.compile({
   type: "object",
   additionalProperties: false,
   properties: Object.fromEntries(Object.entries(fields).map(([name, kind]) => [name, fieldSchema(kind)])),
+  required: REQUIRED[type],
 })]));
 
 const expectValid = (signals: Signal[]) => {
@@ -462,5 +473,15 @@ describe("the signal lists", () => {
     expect(new Set(all.map(s => s.type))).toEqual(
       new Set(["page_opened", "setting_changed", "sim_run", "feedback_shown", "activity_opened"]));
     expect(validators.sim_run({ zone4_burn_percent: 5 })).toBe(false);
+  });
+
+  it("require each signal's identity fields, and name the required fields of every signal in the list", () => {
+    expect(Object.keys(REQUIRED).sort()).toEqual(Object.keys(EVENTS).sort());
+    Object.entries(REQUIRED).forEach(([type, names]) => {
+      expect(names.every(name => name in EVENTS[type].fields)).toBe(true);
+    });
+    expect(validators.page_opened({ time_on_previous_page_ms: 5 })).toBe(false);
+    expect(validators.setting_changed({ interactive_id: "i" })).toBe(false);
+    expect(validators.answer_saved({ question_id: "q", origin: "cleared", saved_before_ms: 0 })).toBe(false);
   });
 });

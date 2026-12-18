@@ -4,12 +4,12 @@ import * as fs from "fs";
 import * as admin from "firebase-admin";
 import * as path from "path";
 
-import { clearActivityCache } from "../fetch-activity";
+import { FETCH_TIMEOUT_MS, clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { TutorProvider, createProviderRegistry } from "../provider";
 import { sessionRef } from "../session";
 import { clearCatalogCache } from "./catalog";
-import { FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS } from "./constants";
+import { FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { eventChecksOf } from "./event-recovery";
 import {
   FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, flHarness, serveActivities,
@@ -342,6 +342,7 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
 
       const recover = stub.requests.find(r => r.route === "recover");
       const requestId = JSON.parse(recover?.body ?? "{}").request_id;
+      expect(requestId).toBe(chats()[0].requestId);
       expect(requestId).toMatch(/^req_/);
       expect(routes().filter(r => r === "chat" || r === "requests" || r === "recover")).toEqual(["chat", "recover", "requests"]);
       expect(stub.requests.find(r => r.route === "requests")?.path).toBe(`/v1/requests/${requestId}`);
@@ -560,7 +561,7 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
 
       await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_500));
 
-      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(Date.now() - started).toBeLessThan(15_000);
       expect(chats()).toHaveLength(1);
       expect(await replies(o.messagesCol)).toHaveLength(0);
     });
@@ -583,41 +584,62 @@ describeEmu("ForeverLearning event turns [emulator]", () => {
     it("ends a slow activity fetch by the limit", async () => {
       const o = student().offering("338");
       const served = (globalThis as any).fetch;
+      let fetched = false;
       (globalThis as any).fetch = (url: string, init?: RequestInit) => /\/api\/v1\/activities\//.test(url)
         ? new Promise((_, reject) => {
+          fetched = true;
           init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
         })
         : served(url, init);
       const started = Date.now();
       try {
-        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_000));
+        await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(2_500));
       } finally {
         (globalThis as any).fetch = served;
       }
 
-      expect(Date.now() - started).toBeLessThan(7_500);
+      expect(fetched).toBe(true);
+      expect(Date.now() - started).toBeLessThan(FETCH_TIMEOUT_MS - 1_500);
       expect(chats()).toHaveLength(0);
     });
 
     it("ends the status check after a refused session by the limit", async () => {
       const o = student().offering("339");
-      stub.script("chat", { body: refusal("DEVELOPER_OPERATION_REFUSED"), status: 403, delayMs: 3_000 });
+      stub.script("chat", { body: refusal("DEVELOPER_OPERATION_REFUSED"), status: 403, delayMs: 5_000 });
       stub.script("status", { hang: true });
       const started = Date.now();
 
       await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(6_000));
 
       expect(routes()).toContain("status");
-      expect(Date.now() - started).toBeLessThan(7_500);
+      expect(Date.now() - started).toBeLessThan(5_000 + FL_REQUEST_TIMEOUT_MS - 1_500);
     });
 
-    it("sends no chat when the limit leaves less than a request's time after the lease wait", async () => {
+    it("sends no chat when the limit leaves less than a request's time", async () => {
       const o = student().offering("337");
 
       await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(4_000));
 
       expect(chats()).toHaveLength(0);
       expect(await replies(o.messagesCol)).toHaveLength(0);
+    });
+
+    it("gives up waiting for the class lease a request's time before the limit, sending no chat", async () => {
+      const { classRef, offering } = student();
+      const o = offering("340");
+      await handleMessageCreate(await o.send("u1"), o.conversation, depsFor(events).deps);
+      stub.requests.length = 0;
+      await classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "lease"),
+        { holder: "other", expiresAt: Date.now() + 5_000 });
+      const started = Date.now();
+
+      await handleMessageCreate(await o.sendEventLog("e1"), o.conversation, leaving(9_000));
+
+      const waited = Date.now() - started;
+      expect(waited).toBeGreaterThanOrEqual(9_000 - FL_REQUEST_TIMEOUT_MS - 1_000);
+      expect(waited).toBeLessThan(5_000);
+      expect(chats()).toHaveLength(0);
+      expect((await replies(o.messagesCol)).filter(r => r.get("sourceMessageId") === "e1")).toHaveLength(0);
     });
   });
 

@@ -86,7 +86,7 @@ describeEmu("saved answers in Attention [emulator]", () => {
   const sessionOf = async (s: ReturnType<typeof student>, o: Offering) =>
     (await recordOf(s.classRef, o))?.sessionId as string;
 
-  it("restores the student's own answers on the activity's pages, under the read's time, in the first upload", async () => {
+  it("queues the student's own answers on the activity's pages for the first upload, under the read's time", async () => {
     const s = student();
     const o = s.offering("601");
     await storeAnswer(o, OPEN_RESPONSE, openResponse("Dry grass burns"));

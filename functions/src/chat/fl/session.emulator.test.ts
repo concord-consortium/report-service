@@ -111,6 +111,20 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
     expect(fake.keys).toHaveLength(1);
   });
 
+  it("stores the session a waiting open of one activity gets after another's preparation is refused", async () => {
+    const ref = await classDoc();
+    const fake = fakeClient(1000, [new FlRequestError("refused", 400, "DEVELOPER_INVALID_REQUEST")]);
+
+    const outcomes = await Promise.allSettled([open(ref, fake.client), open(ref, fake.client)]);
+
+    expect(outcomes.map(o => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(outcomes.find(o => o.status === "fulfilled")).toMatchObject({ value: "session-1" });
+    expect((await stateOf(ref)).activities?.["201:1"]).toMatchObject({ sessionId: "session-1" });
+    expect((await stateOf(ref)).activities?.["201:1"]?.prepareKey).toBeUndefined();
+    expect(fake.keys).toHaveLength(2);
+    expect(fake.keys[1]).not.toBe(fake.keys[0]);
+  });
+
   it("deletes a refused preparation's key, so the next uses a new one", async () => {
     const ref = await classDoc();
     const fake = fakeClient(0, [new FlRequestError("refused", 400, "DEVELOPER_INVALID_REQUEST")]);
