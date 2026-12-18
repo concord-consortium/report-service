@@ -1,7 +1,9 @@
 import { DeliveryFailure } from "./fl/errors";
-import { PermanentUnitError } from "./permanent-error";
+import { PermanentUnitError, TurnFailure } from "./permanent-error";
+import type { ClassWrite } from "./provider";
 
-// The errorCode values the backend writes on a parent with status:"error". AP shows any code
+// The errorCode values the backend writes on a parent with status:"error", and on an error reply's assistant
+// doc, which may instead carry a ForeverLearning delivery code (REQUEST_FAILED, for one). AP shows any code
 // verbatim and never branches on it, so a new code is an addition, not a contract change.
 export type ChatErrorCode =
   | "ACTIVITY_FETCH_FAILED"
@@ -12,10 +14,12 @@ export type ChatErrorCode =
   | "SESSION_BUSY"
   | "PROVIDER_ERROR"
   | "PROVIDER_UNAVAILABLE"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  // written only on an assistant doc, never on the parent
+  | "TEXT_REQUIRED";
 
 // A failed turn that a retry may fix: the drain propagates it and leaves the cursor in place.
-export class ChatTurnError extends Error {
+export class ChatTurnError extends TurnFailure {
   constructor(public readonly code: ChatErrorCode, message: string) {
     super(message);
     this.name = "ChatTurnError";
@@ -33,15 +37,29 @@ export function errorCodeOf(e: unknown): ChatErrorCode {
   return "INTERNAL_ERROR";
 }
 
-// Runs a provider call: a coded error or a delivery failure passes through, anything else becomes
-// PROVIDER_ERROR with the same message.
+// The provider state a failed turn carries for a quiet settle to save, when it carries one.
+export function turnStateOf(e: unknown): Record<string, unknown> | undefined {
+  return e instanceof TurnFailure ? e.turnState : undefined;
+}
+
+// The class writes a failed turn carries for a quiet settle to commit, when it carries any.
+export function classWritesOf(e: unknown): ClassWrite[] | undefined {
+  return e instanceof TurnFailure ? e.classWrites : undefined;
+}
+
+// A coded error or a delivery failure as it is; anything else as PROVIDER_ERROR with the same message.
+export function asChatError(e: any): ChatTurnError | PermanentUnitError | DeliveryFailure {
+  if (e instanceof ChatTurnError || e instanceof PermanentUnitError || e instanceof DeliveryFailure) {
+    return e;
+  }
+  return new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));
+}
+
+// Runs a provider call, its failure coded by asChatError.
 export async function asProviderError<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
-  } catch (e: any) {
-    if (e instanceof ChatTurnError || e instanceof PermanentUnitError || e instanceof DeliveryFailure) {
-      throw e;
-    }
-    throw new ChatTurnError("PROVIDER_ERROR", String(e?.message || e));
+  } catch (e) {
+    throw asChatError(e);
   }
 }

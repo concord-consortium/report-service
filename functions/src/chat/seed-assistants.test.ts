@@ -62,6 +62,13 @@ describe("buildAssistantConfig", () => {
     }]);
   });
 
+  it("keeps eventTurns and both upload switches on the built entry", async () => {
+    const doc = await buildAssistantConfig([entry({
+      pageIds: [11], eventTurns: true, uploadInteractiveLogs: true, uploadInteractiveState: true,
+    })], serving({ [SEQ_URL]: SEQUENCE }));
+    expect(doc.assistants[0]).toMatchObject({ eventTurns: true, uploadInteractiveLogs: true, uploadInteractiveState: true });
+  });
+
   it("fetches a listed activity for its pages and keys it", async () => {
     const restore = stubActivityFetch({ 7: [71, 72] });
     try {
@@ -86,6 +93,11 @@ describe("buildAssistantConfig", () => {
     ["an empty pageIds", { pageIds: [] }, "a: pageIds must be a non-empty array of integers when present"],
     ["a non-integer page id", { pageIds: [1.5] }, "a: pageIds must be a non-empty array of integers when present"],
     ["a misspelled key", { pageId: [11] }, `a: unknown key "pageId"`],
+    ["a non-boolean eventTurns", { eventTurns: "yes" }, "a: eventTurns must be a boolean when present"],
+    ["a non-boolean uploadInteractiveLogs", { uploadInteractiveLogs: "yes" },
+      "a: uploadInteractiveLogs must be a boolean when present"],
+    ["a non-boolean uploadInteractiveState", { uploadInteractiveState: "yes" },
+      "a: uploadInteractiveState must be a boolean when present"],
     ["a non-array URL list", { activityUrls: "x" }, "a: activityUrls must be an array of strings"],
     ["an activity URL in sequenceUrls", { sequenceUrls: [`https://${HOST}/activities/1`] },
       `a: sequenceUrls entry https://${HOST}/activities/1 is not an authoring sequence URL`],
@@ -159,6 +171,10 @@ describe("buildAssistantConfig", () => {
     expect(file["report-service-dev"].map((e: SeedInput) => e.id))
       .toEqual(["wildfire-855", "wildfire-856", "wildfire-767", "wildfire-768"]);
     expect(file["report-service-pro"]).toEqual([]);
+    const byId = new Map(file["report-service-dev"].map((e: SeedInput) => [e.id, e]));
+    for (const id of ["wildfire-855", "wildfire-856", "wildfire-767", "wildfire-768"]) {
+      expect(byId.get(id)).toMatchObject({ eventTurns: true, uploadInteractiveLogs: true, uploadInteractiveState: true });
+    }
     for (const e of file["report-service-dev"]) {
       expect(e).toMatchObject({
         provider: "foreverlearning", view: "page", studentCanChooseView: false, forwardLogsWhileClosed: true,

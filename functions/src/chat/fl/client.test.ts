@@ -2,8 +2,8 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { ChatTurnError } from "../codes";
-import { FlRequestError, createFlClient, isRefusal } from "./client";
-import { DeliveryFailure, SessionRefused } from "./errors";
+import { CollectedTurn, Dispatcher, FlRequestError, createFlClient, isRefusal } from "./client";
+import { DeliveryFailure, RequestInProgress, SessionRefused } from "./errors";
 
 const fixtures = path.join(__dirname, "__fixtures__");
 const read = (rel: string) => fs.readFileSync(path.join(fixtures, rel), "utf8");
@@ -14,7 +14,9 @@ const sse = (text: string) => new Response(text, { status: 200, headers: { "Cont
 const json = (body: string, status = 200) => new Response(body, { status, headers: { "Content-Type": "application/json" } });
 
 const setup = (answer: (call: Call) => Promise<Response> | Response,
-               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number } = {}) => {
+               opts: { chatTimeoutMs?: number; requestTimeoutMs?: number; memory?: { apiKey: string; assignmentId: string };
+                       freshDispatcher?: () => Dispatcher } = {},
+               ) => {
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const call = { url, init };
@@ -28,8 +30,8 @@ const setup = (answer: (call: Call) => Promise<Response> | Response,
 };
 
 const headersOf = (call: Call) => call.init.headers as Record<string, string>;
-const chat = (client: ReturnType<typeof createFlClient>, ids: string[] = []) =>
-  client.chat("ap-learner", "key-1", "{\"prompt\":\"hi\"}", async id => { ids.push(id); });
+const chat = (client: ReturnType<typeof createFlClient>, ids: string[] = [], opts?: { timeoutMs?: number }) =>
+  client.chat("ap-learner", "key-1", "{\"prompt\":\"hi\"}", async id => { ids.push(id); }, opts) as Promise<CollectedTurn>;
 
 const hangs = ({ init }: Call) => new Promise<Response>((_, reject) => {
   init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
@@ -169,13 +171,27 @@ describe("chat", () => {
 
   it.each([
     ["synthetic/refusal-409-request-failed.json", 409, "retryable", "REQUEST_FAILED"],
-    ["synthetic/refusal-409-request-in-progress.json", 409, "unknown", "REQUEST_IN_PROGRESS"],
     ["synthetic/refusal-422-idempotency-key-reused.json", 422, "blocked", "IDEMPOTENCY_KEY_REUSED"],
     ["synthetic/refusal-429-capacity-limit.json", 429, "retryable", "DEVELOPER_CAPACITY_LIMIT"],
     ["synthetic/refusal-503-unavailable.json", 503, "unknown", "DEVELOPER_UNAVAILABLE"],
   ] as Array<[string, number, string, string]>)("maps the refusal %s", async (file, status, state, code) => {
     const { client } = setup(() => json(read(file), status));
     expect(await caught(chat(client))).toMatchObject({ state, code, requestId: `req_synthetic_${code.toLowerCase()}` });
+  });
+
+  it.each([
+    ["synthetic/refusal-409-request-in-progress.json", "REQUEST_IN_PROGRESS"],
+    ["synthetic/refusal-409-developer-request-in-progress.json", "DEVELOPER_REQUEST_IN_PROGRESS"],
+  ])("answers the in-progress refusal %s as RequestInProgress, before the refusal table", async (file, code) => {
+    const { client } = setup(() => json(read(file), 409));
+    const e = await caught(chat(client));
+    expect(e).toBeInstanceOf(RequestInProgress);
+    expect(e).toMatchObject({ code });
+  });
+
+  it("marks a refusal at the door", async () => {
+    const door = setup(() => json(read("synthetic/refusal-429-capacity-limit.json"), 429));
+    expect(await caught(chat(door.client))).toMatchObject({ atDoor: true });
   });
 
   it("maps the 400 context refusal to failed and logs its field and issue", async () => {
@@ -199,10 +215,45 @@ describe("the other requests", () => {
   it("prepares a session with an idempotency key", async () => {
     const { client, calls } = setup(() => json(read("replays/hosted-new-http-0.response.json")));
     expect(await client.prepare("ap-learner", "prep-1", { posture: "guided" }))
-      .toEqual({ sessionId: "fdb6bc14-0af3-4659-acfd-f3ee5530e3a3" });
+      .toEqual({ sessionId: "fdb6bc14-0af3-4659-acfd-f3ee5530e3a3", status: "prepared",
+        contentRelease: "ap-learn-contract-sanity-20261203", expiresAt: undefined });
     expect(calls[0].url).toBe("https://fl.test/v1/quest/sessions");
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ setup: { posture: "guided" } });
     expect(headersOf(calls[0])["Idempotency-Key"]).toBe("prep-1");
+  });
+
+  it("reads a prepared session's expiry", async () => {
+    const answer = { ...JSON.parse(read("replays/hosted-new-http-0.response.json")), expires_at: "2027-01-15T00:00:00Z" };
+    const { client } = setup(() => json(JSON.stringify(answer)));
+    expect((await client.prepare("ap-learner", "prep-1", {})).expiresAt).toBe("2027-01-15T00:00:00Z");
+  });
+
+  it.each(["end", "discard"] as const)("sends %s with its operation id and no idempotency key", async op => {
+    const { client, calls } = setup(() => json(read("synthetic/close-pending.json")));
+    expect(await client[op]("ap-learner", "s 1", "op-1")).toBe("pending");
+    expect(calls[0].url).toBe(`https://fl.test/v1/sessions/s%201/${op}`);
+    expect(calls[0].init.method).toBe("POST");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ operation_id: "op-1" });
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+    expect(headersOf(calls[0])["X-User-Id"]).toBe("ap-learner");
+  });
+
+  it.each([
+    ["synthetic/close-completed.json", "completed", 200],
+    ["probes/refusal-403.json", "refused", 403],
+    ["synthetic/refusal-409-request-in-progress.json", "in_progress", 409],
+  ] as Array<[string, string, number]>)("answers a close of %s as %s", async (file, result, status) => {
+    const { client } = setup(() => json(read(file), status));
+    expect(await client.discard("ap-learner", "s1", "op-1")).toBe(result);
+  });
+
+  it.each([
+    ["a 5xx", () => json(read("synthetic/refusal-503-unavailable.json"), 503)],
+    ["no answer", () => { throw new TypeError("fetch failed"); }],
+    ["an answer with no status", () => json("{}")],
+  ] as Array<[string, () => Response]>)("throws for a close answered with %s, so it is sent again", async (_label, answer) => {
+    const { client } = setup(answer);
+    expect(await caught(client.end("ap-learner", "s1", "op-1"))).toBeInstanceOf(FlRequestError);
   });
 
   it("reads the pinned catalog without an idempotency key", async () => {
@@ -299,5 +350,294 @@ describe("the other requests", () => {
     const failed = await caught(setup(() => { throw new TypeError("fetch failed"); }).client.catalog("u", "s"));
     expect([timedOut, failed].map(e => [e instanceof FlRequestError, e.status, isRefusal(e)]))
       .toEqual([[true, undefined, false], [true, undefined, false]]);
+  });
+});
+
+describe("a second try of a call that got no answer", () => {
+  const catalogJson = read("probes/catalog.json");
+  // Answers the calls in turn: "hang" never answers, "fail" throws as a network error does, a status a JSON error.
+  const inTurn = (...answers: Array<"hang" | "fail" | number | (() => Response)>) => {
+    let n = 0;
+    return (call: Call) => {
+      const a = answers[Math.min(n++, answers.length - 1)];
+      if (a === "hang") {
+        return hangs(call);
+      }
+      if (a === "fail") {
+        throw new TypeError("fetch failed");
+      }
+      return typeof a === "number" ? json("{\"code\":\"UNAVAILABLE\"}", a) : a();
+    };
+  };
+  const fresh = () => {
+    const made: Array<{ destroyed: boolean }> = [];
+    const freshDispatcher = () => {
+      const d = { destroyed: false, destroy: async () => { d.destroyed = true; } };
+      made.push(d);
+      return d;
+    };
+    return { made, freshDispatcher };
+  };
+  const later = () => Date.now() + 60_000;
+  const warns = () => jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  afterEach(() => jest.restoreAllMocks());
+
+  it("reads the catalog on the second try after a timeout, on a dispatcher of its own that is destroyed", async () => {
+    warns();
+    const d = fresh();
+    const { client, calls } = setup(inTurn("hang", () => json(catalogJson)), { requestTimeoutMs: 50, freshDispatcher: d.freshDispatcher });
+
+    const catalog = await client.catalog("u", "s", { retryUntil: later() });
+
+    expect(Array.isArray(catalog.registry.activities)).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect((calls[0].init as any).dispatcher).toBeUndefined();
+    expect(d.made).toHaveLength(1);
+    expect((calls[1].init as any).dispatcher).toBe(d.made[0]);
+    expect(d.made[0].destroyed).toBe(true);
+  });
+
+  it("gives the error of a call with no second try when both tries time out", async () => {
+    warns();
+    const once = await caught(setup(hangs, { requestTimeoutMs: 50 }).client.catalog("u", "s"));
+    const { client, calls } = setup(hangs, { requestTimeoutMs: 50 });
+
+    const twice = await caught(client.catalog("u", "s", { retryUntil: later() }));
+
+    expect(calls).toHaveLength(2);
+    expect(twice).toBeInstanceOf(FlRequestError);
+    expect([twice.code, twice.status, twice.message]).toEqual([once.code, once.status, once.message]);
+  });
+
+  it("repeats a prepare that got no answer under the same idempotency key and body", async () => {
+    warns();
+    const { client, calls } = setup(inTurn("fail", () => json(read("replays/hosted-new-http-0.response.json"))));
+
+    expect((await client.prepare("u", "prep-1", { posture: "guided" }, { retryUntil: later() })).sessionId)
+      .toBe("fdb6bc14-0af3-4659-acfd-f3ee5530e3a3");
+
+    expect(calls.map(c => [headersOf(c)["Idempotency-Key"], c.init.body]))
+      .toEqual([["prep-1", "{\"setup\":{\"posture\":\"guided\"}}"], ["prep-1", "{\"setup\":{\"posture\":\"guided\"}}"]]);
+  });
+
+  it("checks a session's status again after a network error", async () => {
+    warns();
+    const { client, calls } = setup(inTurn("fail", () => json(read("probes/status-closed.json"))));
+    expect(await client.sessionStatus("u", "s1", { retryUntil: later() })).toBe("closed");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("makes no second try without a retryUntil, or when the try could not end by it", async () => {
+    const without = setup(inTurn("fail", () => json(catalogJson)));
+    expect(await caught(without.client.catalog("u", "s"))).toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(without.calls).toHaveLength(1);
+
+    const late = setup(inTurn("fail", () => json(catalogJson)), { requestTimeoutMs: 1_000 });
+    expect(await caught(late.client.catalog("u", "s", { retryUntil: Date.now() + 900 }))).toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(late.calls).toHaveLength(1);
+  });
+
+  it("makes no second try after an answer, a 5xx included", async () => {
+    const { client, calls } = setup(inTurn(503, () => json(catalogJson)));
+    expect(await caught(client.catalog("u", "s", { retryUntil: later() }))).toMatchObject({ status: 503 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("never tries a chat twice", async () => {
+    const { client, calls } = setup(inTurn("fail", () => sse(read("replays/hosted-new-http-1.sse"))));
+    expect(await caught(chat(client))).toBeInstanceOf(DeliveryFailure);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("event-turn requests", () => {
+  const receipt = read("probes/opportunity-receipt-suppressed.json");
+  const committed = (over: Record<string, unknown> = {}, parts?: unknown[]) => json(JSON.stringify({
+    status: "committed", request_id: "req_1", session_id: "s1",
+    result: {
+      parts: parts ?? [{ part: "conversation", text: "hi" }, { part: "display", text: "{\"disposition\":\"no_reply\"}" }],
+      safety_status: "clear", stop_reason: "end_turn", session_ended: true, commercial: {},
+    },
+    ...over,
+  }));
+
+  it("aborts a chat that never answers after its own timeout", async () => {
+    const { client } = setup(hangs, { chatTimeoutMs: 60_000 });
+    const started = Date.now();
+    const e = await caught(chat(client, [], { timeoutMs: 100 }));
+    expect(e).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", noAnswer: true });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("never lets a chat's own timeout outlast the client's chat timeout", async () => {
+    const { client } = setup(hangs, { chatTimeoutMs: 100 });
+    const started = Date.now();
+    const e = await caught(chat(client, [], { timeoutMs: 60_000 }));
+    expect(e).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", noAnswer: true });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("returns an opportunity receipt answered as JSON", async () => {
+    const { client } = setup(() => json(receipt));
+    expect(await client.chat("u", "k", "{}", async () => undefined)).toEqual({ opportunity: JSON.parse(receipt) });
+  });
+
+  it("treats a JSON answer that is not a valid receipt as unconfirmed", async () => {
+    const { client } = setup(() => json(JSON.stringify({ ...JSON.parse(receipt), status: "maybe" })));
+    expect(await caught(chat(client))).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+  });
+
+  it("names the request from X-Request-Id before the stream, and from a metadata id that differs", async () => {
+    const dropped = new Response(new ReadableStream({
+      start(c) {
+        c.error(new Error("dropped"));
+      },
+    }), { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    const ids: string[] = [];
+    expect(await caught(setup(() => dropped).client.chat("u", "k", "{}", async id => { ids.push(id); })))
+      .toMatchObject({ state: "unknown", requestId: "req_header" });
+    expect(ids).toEqual(["req_header"]);
+
+    const other: string[] = [];
+    const withHeader = new Response(reply, { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    const turn = await setup(() => withHeader).client.chat("u", "k", "{}", async id => { other.push(id); }) as CollectedTurn;
+    expect(other).toEqual(["req_header", turn.requestId]);
+    expect(turn.requestId).toMatch(/^req_2f4e/);
+  });
+
+  it("names the request from X-Request-Id on a 2xx stream answer with no body", async () => {
+    const empty = new Response(null, { status: 200, headers: { "Content-Type": "text/event-stream", "X-Request-Id": "req_header" } });
+    expect(empty.body).toBeNull();
+    expect(await caught(setup(() => empty).client.chat("u", "k", "{}", async () => undefined)))
+      .toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_header" });
+  });
+
+  it("posts a recover with the request id and no idempotency key", async () => {
+    const { client, calls } = setup(() => json(JSON.stringify({ ...JSON.parse(receipt), status: "committed" })));
+    expect(await client.recover("ap-learner", "s 1", "req_9")).toEqual({ status: "committed" });
+    expect(calls[0].url).toBe("https://fl.test/v1/activity-player/sessions/s%201/recover");
+    expect(calls[0].init.method).toBe("POST");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ request_id: "req_9" });
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("returns a suppressed recover's receipt, and refuses one without a status", async () => {
+    expect(await setup(() => json(receipt)).client.recover("u", "s", "r"))
+      .toEqual({ status: "suppressed", receipt: JSON.parse(receipt) });
+    expect(await caught(setup(() => json("{}")).client.recover("u", "s", "r"))).toBeInstanceOf(FlRequestError);
+  });
+
+  it("reads a committed request result by GET, with no key and no body", async () => {
+    const { client, calls } = setup(() => committed());
+    expect(await client.requestResult("ap-learner", "req_1")).toEqual({
+      requestId: "req_1", packet: { disposition: "no_reply" }, sessionEnded: true,
+    });
+    expect(calls[0].url).toBe("https://fl.test/v1/requests/req_1");
+    expect(calls[0].init.method).toBe("GET");
+    expect(calls[0].init.body).toBeUndefined();
+    expect(headersOf(calls[0])["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("reads the captured committed result of a probe's request", async () => {
+    const capture = JSON.parse(read("probes/request-committed.json"));
+    const display = capture.result.parts.find((p: any) => p.part === "display").text;
+
+    const result = await setup(() => json(read("probes/request-committed.json"))).client.requestResult("u", capture.request_id);
+
+    expect(result).toEqual({
+      requestId: capture.request_id, packet: JSON.parse(display), sessionEnded: capture.result.session_ended,
+    });
+  });
+
+  it.each([
+    ["in_progress", () => json(JSON.stringify({ status: "in_progress", request_id: "req_1", session_id: "s1" }))],
+    ["unavailable", () => json(JSON.stringify({ status: "unavailable", request_id: "req_1", session_id: "s1" }))],
+    ["two display parts", () => committed({}, [{ part: "display", text: "{}" }, { part: "display", text: "{}" }])],
+    ["another request's result", () => committed({ request_id: "req_2" })],
+  ] as Array<[string, () => Response]>)("treats a result that is %s as unconfirmed", async (_label, answer) => {
+    expect(await caught(setup(answer).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED", requestId: "req_1" });
+  });
+
+  it("gives a broken display packet as RESPONSE_INVALID and a refusal through the refusal table", async () => {
+    expect(await caught(setup(() => committed({}, [{ part: "display", text: "{not json" }])).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "failed", code: "RESPONSE_INVALID" });
+    expect(await caught(setup(() => json(read("probes/refusal-400-context.json"), 400)).client.requestResult("u", "req_1")))
+      .toMatchObject({ state: "failed", requestId: "req_1" });
+  });
+
+  it("cuts a request result short at its own timeout", async () => {
+    const { client } = setup(hangs, { requestTimeoutMs: 60_000 });
+    expect(await caught(client.requestResult("u", "req_1", { timeoutMs: 100 })))
+      .toMatchObject({ state: "unknown", requestId: "req_1" });
+  });
+});
+
+describe("uploadEvents", () => {
+  afterEach(() => jest.restoreAllMocks());
+  const MEMORY = { apiKey: "memory_key_1", assignmentId: "asg_memory" };
+  const example = JSON.parse(read("attention/ap-example-attention-01-open-activity.json"));
+  const bytes = JSON.stringify(example.request.body);
+
+  it("sends the body as given on the Memory key and assignment, with exactly the upload's headers", async () => {
+    const { client, calls } = setup(() => json(JSON.stringify(example.receipt.body), 202), { memory: MEMORY });
+
+    const answer = await client.uploadEvents("ap-learner", "b1:k1", bytes);
+
+    expect(answer).toEqual({ status: 202, body: example.receipt.body });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://fl.test/v1/attention/events");
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].init.body).toBe(bytes);
+    expect(headersOf(calls[0])).toEqual({
+      "Authorization": "Bearer memory_key_1", "X-Assignment-Id": "asg_memory", "X-User-Id": "ap-learner",
+      "FL-API-Version": example.request.headers["FL-API-Version"], "Idempotency-Key": "b1:k1",
+      "Content-Type": "application/json",
+    });
+  });
+
+  it("returns a 429's Retry-After in seconds", async () => {
+    const { client } = setup(() => new Response("{\"error\":true}", { status: 429, headers: { "Retry-After": "12" } }),
+      { memory: MEMORY });
+
+    expect(await client.uploadEvents("u", "k", bytes)).toEqual({ status: 429, body: { error: true }, retryAfterSeconds: 12 });
+  });
+
+  it("returns a refusal with no body as its status", async () => {
+    const { client } = setup(() => new Response("", { status: 503 }), { memory: MEMORY });
+
+    expect(await client.uploadEvents("u", "k", bytes)).toEqual({ status: 503, body: undefined });
+  });
+
+  it("throws after its timeout when no answer comes, logging no header", async () => {
+    const log = jest.spyOn(console, "log");
+    const warn = jest.spyOn(console, "warn");
+    const { client } = setup(hangs, { memory: MEMORY, requestTimeoutMs: 100 });
+
+    const e = await caught(client.uploadEvents("u", "k", bytes));
+
+    expect(e).toBeInstanceOf(FlRequestError);
+    expect(e.status).toBeUndefined();
+    const logged = JSON.stringify([...log.mock.calls, ...warn.mock.calls, e.message]);
+    expect(logged).not.toContain("memory_key_1");
+  });
+
+  it("ends the call at the timeout it is given when that is the shorter", async () => {
+    const { client } = setup(hangs, { memory: MEMORY, requestTimeoutMs: 10_000 });
+    const begun = Date.now();
+
+    expect(await caught(client.uploadEvents("u", "k", bytes, 50))).toBeInstanceOf(FlRequestError);
+    expect(Date.now() - begun).toBeLessThan(1_000);
+  });
+
+  it.each<[string, { apiKey: string; assignmentId: string } | undefined]>([
+    ["no Memory config", undefined],
+    ["an empty key", { apiKey: "", assignmentId: "asg_memory" }],
+    ["an empty assignment", { apiKey: "memory_key_1", assignmentId: "" }],
+  ])("throws without a call given %s", async (_, memory) => {
+    const { client, calls } = setup(() => json("{}", 202), { memory });
+
+    expect(await caught(client.uploadEvents("u", "k", bytes))).toBeInstanceOf(FlRequestError);
+    expect(calls).toHaveLength(0);
   });
 });

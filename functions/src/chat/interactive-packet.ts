@@ -1,0 +1,145 @@
+// The parts of a ForeverLearning context packet a turn's unit adds: an interactive's interactive_context and
+// feedback_context and the targets it advertised, the trigger a typed, interactive or event turn sends, and
+// an event turn's closing APOpportunityObserved event and the completeness flags its log carries.
+import { Page } from "./types";
+import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
+import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
+import { Advertised } from "./directives";
+import { ApCatalogPage } from "./fl/catalog";
+import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
+import { EventTrigger } from "./provider";
+import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
+
+interface InteractiveContextSchema {
+  properties: { model_url: { maxLength: number }; capabilities: { properties: { target_ids: { maxItems: number } } } };
+}
+const { properties: interactiveContextProps } =
+  contextSchema.properties.interactive_context.anyOf[0] as InteractiveContextSchema;
+export const MAX_ADVERTISED_TARGETS = interactiveContextProps.capabilities.properties.target_ids.maxItems;
+export const MAX_MODEL_URL = interactiveContextProps.model_url.maxLength;
+
+export interface InteractiveParts {
+  interactiveContext: Record<string, unknown> | null;
+  feedbackContext: FeedbackItem[];
+  dropped: number;                 // leaves the snapshot left out, for the operational log
+  contextUnreadable: boolean;      // contextJson present but not a JSON object, for the operational log
+}
+
+// The embed's URL as authored: an MwInteractive's url, a ManagedInteractive's library base_url.
+export function embedUrl(page: Page, refId: string): string | null {
+  for (const section of getVisibleSections(page)) {
+    for (const e of getVisibleEmbeddables(section) as any[]) {
+      if (e.ref_id === refId) {
+        const url = e.type === "ManagedInteractive" ? e.library_interactive?.data?.base_url : e.url;
+        return typeof url === "string" && url !== "" && url.length <= MAX_MODEL_URL ? url : null;
+      }
+    }
+  }
+  return null;
+}
+
+// The ids of the interactive's declared targets. targets is client-written and the rules check only that it is
+// a list, so each entry's shape is checked here.
+function declaredTargetIds(targets: unknown): Set<string> {
+  const ids = new Set<string>();
+  for (const t of Array.isArray(targets) ? targets : []) {
+    if (t && typeof t === "object" && typeof t.id === "string") {
+      ids.add(t.id);
+    }
+  }
+  return ids;
+}
+
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+
+// What an interactive_context offered ForeverLearning, read back from a sent body so a reply is checked
+// against what its own body advertised, a resent one included.
+export function advertisedBy(interactiveContext: any): Advertised | null {
+  if (!interactiveContext) {
+    return null;
+  }
+  return {
+    interactiveId: interactiveContext.interactive_id,
+    targetIds: stringList(interactiveContext.capabilities?.target_ids),
+    operations: stringList(interactiveContext.capabilities?.operations),
+  };
+}
+
+// The interactive_context and feedback_context from a doc's interactive map (rules-checked) and the
+// catalog's entry for the page.
+export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null): InteractiveParts {
+  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
+  if (!map) {
+    return none;
+  }
+  const modelUrl = embedUrl(page, map.interactiveId);
+  if (!modelUrl) {
+    return none;
+  }
+  const declared = declaredTargetIds(map.targets);
+  const targetIds = stringList(catalogPage?.target_ids).filter(t => declared.has(t)).slice(0, MAX_ADVERTISED_TARGETS);
+  const operations = targetIds.length > 0 ? stringList(catalogPage?.operations) : [];
+  const context = parseContext(map.contextJson);
+  const { snapshot, dropped } = flattenContext(context);
+  return {
+    interactiveContext: {
+      interactive_id: map.interactiveId,
+      model_url: modelUrl,
+      basis: { state_epoch: map.basis.stateEpoch, state_cursor: map.basis.stateCursor },
+      snapshot,
+      capabilities: { target_ids: targetIds, operations },
+    },
+    feedbackContext: feedbackItems(context),
+    dropped,
+    contextUnreadable: "contextJson" in map && context === undefined,
+  };
+}
+
+// The trigger and prompt for a user or interactive unit. An interactive-origin trigger always names its
+// target, which ForeverLearning requires but does not need to find in the catalog.
+export function turnTrigger(kind: "user" | "interactive", doc: any) {
+  const text = String(doc.text ?? "").trim();
+  if (kind === "user") {
+    return { prompt: text, trigger: { kind: "learner_text", origin: "chat" } };
+  }
+  return {
+    prompt: text,
+    trigger: {
+      kind: text ? "learner_text" : "learner_help",
+      origin: "interactive",
+      target: { interactive_id: doc.interactive.interactiveId, target_id: doc.targetId },
+    },
+  };
+}
+
+// A log's completeness as ForeverLearning names it, or the default when the log carries none.
+export function completenessFlags(doc: any): Flags {
+  const c = doc.completeness;
+  return c ? { collection_active: c.collectionActive, unknown_periods: c.unknownPeriods, dropped: c.dropped } : NO_OBSERVATION;
+}
+
+export function eventTrigger(event: EventTrigger) {
+  return { kind: "system_event", origin: "activity_player", opportunity_id: event.opportunityId, reason: "run_completed" };
+}
+
+// The observation that ends an event turn's between_turn_activity.
+export function opportunityObservedEvent(event: EventTrigger, cursor: string) {
+  const o = event.observation;
+  return {
+    event_id: event.opportunityId,
+    observation_cursor: cursor,
+    name: "APOpportunityObserved",
+    actor: "system" as const,
+    occurred_at: event.occurredAt.toISOString(),
+    run_id: event.runId,
+    details: {
+      current: o.current,
+      completed_run: o.completedRun,
+      run_active: o.runActive,
+      learner_request_active: o.learnerRequestActive,
+      typing: o.typing,
+      guidance_active: o.guidanceActive,
+    },
+  };
+}

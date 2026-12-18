@@ -44,7 +44,7 @@ describe("matchAssistantHandler", () => {
     await expect(matchAssistantHandler({ resourceUrl: "https://authoring.concord.org/sequences/855" }, AUTH, loadIndex))
       .resolves.toEqual({
         provider: "foreverlearning", intro: "Hi", view: "page", studentCanChooseView: true,
-        forwardLogsWhileClosed: false, pageIds: [164319],
+        forwardLogsWhileClosed: false, uploadInteractiveState: false, pageIds: [164319],
       });
   });
 

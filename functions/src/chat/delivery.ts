@@ -46,11 +46,15 @@ export async function recordPending(ctx: DrainContext, unit: ChatUnit, turnSessi
   await batch.commit();
 }
 
+// The drain's idle work, run while it still holds the lock, before a write that releases it.
+export type BeforeRelease = () => Promise<void>;
+
 // One batch: the delivery, the provider that wrote it, status "error", the lock's release and a new
 // notice keyed by the delivery's id, so a message that fails again gets a second notice and an earlier
 // one is never rewritten.
 async function writeFailure(ctx: DrainContext, messageId: string, message: Record<string, any>,
-                            f: DeliveryFailure, providerId: string | undefined): Promise<void> {
+                            f: DeliveryFailure, providerId: string | undefined, beforeRelease: BeforeRelease): Promise<void> {
+  await beforeRelease();
   const delivery = newDelivery(messageId, f.state, f.code, f.requestId);
   const batch = admin.firestore().batch();
   addDeliveryProviderWrite(batch, sessionRef(ctx.parentRef), delivery.id, providerId);
@@ -65,9 +69,9 @@ async function writeFailure(ctx: DrainContext, messageId: string, message: Recor
 }
 
 export async function recordFailure(ctx: DrainContext, unit: ChatUnit, f: DeliveryFailure,
-                                    providerId: string | undefined): Promise<void> {
+                                    providerId: string | undefined, beforeRelease: BeforeRelease): Promise<void> {
   const source = sourceOf(unit);
-  await writeFailure(ctx, source.id, source.data(), f, providerId);
+  await writeFailure(ctx, source.id, source.data(), f, providerId, beforeRelease);
 }
 
 // A turn recorded as pending may have reached the provider, whatever failed after: its outcome is
@@ -81,8 +85,8 @@ export async function unconfirmedPending(ctx: DrainContext, requestId?: string):
 // A delivery left at REQUEST_PENDING is a dead drain's: it becomes an unknown failure the student
 // can recover, naming the saved request's id if it has none and keeping the provider recorded for it,
 // or is cleared if its message is gone. Any other delivery holds the queue.
-export async function deliveryFence(ctx: DrainContext, parent: Record<string, any>,
-                                    session: Partial<SessionDoc>): Promise<"drain" | "held"> {
+export async function deliveryFence(ctx: DrainContext, parent: Record<string, any>, session: Partial<SessionDoc>,
+                                    beforeRelease: BeforeRelease): Promise<"drain" | "held"> {
   const delivery = parent.delivery;
   if (!delivery) {
     return "drain";
@@ -95,9 +99,11 @@ export async function deliveryFence(ctx: DrainContext, parent: Record<string, an
     }
     const recorded = session.deliveryProvider;
     const providerId = recorded && recorded.deliveryId === delivery.id ? recorded.provider : undefined;
-    await writeFailure(ctx, delivery.messageId, message, await unconfirmedPending(ctx, delivery.requestId), providerId);
+    await writeFailure(ctx, delivery.messageId, message, await unconfirmedPending(ctx, delivery.requestId), providerId,
+      beforeRelease);
     return "held";
   }
+  await beforeRelease();
   await ctx.parentRef.set({ status: "error", lockedAt: FieldValue.delete() }, { merge: true });
   return "held";
 }

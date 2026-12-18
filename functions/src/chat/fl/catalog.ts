@@ -1,9 +1,14 @@
+import * as admin from "firebase-admin";
+
 import { PermanentUnitError } from "../permanent-error";
+import { FL_CATALOG_TTL_MS } from "./constants";
 
 // The session's pinned catalog (GET /v1/activity-player/sessions/{id}/catalog), as far as turns read it.
 export interface ApCatalogPage {
   page_id: string;
   task_ids: string[];
+  target_ids?: string[];    // the page's advertised guidance targets
+  operations?: string[];    // the directive ops the page allows
 }
 
 export interface ApCatalogActivity {
@@ -61,3 +66,34 @@ export async function cachedCatalog(sessionId: string, read: () => Promise<ApCat
 }
 
 export const clearCatalogCache = () => cache.clear();
+
+export const SESSION_CATALOGS = "sessionCatalogs";
+
+const parseKept = (json: unknown): ApCatalog | undefined => {
+  if (typeof json !== "string") {
+    return undefined;
+  }
+  try {
+    const catalog = JSON.parse(json);
+    return Array.isArray(catalog?.registry?.activities) ? catalog : undefined;
+  } catch (e) {
+    return undefined;
+  }
+};
+
+// The session's catalog, kept once read in a doc of its own under the learner class doc (as JSON, which
+// may nest arrays), so an instance with nothing cached reads it there before asking ForeverLearning.
+export function keptCatalog(classRef: admin.firestore.DocumentReference, sessionId: string,
+                            read: () => Promise<ApCatalog>): Promise<ApCatalog> {
+  return cachedCatalog(sessionId, async () => {
+    const ref = classRef.collection(SESSION_CATALOGS).doc(sessionId);
+    const kept = parseKept(await ref.get().then(snap => snap.get("catalog"), () => undefined));
+    if (kept) {
+      return kept;
+    }
+    const catalog = await read();
+    await ref.set({ catalog: JSON.stringify(catalog), expireAt: admin.firestore.Timestamp.fromMillis(Date.now() + FL_CATALOG_TTL_MS) })
+      .catch(e => console.warn(`[fl] catalog of session ${sessionId} not kept: ${e?.message ?? e}`));
+    return catalog;
+  });
+}

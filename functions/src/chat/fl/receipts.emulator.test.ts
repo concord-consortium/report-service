@@ -7,7 +7,7 @@ import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
 import { FL_RECEIPT_RELAYS, STALE_LOCK_MS } from "./constants";
-import { flHarness, serveActivities } from "./emulator-harness";
+import { WILDFIRE_INTERACTIVE, editedSse, flHarness, serveActivities } from "./emulator-harness";
 import { receiptTrackRef } from "./receipts";
 import deliveryRequestSchema from "./schemas/ap.delivery-request.v1.schema.json";
 import { FlStub, startFlStub } from "./stub";
@@ -61,10 +61,12 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
   const bodyOf = (r: { body: string }) => JSON.parse(r.body);
 
   // A learner's answered message: its deps, the reply's doc id and the reply's server record.
-  const answered = async (o: Offering, sse = "replays/hosted-new-http-1.sse") => {
+  const answered = async (o: Offering, sse: string | { sseText: string } = "replays/hosted-new-http-1.sse",
+                          interactive = false) => {
     const { deps } = depsFor();
-    stub.script("chat", { sse });
-    await handleMessageCreate(await o.send(`u${receipts++}`), o.conversation, deps);
+    stub.script("chat", typeof sse === "string" ? { sse } : sse);
+    const id = `u${receipts++}`;
+    await handleMessageCreate(await (interactive ? o.sendInteractive(id) : o.send(id)), o.conversation, deps);
     const [reply] = await replies(o.messagesCol);
     const record = (await o.parentRef.collection("server").doc(`reply-${reply.id}`).get()).data() as any;
     return { deps, replyId: reply.id, record };
@@ -124,6 +126,30 @@ describeEmu("the ForeverLearning receipt relay [emulator]", () => {
       request_id: record.requestId, component: "message", step_id: "", status: "reserved",
       binding: { page_visit_id: "pv-receipt", interactive_id: null, basis: null },
     });
+  });
+
+  it("binds a message receipt to the interactive the reply was delivered to", async () => {
+    const o = student().offering("302");
+    const { deps, replyId, record } = await answered(o, {
+      sseText: editedSse("replays/hosted-new-http-1.sse", p => { p.delivery.interactive_id = WILDFIRE_INTERACTIVE; }),
+    }, true);
+    expect(record.deliveryInteractiveId).toBe(WILDFIRE_INTERACTIVE);
+
+    await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(bodyOf(deliveries()[0]).binding).toEqual({ page_visit_id: "pv-receipt", interactive_id: WILDFIRE_INTERACTIVE, basis: null });
+  });
+
+  it("binds a message receipt to no interactive when the reply record has no delivery interactive", async () => {
+    const o = student().offering("303");
+    const { deps, replyId } = await answered(o);
+    await o.parentRef.collection("server").doc(`reply-${replyId}`).update({
+      deliveryInteractiveId: admin.firestore.FieldValue.delete(),
+    });
+
+    await receipt(o, deps, { sourceMessageId: replyId, status: "reserved" });
+
+    expect(bodyOf(deliveries()[0]).binding).toEqual({ page_visit_id: "pv-receipt", interactive_id: null, basis: null });
   });
 
   it("relays rendered after its reservation with no mayPresent, and refuses a reservation after it", async () => {

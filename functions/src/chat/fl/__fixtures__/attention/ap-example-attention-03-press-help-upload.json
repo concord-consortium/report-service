@@ -1,0 +1,99 @@
+{
+  "step": "3. The student revises the first answer, runs the simulation and presses Help: what is waiting is uploaded first",
+  "what_happens": "The revised answer was held, and the setting change and the finished run were waiting for the regular batch. Pressing Help sends all three at once and waits for this receipt, so the tutor reads them from the store. The same question id as before: the tutor is shown the newest answer for each question, so the revision replaces the first draft.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/attention/events",
+    "headers": {
+      "Content-Type": "application/json",
+      "FL-API-Version": "2026-12-01",
+      "X-User-Id": "ap:example-learner-1",
+      "Idempotency-Key": "ex1:b3:k1",
+      "Authorization": "Bearer <your Memory key>"
+    },
+    "body": {
+      "batch_id": "ex1:b3",
+      "stream_epoch": "ex1",
+      "events": [
+        {
+          "event_id": "ex1:e6",
+          "seq": 5,
+          "type": "setting_changed",
+          "occurred_at": "2026-12-14T15:02:30.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "interactive_id": "example-interactive-1",
+            "setting": "wind_speed"
+          }
+        },
+        {
+          "event_id": "ex1:e7",
+          "seq": 6,
+          "type": "sim_run",
+          "occurred_at": "2026-12-14T15:02:35.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "duration_ms": 3200,
+            "ended_by": "burned_out",
+            "fire_lines": 0,
+            "helitack_drops": 0,
+            "interactive_id": "example-interactive-1",
+            "run_id": "example-run-1",
+            "simulated_hours": 9,
+            "sparks": 1,
+            "towns_burned": 0,
+            "wind_direction_deg": 270,
+            "wind_speed_mph": 10,
+            "zone1_burn_percent": 37.5,
+            "zone1_drought": "mild",
+            "zone1_terrain": "plains",
+            "zone1_vegetation": "grass",
+            "zone2_burn_percent": 12,
+            "zone2_drought": "mild",
+            "zone2_terrain": "foothills",
+            "zone2_vegetation": "shrub",
+            "zones": 2
+          }
+        },
+        {
+          "event_id": "ex1:e5",
+          "seq": 7,
+          "type": "answer_saved",
+          "occurred_at": "2026-12-14T15:02:10.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "answer": "Synthetic answer A, revised. I changed one setting, ran the simulation twice and compared the two runs.",
+            "origin": "saved",
+            "question_id": "example-question-1",
+            "saved_before_ms": 0
+          }
+        }
+      ]
+    }
+  },
+  "receipt": {
+    "status": 202,
+    "body": {
+      "accepted": 3,
+      "dropped_fields": 0,
+      "dropped_events": [],
+      "duplicate": false,
+      "safety": {
+        "level": "unknown",
+        "source": "screen",
+        "crisis_resources": null
+      },
+      "usage": {
+        "unit": "none",
+        "units": 0,
+        "charged": false,
+        "mode": "test",
+        "allowance_remaining": null
+      },
+      "request_id": "req_3bde5cc6167fecb86ff3940051bfb745c53cd28f5f6131230a4ba12f15516889"
+    }
+  }
+}

@@ -1,8 +1,17 @@
+import { TurnFailure } from "../permanent-error";
+
 export type DeliveryState = "retryable" | "unknown" | "blocked" | "failed" | "closed";
 
-// A turn whose outcome the conversation must record as a delivery: the drain writes it on the
-// parent with a notice and stops draining; it is never stepped over.
-export class DeliveryFailure extends Error {
+// A turn whose outcome the conversation records as a delivery. For a turn the student is waiting on,
+// the drain writes it on the parent with a notice and stops draining; a quiet turn's failure is settled
+// and the drain steps over it.
+export class DeliveryFailure extends TurnFailure {
+  // set on a request refused with an HTTP status before any stream began
+  atDoor?: boolean;
+  // set on a chat that got no HTTP answer at all
+  noAnswer?: boolean;
+  // the HTTP status of a request refused before any stream began
+  httpStatus?: number;
   constructor(public readonly state: DeliveryState, public readonly code: string,
               public readonly requestId?: string) {
     super(`ForeverLearning delivery ${state} (${code})`);
@@ -11,10 +20,29 @@ export class DeliveryFailure extends Error {
   }
 }
 
+// A reply ForeverLearning committed under its request id that could not be read: a display part that
+// does not parse, or a packet that fails ap.response.v1.
+export const unreadableReply = (e: unknown): e is DeliveryFailure & { requestId: string } =>
+  e instanceof DeliveryFailure && e.code === "RESPONSE_INVALID" && !!e.requestId;
+
+// A chat answered 409 because another request in its session is unsettled: the same body under the
+// same key may be sent again once.
+export class RequestInProgress extends Error {
+  constructor(public readonly code: string, public readonly requestId?: string) {
+    super(`ForeverLearning chat in progress (${code})`);
+    this.name = "RequestInProgress";
+    Object.setPrototypeOf(this, RequestInProgress.prototype);
+  }
+}
+
+export const IN_PROGRESS_CODES = new Set(["DEVELOPER_REQUEST_IN_PROGRESS", "REQUEST_IN_PROGRESS"]);
+
 // DEVELOPER_OPERATION_REFUSED, as a 403 or an `error` event: closed or blocked by the status check's
 // answer, unknown when it gets none. ForeverLearning answers a closed session and an unknown session
 // id with the same 403, so only the status check tells them apart.
 export class SessionRefused extends Error {
+  // set on a request refused with an HTTP status before any stream began
+  atDoor?: boolean;
   constructor(public readonly requestId?: string) {
     super("ForeverLearning refused the session (DEVELOPER_OPERATION_REFUSED)");
     this.name = "SessionRefused";
@@ -39,8 +67,17 @@ const BLOCKED = new Set(["IDEMPOTENCY_KEY_REUSED"]);
 // that is missing or outside the table.
 export function refusalFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure | SessionRefused {
   if (code === "DEVELOPER_OPERATION_REFUSED") {
-    return new SessionRefused(requestId);
+    const refused = new SessionRefused(requestId);
+    refused.atDoor = true;
+    return refused;
   }
+  const failure = doorFailure(status, code, requestId);
+  failure.atDoor = true;
+  failure.httpStatus = status;
+  return failure;
+}
+
+function doorFailure(status: number, code: string | undefined, requestId?: string): DeliveryFailure {
   if (code && FAILED.has(code)) {
     return new DeliveryFailure("failed", code, requestId);
   }

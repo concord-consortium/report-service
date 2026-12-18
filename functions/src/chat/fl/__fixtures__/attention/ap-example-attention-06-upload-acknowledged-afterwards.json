@@ -1,0 +1,57 @@
+{
+  "step": "6. The upload of the changed answer is acknowledged after the tutor request has gone",
+  "what_happens": "This is the upload the client sent when Help was pressed in step 5. It was on its way when the tutor request went, and this receipt came two seconds after that request was made. Nothing was sent a second time and nothing was changed. From this receipt on the answer is in the store, and the next tutor request carries no unsaved_answers for it.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/attention/events",
+    "headers": {
+      "Content-Type": "application/json",
+      "FL-API-Version": "2026-12-01",
+      "X-User-Id": "ap:example-learner-1",
+      "Idempotency-Key": "ex1:b4:k1",
+      "Authorization": "Bearer <your Memory key>"
+    },
+    "body": {
+      "batch_id": "ex1:b4",
+      "stream_epoch": "ex1",
+      "events": [
+        {
+          "event_id": "ex1:e8",
+          "seq": 8,
+          "type": "answer_saved",
+          "occurred_at": "2026-12-14T15:03:20.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "answer": "Synthetic answer B, revised. I added what the second run showed.",
+            "origin": "saved",
+            "question_id": "example-question-2",
+            "saved_before_ms": 0
+          }
+        }
+      ]
+    }
+  },
+  "receipt": {
+    "status": 202,
+    "body": {
+      "accepted": 1,
+      "dropped_fields": 0,
+      "dropped_events": [],
+      "duplicate": false,
+      "safety": {
+        "level": "unknown",
+        "source": "screen",
+        "crisis_resources": null
+      },
+      "usage": {
+        "unit": "none",
+        "units": 0,
+        "charged": false,
+        "mode": "test",
+        "allowance_remaining": null
+      },
+      "request_id": "req_f4e88420dbd24671a9710849c7ff13a5933de8f6983a7efbbca8e626f385f9f9"
+    }
+  }
+}

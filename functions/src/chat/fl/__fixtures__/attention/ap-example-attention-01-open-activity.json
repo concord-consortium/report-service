@@ -1,0 +1,63 @@
+{
+  "step": "1. The student opens the activity",
+  "what_happens": "The app has prepared the tutoring session and uses its id as session_ref. The first batch says the activity opened. Nothing was saved in it before, so it carries no answers. No written answer is in the batch, so nothing was screened and safety is null.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/attention/events",
+    "headers": {
+      "Content-Type": "application/json",
+      "FL-API-Version": "2026-12-01",
+      "X-User-Id": "ap:example-learner-1",
+      "Idempotency-Key": "ex1:b1:k1",
+      "Authorization": "Bearer <your Memory key>"
+    },
+    "body": {
+      "batch_id": "ex1:b1",
+      "stream_epoch": "ex1",
+      "events": [
+        {
+          "event_id": "ex1:e1",
+          "seq": 1,
+          "type": "activity_opened",
+          "occurred_at": "2026-12-14T15:00:00.000Z",
+          "session_ref": "example-session-1",
+          "actor": "system",
+          "fields": {
+            "activity_id": "example-activity-1",
+            "restored_answers": 0,
+            "sequence_id": "example-sequence-1"
+          }
+        },
+        {
+          "event_id": "ex1:e2",
+          "seq": 2,
+          "type": "page_opened",
+          "occurred_at": "2026-12-14T15:00:00.000Z",
+          "session_ref": "example-session-1",
+          "actor": "user",
+          "fields": {
+            "page_id": "example-page-1"
+          }
+        }
+      ]
+    }
+  },
+  "receipt": {
+    "status": 202,
+    "body": {
+      "accepted": 2,
+      "dropped_fields": 0,
+      "dropped_events": [],
+      "duplicate": false,
+      "safety": null,
+      "usage": {
+        "unit": "none",
+        "units": 0,
+        "charged": false,
+        "mode": "test",
+        "allowance_remaining": null
+      },
+      "request_id": "req_eab8006c0a7a5b053073954cd2649fd2eb078033424e045d56154d4e9a6caf6e"
+    }
+  }
+}
