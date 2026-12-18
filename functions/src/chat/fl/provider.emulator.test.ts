@@ -128,6 +128,24 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       expect(routes()).toEqual(["prepare", "catalog", "catalog"]);
       expect(await replies(o.messagesCol)).toHaveLength(0);
     });
+
+    it("reads an open session's catalog a second time only when that ends inside the class lease", async () => {
+      const s = student();
+      const o = s.offering("134");
+      await handleMessageCreate(await o.send("u1"), o.conversation, depsFor().deps);
+      const sessionId = (await recordOf(s.classRef, o))?.sessionId as string;
+      clearCatalogCache();
+      await s.classRef.collection(SESSION_CATALOGS).doc(sessionId).delete();
+      stub.requests.length = 0;
+      stub.script("catalog", { hang: true });
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      await expect(handleMessageCreate(await o.send("u2"), o.conversation, depsFor({ requestTimeoutMs: 6_000 }).deps))
+        .rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+
+      expect(routes()).toEqual(["catalog"]);
+      warn.mockRestore();
+    });
   });
 
   it("reads a session's kept catalog on an instance with none cached, with no catalog call", async () => {
