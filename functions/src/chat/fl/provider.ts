@@ -585,7 +585,8 @@ export function createForeverLearningProvider({
     const firstUpload = firstUploadFor(classRef, unitOf(turn), turn.unit.docs[0].data(), userId);
     const started = Date.now();
     const limit = event ? turn.drainStartedAt + FL_EVENT_TURN_DEADLINE_MS : started + FL_TURN_BUDGET_MS;
-    // A second try of a call that got no answer leaves the chat its whole timeout before the limit.
+    // A second try of a call that got no answer ends the chat's timeout before the limit; a prepare's, with the
+    // activity fetch and catalog read still to come, can leave the chat that much less, as long lease waits do.
     const retryUntil = limit - FL_CHAT_TIMEOUT_MS;
     // An event turn's lease waits end a request's time before its limit, and every call it makes ends by it.
     const turnBudget = (): LeaseBudget =>
