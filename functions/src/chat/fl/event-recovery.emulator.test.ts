@@ -5,6 +5,7 @@ import * as admin from "firebase-admin";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate } from "../handle-create";
 import { clearCatalogCache } from "./catalog";
+import { FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
 import { assistants, displayEditedSse, editedSse, flHarness, serveActivities } from "./emulator-harness";
 import { EventCheck, classLease, eventChecksOf } from "./event-recovery";
 import { reservationRef } from "./reservation";
@@ -227,18 +228,97 @@ describeEmu("ForeverLearning later checks of an unsettled event turn [emulator]"
     const { s, o, provider, check } = await unsettled("421");
     await age(s.classRef, check);
     stub.script("recover", { recover: "in_progress", delayMs: 300 });
-    const idle = () => provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false, startedAt: Date.now() });
+    const idle = () => provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false, startedAt: Date.now(),
+      failing: false, studentWaiting: async () => false });
 
     await Promise.all([idle(), idle()]);
 
     expect(calls("recover")).toHaveLength(1);
   });
 
+  it("starts a student's message that arrives during a due check once that check ends, ahead of the next", async () => {
+    const { s, o, deps, check } = await unsettled("425");
+    await age(s.classRef, check);
+    await s.classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "eventChecks", "other"),
+      { ...check, sessionId: "other", requestId: "req_other", turnAt: Date.now() - 70_000, dueAt: Date.now() - 1 });
+    const checkMs = 800;
+    stub.script("recover", { recover: "in_progress", delayMs: checkMs }, { recover: "in_progress", delayMs: checkMs });
+    stub.script("chat", { sse: "replays/hosted-new-http-1.sse" });
+
+    const drain = handleMessageCreate(await o.sendLog("l1"), o.conversation, deps);
+    while (calls("recover").length === 0) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const sentAt = Date.now();
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await drain;
+
+    const chat = calls("chat")[0];
+    expect(chat).toBeDefined();
+    expect(calls("recover")[1]?.start ?? Infinity).toBeGreaterThan(chat.start);
+    expect(chat.start - sentAt).toBeLessThan(checkMs + 500);
+  });
+
+  it("gives due checks the drain's limit, skipping one with less than a request's time left of it", async () => {
+    const { s, o, provider, check } = await unsettled("426");
+    await age(s.classRef, check);
+
+    await provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false,
+      startedAt: Date.now() - FL_EVENT_TURN_DEADLINE_MS + 3_000, failing: false, studentWaiting: async () => false });
+
+    expect(routes()).not.toContain("recover");
+    expect((await onlyCheck(s.classRef)).checks).toBe(0);
+  });
+
+  it("runs no due check on a failure's idle work", async () => {
+    const { s, o, provider, check } = await unsettled("427");
+    await age(s.classRef, check);
+
+    await provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false, startedAt: Date.now(),
+      failing: true, studentWaiting: async () => false });
+
+    expect(routes()).not.toContain("recover");
+    expect((await onlyCheck(s.classRef)).checks).toBe(0);
+  });
+
+  describe("closes at idle", () => {
+    // A student with two closes waiting, of sessions no record names.
+    const withCloses = async (offeringId: string) => {
+      const { s, o, provider } = await unsettled(offeringId);
+      await s.classRef.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "closes"), {
+        a: { recordKey: "gone:1", kind: "end", operationId: "op-a", recordedAt: 1 },
+        b: { recordKey: "gone:2", kind: "end", operationId: "op-b", recordedAt: 2 },
+      });
+      const idle = (startedAt: number, studentWaiting: () => Promise<boolean> = async () => false) =>
+        provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: false, startedAt, failing: false,
+          studentWaiting });
+      return { idle };
+    };
+
+    it("sends no further close once a student's message is waiting", async () => {
+      const { idle } = await withCloses("428");
+
+      await idle(Date.now(), async () => calls("end").length >= 1);
+
+      expect(calls("end")).toHaveLength(1);
+    });
+
+    it("starts no close later than a request's time before the drain's limit", async () => {
+      const { idle } = await withCloses("429");
+      stub.script("end", { json: "synthetic/close-completed.json", delayMs: 400 });
+
+      await idle(Date.now() - FL_EVENT_TURN_DEADLINE_MS + FL_REQUEST_TIMEOUT_MS + 200);
+
+      expect(calls("end")).toHaveLength(1);
+    });
+  });
+
   it("leaves a due check to the wake when the drain hands a waiting turn on", async () => {
     const { s, o, provider, check } = await unsettled("424");
     await age(s.classRef, check);
 
-    await provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: true, startedAt: Date.now() });
+    await provider.atIdle!({ conversation: o.conversation, owner: o.owner, turnPending: true, startedAt: Date.now(),
+      failing: false, studentWaiting: async () => false });
 
     expect(routes()).not.toContain("recover");
     expect((await onlyCheck(s.classRef)).checks).toBe(0);

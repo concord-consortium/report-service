@@ -163,8 +163,9 @@ export interface TutorProvider {
   // its entry does not enable or a provider with no implementation. An unowned head, a unit naming no
   // place or no allowed activityUrl, and an answer unit with no provider get no call.
   switchActivity?(input: ActivityDoc): Promise<void>;
-  // called before the drain releases its lock or hands off: after its last unit, on a recorded delivery
-  // or at the delivery fence, and before a hand-off (turnPending)
+  // called while the drain holds its lock, before it releases it or hands off: after its last unit, before
+  // writing a recorded delivery or the delivery fence's release (failing), and before a hand-off
+  // (turnPending)
   atIdle?(input: IdleInput): Promise<void>;
   // called before the drain settles an event turn whose outcome was lost: a dead drain's, or one
   // answered but not saved
@@ -213,6 +214,12 @@ export interface IdleInput {
   turnPending: boolean;
   // ms, when the drain started
   startedAt: number;
+  // set before a recorded delivery's write or the fence's release: no event check runs, so the failure
+  // is not held for one
+  failing: boolean;
+  // whether a doc a student waits on is queued, so idle work stops for the drain to take its turn; never
+  // on a failure, whose queue is held
+  studentWaiting: () => Promise<boolean>;
 }
 
 // Builds each provider on first use only: a function holds only the secrets it declares, so a

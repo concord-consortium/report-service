@@ -12,7 +12,7 @@ import { Conversation, learnerConversation, legacyConversation, placeOf } from "
 import { Tour } from "./directives";
 import { clearActivityCache } from "./fetch-activity";
 import { DeliveryFailure } from "./fl/errors";
-import { handleMessageCreate } from "./handle-create";
+import { handleMessageCreate, handleWake } from "./handle-create";
 import { buildLogBatchEnvelope, createOpenAIProvider } from "./openai-provider";
 import { PermanentUnitError } from "./permanent-error";
 import { ChatTurn, TurnResult, TutorProvider, createProviderRegistry, noDeliveryRecovery } from "./provider";
@@ -888,6 +888,8 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
       const fake = fakeProvider();
       const switched: Array<{ id: string; routed: boolean }> = [];
       const idle: boolean[] = [];
+      // each call's failing flag, and whether the drain still held its lock when it ran
+      const idleSeen: Array<{ failing: boolean; locked: boolean }> = [];
       const provider = {
         ...fake.provider,
         switchActivity: async (input: any) => {
@@ -895,10 +897,12 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
         },
         atIdle: async (input: any) => {
           idle.push(input.turnPending);
+          const parent = (await db.doc(input.conversation.parentPath).get()).data() ?? {};
+          idleSeen.push({ failing: input.failing, locked: parent.status === "generating" && parent.lockedAt !== undefined });
         },
         ...over,
       };
-      return { ...fake, provider, switched, idle, registry: createProviderRegistry({ fake: () => provider }) };
+      return { ...fake, provider, switched, idle, idleSeen, registry: createProviderRegistry({ fake: () => provider }) };
     };
 
     it("tracks each doc a unit runs, and the docs it steps over for their page, as not routed", async () => {
@@ -911,6 +915,34 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
       expect(hooks.switched).toEqual([{ id: "l1", routed: true }, { id: "l2", routed: false }]);
       expect(hooks.idle).toEqual([false]);
+    });
+
+    it("tells atIdle whether a doc a student waits on is queued, a log not counting", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u0").set(learnerUser(setup.owner, 5, 1, BASE));
+      await setup.messagesCol.doc("l1").set(learnerLog(setup.owner, 5, 1, BASE + 1));
+      const waiting: boolean[] = [];
+      const hooks = tracking({
+        atIdle: async (input: any) => {
+          if (waiting.length > 0) {
+            return;
+          }
+          waiting.push(await input.studentWaiting());
+          await setup.messagesCol.doc("l2").set(learnerLog(setup.owner, 5, 1, BASE + 2));
+          waiting.push(await input.studentWaiting());
+          await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 3));
+          waiting.push(await input.studentWaiting());
+          await setup.messagesCol.doc("u1").delete();
+          await setup.messagesCol.doc("i1").set({
+            ...learnerUser(setup.owner, 5, 1, BASE + 4), kind: "interactive", replyTo: "interactive",
+          });
+          waiting.push(await input.studentWaiting());
+        },
+      });
+
+      await processAndDrain(learnerCtx(setup, hooks.registry, entryDoc("fake", 5)));
+
+      expect(waiting).toEqual([false, false, true, true]);
     });
 
     it("tells atIdle a turn is pending when the drain hands a capped turn to a wake", async () => {
@@ -939,6 +971,9 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
       expect(hooks.turns).toHaveLength(0);
       expect(hooks.idle).toEqual([false]);
+      expect(hooks.idleSeen).toEqual([{ failing: true, locked: true }]);
+      expect((await setup.parentRef.get()).data()).toMatchObject({ status: "error" });
+      expect((await setup.parentRef.get()).get("lockedAt")).toBeUndefined();
     });
 
     it("tells atIdle a turn is pending when held recovery controls hand off to a wake", async () => {
@@ -982,6 +1017,71 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
       expect((await setup.parentRef.get()).get("delivery")).toMatchObject({ state: "failed" });
       expect(hooks.idle).toEqual([false]);
+      expect(hooks.idleSeen).toEqual([{ failing: true, locked: true }]);
+    });
+
+    it("runs atIdle under the lock before a dead drain's pending delivery is recorded at the fence", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      await setup.parentRef.set({
+        delivery: { id: "d-1", messageId: "u1", state: "unknown", code: "REQUEST_PENDING", requestId: "req_1" },
+      }, { merge: true });
+      await setup.parentRef.collection("server").doc("session").set({ activityCurrent: "5" });
+      const hooks = tracking();
+      const fl = createProviderRegistry({ fake: () => hooks.provider, foreverlearning: () => hooks.provider });
+
+      await processAndDrain(learnerCtx(setup, fl, entryDoc("fake", 5)));
+
+      expect(hooks.idleSeen).toEqual([{ failing: true, locked: true }]);
+      expect((await setup.parentRef.get()).get("delivery")).toMatchObject({ code: "DELIVERY_UNCONFIRMED" });
+    });
+
+    it("finishes a failure's idle work before a Retry the student sends on seeing the failure runs", async () => {
+      const setup = await learnerSetup("78");
+      await setup.parentRef.set({ status: "idle", lockedAt: admin.firestore.FieldValue.delete() }, { merge: true });
+      await setup.messagesCol.doc("u1").set(learnerUser(setup.owner, 5, 1, BASE + 1));
+      const recovered: Array<{ id: string; idleDone: boolean }> = [];
+      let idleDone = false;
+      let retried: Promise<unknown> | undefined;
+      const hooks = tracking({
+        processTurn: async () => {
+          throw new DeliveryFailure("failed", "DEVELOPER_INVALID_REQUEST");
+        },
+        recover: async (req: any) => {
+          recovered.push({ id: req.control.id, idleDone });
+          return { disposition: "stale_or_invalid" };
+        },
+        atIdle: async () => {
+          await new Promise(r => setTimeout(r, 300));
+          idleDone = true;
+        },
+      });
+      const deps = { providers: () => hooks.registry, loadAssistants: async () => indexAssistants(entryDoc("fake", 5)) };
+      // the student's client, which sends a Retry as soon as the failure shows
+      const unsubscribe = setup.parentRef.onSnapshot(snap => {
+        const delivery = snap.get("delivery");
+        if (delivery && !retried) {
+          retried = (async () => {
+            await setup.messagesCol.doc("r1").set({
+              ...setup.owner, kind: "recovery", action: "retry", recoveryId: delivery.id,
+              createdAt: ts(Date.now()), activityId: 5, pageId: 1, pageVisitId: "pv",
+            });
+            await handleMessageCreate(await setup.messagesCol.doc("r1").get(), setup.conversation, deps);
+          })();
+        }
+      });
+
+      await handleMessageCreate(await setup.messagesCol.doc("u1").get(), setup.conversation, deps);
+      while (!retried) {
+        await new Promise(r => setTimeout(r, 10));
+      }
+      await retried;
+      unsubscribe();
+      for (const wake of await wakesFor(setup.uid)) {
+        await handleWake(wake, deps);
+      }
+
+      expect(recovered).toEqual([{ id: "r1", idleDone: true }]);
     });
   });
 

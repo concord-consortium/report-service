@@ -306,6 +306,33 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
       expect(fake.closed.map(c => c.sessionId)).toEqual(["a"]);
     });
 
+    it("starts no close once told to stop, keeping the rest for a later drain", async () => {
+      const ref = await classDoc({
+        closes: { a: close("201:1", "end", 1), b: close("201:2", "end", 2), c: close("201:3", "end", 3) },
+      });
+      const fake = fakeClient();
+
+      await sendCloses(ref, fake.client, newLeaseBudget(), { stop: async () => fake.closed.length === 1 });
+
+      expect(fake.closed.map(c => c.sessionId)).toEqual(["a"]);
+      expect(Object.keys((await stateOf(ref)).closes ?? {}).sort()).toEqual(["b", "c"]);
+    });
+
+    it("starts no close after its last start time", async () => {
+      const ref = await classDoc({ closes: { a: close("201:1", "end", 1), b: close("201:2", "end", 2) } });
+      const fake = fakeClient();
+      const end = (fake.client as any).end;
+      (fake.client as any).end = async (...args: [string, string, string]) => {
+        await new Promise(r => setTimeout(r, 300));
+        return end(...args);
+      };
+
+      await sendCloses(ref, fake.client, newLeaseBudget(), { lastStart: Date.now() + 150 });
+
+      expect(fake.closed.map(c => c.sessionId)).toEqual(["a"]);
+      expect(Object.keys((await stateOf(ref)).closes ?? {})).toEqual(["b"]);
+    });
+
     it("keeps a replaced session's record when its close completes", async () => {
       const ref = await classDoc({
         activities: { "201:1": { sessionId: "new" } },

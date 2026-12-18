@@ -371,15 +371,34 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     session = await readSession(sessionDocRef);
   };
 
-  // Work a provider tracking the conversation's activity does before the drain gives up its lock.
-  const idleWork = async (turnPending: boolean) => {
+  // Whether a doc a student waits on (a user or interactive doc) is queued after the cursor.
+  const studentWaiting = async () => {
+    let q = messagesCol.where("kind", "in", ["user", "interactive"]).orderBy("createdAt").orderBy(FieldPath.documentId());
+    if (lastSnap) {
+      q = q.startAfter(lastSnap);
+    }
+    return !(await q.limit(1).get()).empty;
+  };
+  const nobodyWaiting = async () => false;
+
+  // Work a provider tracking the conversation's activity does before the drain gives up its lock. On a
+  // failure (`failing`), the queue is held, so no queued message cuts it short.
+  const idleWork = async (turnPending: boolean, failing = false) => {
     const idleTracker = tracker
       ?? (learnerPath && session.activityCurrent !== undefined ? ctx.providers.get(FOREVERLEARNING_PROVIDER_ID) : null);
     if (idleTracker?.atIdle) {
-      await idleTracker.atIdle({ conversation, owner, turnPending, startedAt }).catch(e => {
+      await idleTracker.atIdle({
+        conversation, owner, turnPending, startedAt, failing, studentWaiting: failing ? nobodyWaiting : studentWaiting,
+      }).catch(e => {
         console.warn(`[chat] idle work on ${parentRef.path} failed: ${e?.message ?? e}`);
       });
     }
+  };
+
+  // Records the unit's delivery failure, its idle work done while the lock is still held, and ends the drain.
+  const failWith = async (unit: ChatUnit, failure: DeliveryFailure, providerId: string | undefined): Promise<never> => {
+    await recordFailure(ctx, unit, failure, providerId, () => idleWork(false, true));
+    throw new RecordedDelivery(failure);
   };
 
   // Lets the provider that sent an event turn whose outcome was lost check it later.
@@ -519,8 +538,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
     }
   }
   // A recorded delivery failure holds every later message until it is resolved.
-  if (await deliveryFence(ctx, parentHeld, session) === "held") {
-    await idleWork(false);
+  if (await deliveryFence(ctx, parentHeld, session, () => idleWork(false, true)) === "held") {
     return;
   }
 
@@ -757,16 +775,11 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
       }
       // A failed delivery is recorded for the student to recover, never stepped over or retried here.
       if (e instanceof DeliveryFailure) {
-        await recordFailure(ctx, unit, e, calledProviderId);
-        await idleWork(false);
-        throw new RecordedDelivery(e);
+        await failWith(unit, e, calledProviderId);
       }
       if (pendingRecorded) {
         console.error(`[chat] ${parentRef.path}: turn ${last.id} failed after it was sent`, e);
-        const failure = await unconfirmedPending(ctx, pendingRecorded.requestId);
-        await recordFailure(ctx, unit, failure, calledProviderId);
-        await idleWork(false);
-        throw new RecordedDelivery(failure);
+        await failWith(unit, await unconfirmedPending(ctx, pendingRecorded.requestId), calledProviderId);
       }
       // Transient failures must keep the OLD behaviour: propagate, leave the cursor put, and let the
       // next trigger retry. Skipping one would silently swallow the student's message.
@@ -895,9 +908,7 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
           worked = true;
           continue;
         }
-        await recordFailure(ctx, unit, failure, calledProviderId);
-        await idleWork(false);
-        throw new RecordedDelivery(failure);
+        await failWith(unit, failure, calledProviderId);
       }
     }
 

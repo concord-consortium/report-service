@@ -364,13 +364,23 @@ export async function unmarkTutorRequest(classRef: DocumentReference, recordKey:
   });
 }
 
-// Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back. An
-// end or discard is decided by the session's marks when it is sent. A completed close, or one refused
-// (a 4xx other than 408, 409 and 429), is deleted, with its record only when the record still names that
-// session; any other outcome keeps it, with its operation id, for a later drain.
+export interface CloseLimits {
+  // holds back a session's close, for a later drain
+  waits?: (sessionId: string) => Promise<boolean>;
+  // no close starts after this time
+  lastStart?: number;
+  // whether to stop before the next close
+  stop?: () => Promise<boolean>;
+}
+
+// Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back and
+// starting none after `lastStart` or once `stop` says so. An end or discard is decided by the session's
+// marks when it is sent. A completed close, or one refused (a 4xx other than 408, 409 and 429), is
+// deleted, with its record only when the record still names that session; any other outcome keeps it,
+// with its operation id, for a later drain.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
-                                 budget: LeaseBudget = newLeaseBudget(),
-                                 waits: (sessionId: string) => Promise<boolean> = async () => false): Promise<void> {
+                                 budget: LeaseBudget = newLeaseBudget(), limits: CloseLimits = {}): Promise<void> {
+  const { waits = async () => false, lastStart = Infinity, stop = async () => false } = limits;
   const snap = await classRef.get();
   const state = classFlStateOf(snap);
   const userId = snap.get("learnerId");
@@ -381,6 +391,9 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
   try {
     await withClassLease(classRef, "lease", closes.length * FL_REQUEST_TIMEOUT_MS, budget, async () => {
       for (const [sessionId, close] of closes) {
+        if (Date.now() > lastStart || await stop()) {
+          return;
+        }
         const now = classFlStateOf(await classRef.get());
         if (!now.closes?.[sessionId] || await waits(sessionId)) {
           continue;

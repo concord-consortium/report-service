@@ -1112,12 +1112,16 @@ export function createForeverLearningProvider({
   };
 
   // The conversation's due checks of unsettled event turns, one after another inside `deadline`.
-  const runDueChecks = async (classRef: DocumentReference, conversation: string, deadline: number) => {
+  const runDueChecks = async (classRef: DocumentReference, conversation: string, deadline: number,
+                              stop: () => Promise<boolean>) => {
     const snap = await classRef.get();
     const learnerId = snap.get("learnerId");
     const due = Object.values(eventChecksOf(snap))
       .filter(c => c.conversation === conversation && c.dueAt <= Date.now());
     for (const c of due) {
+      if (await stop()) {
+        return;
+      }
       const now = Date.now();
       const claimed = typeof learnerId === "string" ? await claimCheck(classRef, c.sessionId, now, now) : null;
       if (claimed && await runCheck(client, classRef, learnerId, claimed, deadline) === "skipped") {
@@ -1141,23 +1145,25 @@ export function createForeverLearningProvider({
   // A drain handing a waiting turn to a wake leaves the checks, the upload and the closes to it, and a
   // busy lease leaves them to the next drain, so they never delay a turn. The upload and the closes are
   // left too when the invocation has less than a call's time left.
-  const atIdle = async ({ conversation, owner, turnPending, startedAt }: IdleInput) => {
+  // Each step of idle work starts only with no student's message waiting, so the drain takes its turn
+  // instead: a due event check, the upload, and each close.
+  const atIdle = async ({ conversation, owner, turnPending, startedAt, failing, studentWaiting }: IdleInput) => {
     const classRef = learnerRef(db, conversation, owner);
     if (!classRef || turnPending) {
       return;
     }
-    await runDueChecks(classRef, conversation.parentPath, startedAt + FL_EVENT_TURN_DEADLINE_MS);
-    if (startedAt + FL_EVENT_TURN_DEADLINE_MS - Date.now() < FL_REQUEST_TIMEOUT_MS) {
+    if (!failing) {
+      await runDueChecks(classRef, conversation.parentPath, startedAt + FL_EVENT_TURN_DEADLINE_MS, studentWaiting);
+    }
+    if (startedAt + FL_EVENT_TURN_DEADLINE_MS - Date.now() < FL_REQUEST_TIMEOUT_MS || await studentWaiting()) {
       return;
     }
     await uploadFor(classRef, conversation.parentPath, startedAt, Date.now() + FL_REQUEST_TIMEOUT_MS);
-    const lastStart = startedAt + FL_EVENT_TURN_DEADLINE_MS - FL_REQUEST_TIMEOUT_MS;
-    if (Date.now() > lastStart) {
-      return;
-    }
-    const waits = closeWaits(classRef);
-    await sendCloses(classRef, client, { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) },
-      async sessionId => Date.now() > lastStart || waits(sessionId));
+    await sendCloses(classRef, client, { deadline: Math.min(newBudget().deadline, Date.now() + FL_REQUEST_TIMEOUT_MS) }, {
+      waits: closeWaits(classRef),
+      lastStart: startedAt + FL_EVENT_TURN_DEADLINE_MS - FL_REQUEST_TIMEOUT_MS,
+      stop: studentWaiting,
+    });
   };
 
   return {

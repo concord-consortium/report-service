@@ -8,7 +8,9 @@ import { ATTENTION_QUEUE, QueuedSignal, queueInTransaction } from "./attention-q
 import { ATTENTION_BATCHES, ATTENTION_RECEIPTS, uploadOnce } from "./attention-upload";
 import { clearCatalogCache } from "./catalog";
 import { createFlClient } from "./client";
-import { FL_SIGNAL_MAX_AGE_MS, FL_UPLOAD_MIN_CALL_MS, FL_UPLOAD_REFUSED_MS } from "./constants";
+import {
+  FL_EVENT_TURN_DEADLINE_MS, FL_REQUEST_TIMEOUT_MS, FL_SIGNAL_MAX_AGE_MS, FL_UPLOAD_MIN_CALL_MS, FL_UPLOAD_REFUSED_MS,
+} from "./constants";
 import { WILDFIRE_INTERACTIVE, WILDFIRE_URL, assistants, flHarness, serveActivities } from "./emulator-harness";
 import { classFlStateOf } from "./session";
 import { FlStub, startFlStub } from "./stub";
@@ -109,6 +111,23 @@ describeEmu("Attention uploads [emulator]", () => {
     expect(uploads()).toHaveLength(1);
     expect(types(0)).toEqual(["activity_opened", "answer_saved", "answer_saved", "page_opened", "setting_changed"]);
     expect(sent(0).events[0].fields.restored_answers).toBe(2);
+  });
+
+  it("uploads at idle only with a request's time left of the drain's limit and no student's message waiting", async () => {
+    const { s, o, sessionId } = await started("746");
+    await queueAnswers(s, o, sessionId, ["first"]);
+    const { provider } = depsFor(bothOn);
+    const idle = (startedAt: number, waiting = false) => provider.atIdle!({
+      conversation: o.conversation, owner: o.owner, turnPending: false, startedAt, failing: false,
+      studentWaiting: async () => waiting,
+    });
+
+    await idle(Date.now() - FL_EVENT_TURN_DEADLINE_MS + FL_REQUEST_TIMEOUT_MS - 1_000);
+    expect(uploads()).toHaveLength(1);
+    await idle(Date.now(), true);
+    expect(uploads()).toHaveLength(1);
+    await idle(Date.now());
+    expect(uploads()).toHaveLength(2);
   });
 
   it("uploads the session's first signals at idle, numbered from 1 in a new stream, and empties the queue", async () => {
