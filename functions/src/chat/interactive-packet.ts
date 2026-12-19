@@ -11,12 +11,15 @@ import { EventTrigger } from "./provider";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
 
 interface InteractiveContextSchema {
-  properties: { model_url: { maxLength: number }; capabilities: { properties: { target_ids: { maxItems: number } } } };
+  properties: { capabilities: { properties: { target_ids: { maxItems: number } } } };
 }
 const { properties: interactiveContextProps } =
   contextSchema.properties.interactive_context.anyOf[0] as InteractiveContextSchema;
 export const MAX_ADVERTISED_TARGETS = interactiveContextProps.capabilities.properties.target_ids.maxItems;
-export const MAX_MODEL_URL = interactiveContextProps.model_url.maxLength;
+
+// Model URL query parameters that change only how the model is shown, never its setup, so an authored URL
+// carrying them still names the catalog's model.
+export const DISPLAY_ONLY_PARAMS: readonly string[] = ["hazbotMode"];
 
 export interface InteractiveParts {
   interactiveContext: Record<string, unknown> | null;
@@ -31,7 +34,7 @@ export function embedUrl(page: Page, refId: string): string | null {
     for (const e of getVisibleEmbeddables(section) as any[]) {
       if (e.ref_id === refId) {
         const url = e.type === "ManagedInteractive" ? e.library_interactive?.data?.base_url : e.url;
-        return typeof url === "string" && url !== "" && url.length <= MAX_MODEL_URL ? url : null;
+        return typeof url === "string" && url !== "" ? url : null;
       }
     }
   }
@@ -53,6 +56,32 @@ function declaredTargetIds(targets: unknown): Set<string> {
 const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
+// A model URL's setup: its query parameters other than the display-only ones, in any order, whatever its host
+// and path. Null for a string that is not a URL.
+function setupOf(url: string): string | null {
+  let params: URLSearchParams;
+  try {
+    params = new URL(url).searchParams;
+  } catch {
+    return null;
+  }
+  return [...params].filter(([name]) => !DISPLAY_ONLY_PARAMS.includes(name))
+    .map(([name, value]) => `${name}=${value}`).sort().join("&");
+}
+
+// The catalog's model URL for an authored embed, exactly as the catalog lists it: ForeverLearning admits only
+// the pinned catalog's URLs. A page listing one sends it; a page listing several sends the one whose setup the
+// authored URL has. Null when none does, or with no catalog page.
+function catalogModelUrl(authored: string, catalogPage: ApCatalogPage | null): { url: string | null; sameSetup: boolean } {
+  const listed = stringList(catalogPage?.model_urls);
+  const setup = setupOf(authored);
+  const matches = listed.filter(url => setup !== null && setupOf(url) === setup);
+  if (listed.length === 1) {
+    return { url: listed[0], sameSetup: matches.length === 1 };
+  }
+  return matches.length === 1 ? { url: matches[0], sameSetup: true } : { url: null, sameSetup: false };
+}
+
 // What an interactive_context offered ForeverLearning, read back from a sent body so a reply is checked
 // against what its own body advertised, a resent one included.
 export function advertisedBy(interactiveContext: any): Advertised | null {
@@ -67,13 +96,22 @@ export function advertisedBy(interactiveContext: any): Advertised | null {
 }
 
 // The interactive_context and feedback_context from a doc's interactive map (rules-checked) and the
-// catalog's entry for the page.
-export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null): InteractiveParts {
+// catalog's entry for the page, from catalog `catalogVersion`.
+export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null,
+                                 catalogVersion: string): InteractiveParts {
   const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
   if (!map) {
     return none;
   }
-  const modelUrl = embedUrl(page, map.interactiveId);
+  const authoredUrl = embedUrl(page, map.interactiveId);
+  if (!authoredUrl) {
+    return none;
+  }
+  const { url: modelUrl, sameSetup } = catalogModelUrl(authoredUrl, catalogPage);
+  if (!sameSetup) {
+    console.warn(`[chat] page ${page.id}: authored model ${authoredUrl} has no setup in catalog ${catalogVersion}; `
+      + (modelUrl ? `sent its one model ${modelUrl}` : "sent no interactive_context"));
+  }
   if (!modelUrl) {
     return none;
   }

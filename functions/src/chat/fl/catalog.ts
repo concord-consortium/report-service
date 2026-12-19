@@ -7,6 +7,7 @@ import { FL_CATALOG_TTL_MS } from "./constants";
 export interface ApCatalogPage {
   page_id: string;
   task_ids: string[];
+  model_urls?: string[];    // the setups of the page's models, the only model_url values admitted
   target_ids?: string[];    // the page's advertised guidance targets
   operations?: string[];    // the directive ops the page allows
 }

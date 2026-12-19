@@ -1,4 +1,4 @@
-import { catalogPlace } from "./fl/catalog";
+import { ApCatalogPage, catalogPlace } from "./fl/catalog";
 import { NO_OBSERVATION, betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
 import { buildContext } from "./fl/packet";
 import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
@@ -8,7 +8,7 @@ import {
   FEEDBACK_ITEMS_KEY, MAX_FEEDBACK_ITEMS, MAX_FEEDBACK_TEXT, MAX_SNAPSHOT_STRING, MAX_SNAPSHOT_VALUES,
 } from "./interactive-context";
 import {
-  MAX_MODEL_URL, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
+  DISPLAY_ONLY_PARAMS, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
   turnTrigger,
 } from "./interactive-packet";
 import { EventObservation, EventTrigger } from "./provider";
@@ -20,6 +20,7 @@ const catalogPage = catalogPlace(catalogFixture(), "14384", "164319").page;
 const WILDFIRE = "106719-MwInteractive";
 const MODEL_URL = (catalogFixture().registry.activities.find(a => a.activity_id === "14384") as any)
   .pages.find((p: any) => p.page_id === "164319").model_urls[0];
+const VERSION = catalogFixture().registry.registry_version;
 
 const interactiveSchema = (contextSchema.properties.interactive_context.anyOf[0] as any).properties;
 const feedbackSchema = contextSchema.properties.feedback_context as any;
@@ -71,7 +72,7 @@ describe("the interactive context limits", () => {
 });
 
 describe("embedUrl", () => {
-  it("returns an MwInteractive's url, which is the catalog's model_url", () => {
+  it("returns an MwInteractive's url as authored", () => {
     expect(MODEL_URL).toEqual(expect.stringMatching(/^https:\/\/wildfire\.concord\.org\//));
     expect(embedUrl(page, WILDFIRE)).toBe(MODEL_URL);
   });
@@ -86,18 +87,11 @@ describe("embedUrl", () => {
     expect(embedUrl(withEmbed(WILDFIRE, e => { e.is_hidden = true; }), WILDFIRE)).toBeNull();
   });
 
-  it("keeps a url exactly at the cap and returns null for one longer", () => {
-    const urlOf = (length: number) => `https://x.org/${"a".repeat(length - "https://x.org/".length)}`;
-    const atCap = urlOf(MAX_MODEL_URL);
-    expect(atCap).toHaveLength(MAX_MODEL_URL);
-    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = atCap; }), WILDFIRE)).toBe(atCap);
-    expect(embedUrl(withEmbed(WILDFIRE, e => { e.url = urlOf(MAX_MODEL_URL + 1); }), WILDFIRE)).toBeNull();
-  });
 });
 
 describe("interactiveParts", () => {
   it("advertises only declared ids the catalog lists, in the catalog's order, with the page's operations", () => {
-    const parts = interactiveParts(map(), page, catalogPage);
+    const parts = interactiveParts(map(), page, catalogPage, VERSION);
     expect(advertisedBy(parts.interactiveContext)).toEqual({
       interactiveId: WILDFIRE, targetIds: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour"],
     });
@@ -114,7 +108,7 @@ describe("interactiveParts", () => {
   });
 
   it("skips a targets entry that is a string or has a numeric id", () => {
-    const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage);
+    const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage, VERSION);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["spark-button"]);
   });
 
@@ -123,39 +117,103 @@ describe("interactiveParts", () => {
     expect(maxItems).toBe(16);
     const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
     const wide = { ...catalogPage, target_ids: ids };
-    const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide);
+    const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide, VERSION);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, maxItems));
     expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
   });
 
   it("gives no operations when nothing is advertised or the catalog page lists no targets", () => {
-    expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage).interactiveContext))
+    expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION).interactiveContext))
       .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
-    const bare = { page_id: "164319", task_ids: ["page:164319"] };
-    expect(advertisedBy(interactiveParts(map(), page, bare).interactiveContext))
+    const bare = { page_id: "164319", task_ids: ["page:164319"], model_urls: [MODEL_URL] };
+    expect(advertisedBy(interactiveParts(map(), page, bare, VERSION).interactiveContext))
       .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
   });
 
   it("gives no interactive context with no map or an unknown ref_id", () => {
     const none = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
-    expect(interactiveParts(undefined, page, catalogPage)).toEqual(none);
-    expect(interactiveParts(map({ interactiveId: "999-MwInteractive" }), page, catalogPage)).toEqual(none);
+    expect(interactiveParts(undefined, page, catalogPage, VERSION)).toEqual(none);
+    expect(interactiveParts(map({ interactiveId: "999-MwInteractive" }), page, catalogPage, VERSION)).toEqual(none);
   });
 
   it("marks an unparsable contextJson unreadable, and a missing one not", () => {
-    const broken = interactiveParts(map({ contextJson: "{" }), page, catalogPage);
+    const broken = interactiveParts(map({ contextJson: "{" }), page, catalogPage, VERSION);
     expect(broken.interactiveContext?.snapshot).toEqual({});
     expect(broken.contextUnreadable).toBe(true);
     const { contextJson: _c, ...noContext } = map();
-    const missing = interactiveParts(noContext, page, catalogPage);
+    const missing = interactiveParts(noContext, page, catalogPage, VERSION);
     expect(missing.interactiveContext?.snapshot).toEqual({});
     expect(missing.contextUnreadable).toBe(false);
   });
 
   it("counts the snapshot values left out", () => {
     const wide = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`k${String(i).padStart(2, "0")}`, i]));
-    expect(interactiveParts(map({ contextJson: JSON.stringify(wide) }), page, catalogPage).dropped).toBe(2);
+    expect(interactiveParts(map({ contextJson: JSON.stringify(wide) }), page, catalogPage, VERSION).dropped).toBe(2);
   });
+});
+
+describe("interactiveParts' model_url", () => {
+  // The fixture's model on a branch build, as an authored embed can carry it.
+  const branchUrl = (url: string) =>
+    url.replace("https://wildfire.concord.org/", "https://models-resources.concord.org/wildfire-model/branch/hazbot-chat-mode/");
+  const otherSetup = (url: string, rules: string) => url.replace(/hazbotRules=\d+/, `hazbotRules=${rules}`);
+  const sent = (authored: string, catalogEntry: any) =>
+    interactiveParts(map(), withEmbed(WILDFIRE, e => { e.url = authored; }), catalogEntry, VERSION).interactiveContext;
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("has a fixture model whose setup names Hazbot's rules", () => {
+    expect(MODEL_URL).toMatch(/[?&]hazbotRules=\d+/);
+    expect(DISPLAY_ONLY_PARAMS).toContain("hazbotMode");
+  });
+
+  it("sends the catalog's URL for a branch build of its model in chat mode", () => {
+    expect(sent(`${branchUrl(MODEL_URL)}&hazbotMode=chat`, catalogPage)?.model_url).toBe(MODEL_URL);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("sends the catalog's URL exactly as listed, whatever the authored URL's parameter order", () => {
+    const listed = "https://wildfire.concord.org/index.html?b=2&showZoneLines&a=%2F";
+    expect(sent("https://example.org/model/?a=%2F&hazbotMode=chat&showZoneLines&b=2", { ...catalogPage, model_urls: [listed] })
+      ?.model_url).toBe(listed);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("picks the setup the authored URL has on a page listing several models", () => {
+    const models = [otherSetup(MODEL_URL, "98"), MODEL_URL, otherSetup(MODEL_URL, "99")];
+    expect(sent(`${branchUrl(MODEL_URL)}&hazbotMode=chat`, { ...catalogPage, model_urls: models })?.model_url).toBe(MODEL_URL);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("sends no interactive_context, and warns, when no listed model has the authored setup", () => {
+    const authored = otherSetup(MODEL_URL, "97");
+    const models = [otherSetup(MODEL_URL, "98"), otherSetup(MODEL_URL, "99")];
+    expect(sent(authored, { ...catalogPage, model_urls: models })).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain(`page ${page.id}`);
+    expect(warn.mock.calls[0][0]).toContain(authored);
+    expect(warn.mock.calls[0][0]).toContain(VERSION);
+    expect(warn.mock.calls[0][0]).toContain("sent no interactive_context");
+  });
+
+  it("sends a page's one model whatever the authored setup, warning when the setup differs", () => {
+    const authored = otherSetup(MODEL_URL, "97");
+    expect(sent(authored, catalogPage)?.model_url).toBe(MODEL_URL);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain(`sent its one model ${MODEL_URL}`);
+  });
+
+  it.each<[string, ApCatalogPage | null]>([
+    ["no catalog page", null], ["a catalog page listing no model", { page_id: "164319", task_ids: [], model_urls: [] }],
+  ])(
+    "sends no interactive_context, and warns, with %s", (_label, catalogEntry) => {
+      expect(sent(MODEL_URL, catalogEntry)).toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("sent no interactive_context");
+    });
 });
 
 describe("advertisedBy", () => {
@@ -190,7 +248,7 @@ describe("turnTrigger", () => {
 
 describe("the context packet with an interactive's parts", () => {
   const packetFor = (kind: "user" | "interactive", doc: Record<string, any>) =>
-    contextWith(interactiveParts(doc.interactive, page, catalogPage), doc, turnTrigger(kind, doc).trigger);
+    contextWith(interactiveParts(doc.interactive, page, catalogPage, VERSION), doc, turnTrigger(kind, doc).trigger);
 
   it.each<[string, "user" | "interactive", Record<string, any>, string | undefined]>([
     ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }, undefined],

@@ -516,7 +516,7 @@ export function createForeverLearningProvider({
     const catalog = await catalogFor(classRef, userId, sessionId, budget, retryUntil);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
-    const parts = interactiveParts(doc.interactive, page, place.place.page);
+    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version);
     const interactiveId = doc.interactive?.interactiveId;
     if (parts.dropped > 0) {
       console.warn(`[chat] snapshot dropped ${parts.dropped} values for ${interactiveId} in ${turn.conversation.parentPath}`);
