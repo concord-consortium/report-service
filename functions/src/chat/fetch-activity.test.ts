@@ -5,6 +5,7 @@ import {
   FETCH_TIMEOUT_MS,
   resolveActivityUrl,
   defaultActivityUrl,
+  unitActivityUrl,
   parseActivityResource,
   fetchWithGuards,
   getActivityResource,
@@ -16,6 +17,31 @@ import { PermanentUnitError } from "./permanent-error";
 describe("FETCH_TIMEOUT_MS", () => {
   it("is exported as a timeout in milliseconds, for scripts/seed-chat-assistants.js", () => {
     expect(FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(1000);
+  });
+});
+
+describe("unitActivityUrl", () => {
+  const doc = (data: Record<string, unknown>) => ({ get: (k: string) => data[k] });
+  const STAGING = "authoring.lara.staging.concord.org";
+
+  it("fetches from the doc's own allowlisted host, whatever the default", () => {
+    expect(unitActivityUrl(doc({ activityUrl: "https://authoring.concord.org/activities/9", activityId: 9 }), "9", STAGING))
+      .toBe("https://authoring.concord.org/api/v1/activities/9.json");
+  });
+
+  it.each<[string, Record<string, unknown>]>([["no activityUrl", {}], ["an empty activityUrl", { activityUrl: "" }]])(
+    "falls back to the default host for a doc with %s", (_label, data) => {
+      expect(unitActivityUrl(doc(data), "9", STAGING)).toBe(`https://${STAGING}/api/v1/activities/9.json`);
+    });
+
+  it("checks a doc with no activityId against the given activity", () => {
+    expect(unitActivityUrl(doc({ activityUrl: `https://${STAGING}/activities/9` }), "9"))
+      .toBe(`https://${STAGING}/api/v1/activities/9.json`);
+  });
+
+  it("refuses a doc whose activityId is another activity's", () => {
+    expect(() => unitActivityUrl(doc({ activityUrl: "https://authoring.concord.org/activities/9", activityId: 8 }), "9"))
+      .toThrow(PermanentUnitError);
   });
 });
 
@@ -272,6 +298,27 @@ describe("getActivityResource cache", () => {
     const b = await getActivityResource(url, { ttlMs: 60000 });
     expect((a as any).name).toBe("Cached");
     expect(b).toBe(a); // same cached object
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a fetch by a timeoutMs shorter than its own", async () => {
+    (global as any).fetch = jest.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    const started = Date.now();
+    await expect(getActivityResource("https://authoring.concord.org/api/v1/activities/9.json", { timeoutMs: 50 }))
+      .rejects.toMatchObject({ code: "ACTIVITY_FETCH_FAILED" });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("fails without fetching when no time is left, and still serves the cache", async () => {
+    const spy = jest.fn(async () => textResponse(JSON.stringify({ version: 2, name: "X", pages: [] }), { contentType: "application/json" }));
+    (global as any).fetch = spy;
+    const url = "https://authoring.concord.org/api/v1/activities/9.json";
+    await expect(getActivityResource(url, { timeoutMs: 0 })).rejects.toMatchObject({ code: "ACTIVITY_FETCH_FAILED" });
+    expect(spy).not.toHaveBeenCalled();
+    await getActivityResource(url);
+    expect((await getActivityResource(url, { timeoutMs: 0 }) as any).name).toBe("X");
     expect(spy).toHaveBeenCalledTimes(1);
   });
 

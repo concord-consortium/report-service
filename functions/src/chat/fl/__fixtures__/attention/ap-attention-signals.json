@@ -1,0 +1,67 @@
+{
+  "schema": "ap_activity.v1",
+  "events": {
+    "activity_opened": {
+      "fields": {
+        "activity_id": "id",
+        "sequence_id": "id",
+        "restored_answers": "count"
+      }
+    },
+    "page_opened": {
+      "fields": {
+        "page_id": "id",
+        "time_on_previous_page_ms": "duration"
+      }
+    },
+    "setting_changed": {
+      "fields": {
+        "interactive_id": "id",
+        "setting": {
+          "enum": ["wind_speed", "wind_direction", "zone_count", "zone_terrain", "zone_vegetation", "zone_drought"]
+        }
+      }
+    },
+    "sim_run": {
+      "fields": {
+        "interactive_id": "id",
+        "run_id": "id",
+        "ended_by": {
+          "enum": ["burned_out", "stopped", "restarted", "reloaded"]
+        },
+        "duration_ms": "duration",
+        "simulated_hours": { "number": [0, 10000] },
+        "wind_speed_mph": { "number": [0, 500] },
+        "wind_direction_deg": { "number": [0, 360] },
+        "zones": "count",
+        "sparks": "count",
+        "fire_lines": "count",
+        "helitack_drops": "count",
+        "towns_burned": "count",
+        "zone1_terrain": { "enum": ["plains", "foothills", "mountains"] },
+        "zone1_vegetation": { "enum": ["grass", "shrub", "forest", "forest_with_suppression"] },
+        "zone1_drought": { "enum": ["none", "mild", "medium", "severe"] },
+        "zone1_burn_percent": { "number": [0, 100] },
+        "zone2_terrain": { "enum": ["plains", "foothills", "mountains"] },
+        "zone2_vegetation": { "enum": ["grass", "shrub", "forest", "forest_with_suppression"] },
+        "zone2_drought": { "enum": ["none", "mild", "medium", "severe"] },
+        "zone2_burn_percent": { "number": [0, 100] },
+        "zone3_terrain": { "enum": ["plains", "foothills", "mountains"] },
+        "zone3_vegetation": { "enum": ["grass", "shrub", "forest", "forest_with_suppression"] },
+        "zone3_drought": { "enum": ["none", "mild", "medium", "severe"] },
+        "zone3_burn_percent": { "number": [0, 100] }
+      }
+    },
+    "feedback_shown": {
+      "fields": {
+        "interactive_id": "id",
+        "rule_set_id": "id",
+        "kind": {
+          "enum": ["feedback", "walkthrough_finished", "walkthrough_closed"]
+        },
+        "category": { "number": [0, 1000] },
+        "level": { "number": [1, 4] }
+      }
+    }
+  }
+}

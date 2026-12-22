@@ -6,7 +6,7 @@ import { AssistantIndex } from "./assistants";
 import { errorCodeOf } from "./codes";
 import { Conversation, inOffering, isLearnerConversation, wakeConversation } from "./conversation";
 import { RecordedDelivery } from "./delivery";
-import { DrainContext, acquireLock, processAndDrain, requestWake } from "./drain";
+import { DrainContext, QUEUED_KINDS, acquireLock, processAndDrain, requestWake } from "./drain";
 import { ReceiptRelay } from "./fl/receipts";
 import { pickOwnerFields, sameOwner } from "./owner";
 import { ProviderRegistry } from "./provider";
@@ -66,8 +66,8 @@ async function lockAndDrain(
   return "drained";
 }
 
-// Handles one created message doc. user, log and recovery docs drain the queue, which takes each in
-// order; a learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
+// Handles one created message doc. A doc of one of QUEUED_KINDS drains the queue, which takes each in order; a
+// learner's receipt is relayed without the lock; anything else (assistant docs) starts no work.
 export async function handleMessageCreate(snap: Snap, conversation: Conversation, deps: HandlerDeps): Promise<null> {
   const doc = snap.data();
   if (!doc) {
@@ -90,7 +90,7 @@ export async function handleMessageCreate(snap: Snap, conversation: Conversation
       return null;
     }
   }
-  if (doc.kind === "user" || doc.kind === "log" || doc.kind === "recovery") {
+  if (QUEUED_KINDS.includes(doc.kind)) {
     const outcome = await lockAndDrain(conversation, pickOwnerFields(doc), deps, `doc ${snap.id}`, true);
     // A drain held by a delivery failure may have looked for recovery docs before this one was
     // written, so a recovery that finds the lock taken leaves a wake behind it.

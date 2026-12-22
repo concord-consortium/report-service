@@ -521,6 +521,65 @@
       },
       "minItems": 0,
       "maxItems": 4
+    },
+    "unsaved_answers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "question_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "saved_before_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400000
+              }
+            },
+            "required": [
+              "question_id",
+              "text",
+              "saved_before_ms"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "question_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "cleared": {
+                "const": true
+              },
+              "saved_before_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400000
+              }
+            },
+            "required": [
+              "question_id",
+              "cleared",
+              "saved_before_ms"
+            ]
+          }
+        ]
+      }
     }
   },
   "required": [

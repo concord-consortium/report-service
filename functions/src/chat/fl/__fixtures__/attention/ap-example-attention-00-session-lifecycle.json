@@ -1,0 +1,138 @@
+{
+  "step": "0. The tutoring session around the activity",
+  "what_happens": "One tutoring session for one activity. It is prepared when the activity starts, and its id is the session_ref of every signal. The student asked the tutor in this activity, so the session is ended when the activity ends. These calls use the Activity Player key.",
+  "calls": [
+    {
+      "when": "The activity starts",
+      "request": {
+        "method": "POST",
+        "path": "/v1/quest/sessions",
+        "headers": {
+          "Content-Type": "application/json",
+          "FL-API-Version": "2026-12-01",
+          "X-Assignment-Id": "<your Activity Player assignment id>",
+          "X-User-Id": "ap:example-learner-1",
+          "Idempotency-Key": "ap-activity-00000000-0000-4000-8000-000000000001",
+          "Authorization": "Bearer <your Activity Player key>"
+        },
+        "body": {
+          "setup": {
+            "task": {
+              "kind": "practice",
+              "subject": "Wildfire science",
+              "assignment": "Synthetic task prompt for this example page."
+            },
+            "learner": null,
+            "display_name": "Tutor",
+            "team_dialog": false,
+            "posture": "guided"
+          }
+        }
+      },
+      "response_fields_used": {
+        "session_id": "example-session-1",
+        "status": "prepared"
+      },
+      "response_fields_used_when_present": {
+        "expires_at": "2027-01-13T15:00:00.000Z",
+        "note": "Read when the answer carries it. A prepared session with no tutor turn is not used after this time: a new one is prepared."
+      }
+    },
+    {
+      "when": "While the student works",
+      "see": "Files 01 to 03. Every signal carries session_ref example-session-1. These calls use the Memory key."
+    },
+    {
+      "when": "The student presses Help",
+      "see": "Files 04 and 05. Each tutor request carries session_id example-session-1."
+    },
+    {
+      "when": "The activity ends, after what is waiting has been sent",
+      "request": {
+        "method": "POST",
+        "path": "/v1/sessions/example-session-1/end",
+        "headers": {
+          "Content-Type": "application/json",
+          "FL-API-Version": "2026-12-01",
+          "X-Assignment-Id": "<your Activity Player assignment id>",
+          "X-User-Id": "ap:example-learner-1",
+          "Authorization": "Bearer <your Activity Player key>"
+        },
+        "body": {
+          "operation_id": "00000000-0000-4000-8000-000000000002"
+        }
+      }
+    }
+  ],
+  "unused_session": {
+    "what_happens": "Another activity, in which the student never asks the tutor. Its session is prepared the same way. With no tutor turn there is nothing to end, and the end route refuses such a session. It is kept and used again when the student returns. When your app says the activity is finished for good, it is discarded. A student may hold ten such sessions at a time, and a discard frees one place.",
+    "calls": [
+      {
+        "when": "The activity starts",
+        "request": {
+          "method": "POST",
+          "path": "/v1/quest/sessions",
+          "headers": {
+            "Content-Type": "application/json",
+            "FL-API-Version": "2026-12-01",
+            "X-Assignment-Id": "<your Activity Player assignment id>",
+            "X-User-Id": "ap:example-learner-1",
+            "Idempotency-Key": "ap-activity-00000000-0000-4000-8000-000000000003",
+            "Authorization": "Bearer <your Activity Player key>"
+          },
+          "body": {
+            "setup": {
+              "task": {
+                "kind": "practice",
+                "subject": "Wildfire science",
+                "assignment": "Synthetic task prompt for this example page."
+              },
+              "learner": null,
+              "display_name": "Tutor",
+              "team_dialog": false,
+              "posture": "guided"
+            }
+          }
+        },
+        "response_fields_used": {
+          "session_id": "example-session-2",
+          "status": "prepared"
+        },
+        "response_fields_used_when_present": {
+          "expires_at": "2027-01-13T15:00:00.000Z",
+          "note": "Read when the answer carries it. A prepared session with no tutor turn is not used after this time: a new one is prepared."
+        }
+      },
+      {
+        "when": "The student leaves without asking the tutor",
+        "see": "No call. The session is kept."
+      },
+      {
+        "when": "The student returns to the same activity",
+        "see": "No call. The same session id is used again, and no signal is sent again for it."
+      },
+      {
+        "when": "Your app says the activity is finished for good",
+        "request": {
+          "method": "POST",
+          "path": "/v1/sessions/example-session-2/discard",
+          "headers": {
+            "Content-Type": "application/json",
+            "FL-API-Version": "2026-12-01",
+            "X-Assignment-Id": "<your Activity Player assignment id>",
+            "X-User-Id": "ap:example-learner-1",
+            "Authorization": "Bearer <your Activity Player key>"
+          },
+          "body": {
+            "operation_id": "00000000-0000-4000-8000-000000000004"
+          }
+        },
+        "response_fields_used": {
+          "operation_id": "00000000-0000-4000-8000-000000000004",
+          "status": "completed"
+        },
+        "note": "A status of pending means the discard is not finished: send the same request again later, with the same operation_id."
+      }
+    ]
+  }
+}

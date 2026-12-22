@@ -1,5 +1,5 @@
 import { ApCatalog } from "./catalog";
-import { betweenTurnActivity, newInterval } from "./interval";
+import { betweenTurnActivity, newBuffer } from "./activity-buffer";
 import { ContextInput, buildContext } from "./packet";
 import { catalogFixture, codeOf, loadActivity, pageOf, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
@@ -16,7 +16,7 @@ const input = (overrides: Partial<ContextInput> = {}, doc: object = {}): Context
   doc: { activityId: "14384", pageId: "164319", pageVisitId: "pv-1", activityUrl: SEQUENCE_URL, ...doc },
   lessonId: LESSON_ID,
   trace: { clientRequestId: "req-1", investigationId: "inv-1", turn: 2 },
-  between: betweenTurnActivity(newInterval("epoch-1")),
+  between: betweenTurnActivity({ ...newBuffer(), captureEpoch: "epoch-1" }),
   ...overrides,
 });
 
@@ -50,7 +50,7 @@ describe("buildContext", () => {
         task_prompt: expect.stringMatching(/^Wildfire behaviors depend on several environmental factors\..*Hint: Consider how much moisture is in the plants\.$/),
       },
       interactive_context: null,
-      between_turn_activity: betweenTurnActivity(newInterval("epoch-1")),
+      between_turn_activity: betweenTurnActivity({ ...newBuffer(), captureEpoch: "epoch-1" }),
       feedback_context: [],
     });
   });

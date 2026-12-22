@@ -12,6 +12,18 @@ describe("catalogPlace", () => {
     expect(place.taskId).toBe("page:164319");
   });
 
+  it("gives a page's advertised targets in the catalog's order and its operations, empty on a page with no interactive", () => {
+    const wildfire = catalogPlace(catalog, "14384", "164319").page;
+    expect(wildfire.target_ids).toEqual([
+      "restart-button", "clear-all-button", "terrain-button", "spark-button", "start-button",
+      "terrain-panel-container", "terrain-next", "terrain-wind",
+    ]);
+    expect(wildfire.operations).toEqual(["highlight", "focus", "tour"]);
+    const plain = catalogPlace(catalog, "14383", "164310").page;
+    expect(plain.target_ids).toEqual([]);
+    expect(plain.operations).toEqual([]);
+  });
+
   it("refuses an activity, a page or a page task the catalog does not list", () => {
     expect(codeOf(() => catalogPlace(catalog, "99999", "164319"))).toBe("CATALOG_MISMATCH");
     expect(codeOf(() => catalogPlace(catalog, "14384", "164325"))).toBe("CATALOG_MISMATCH");

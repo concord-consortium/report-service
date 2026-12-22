@@ -29,8 +29,9 @@ describe("toReply", () => {
     });
     expect(parts.record).toEqual({
       requestId: "req_1", sessionId: "s1", pageVisitId: "pv-1", disposition: "reply", triggerKind: "learner_text",
-      directives: {},
+      deliveryInteractiveId: null, directives: {},
     });
+    expect(parts.packet).toEqual(packetOf("replays/hosted-new-http-1.sse"));
   });
 
   it("writes a no_reply as silent and unreserved", () => {
@@ -40,9 +41,10 @@ describe("toReply", () => {
     expect(parts.accepted).toEqual({ capture_epoch: "http-epoch", to_revision: "1" });
   });
 
-  it("writes a focus directive as a highlight and records its binding", () => {
+  it("records a focus directive's binding and leaves its mapping to the caller", () => {
     const parts = replyOf("replays/hosted-interactive-http-0.sse");
-    expect(parts.reply.highlights).toEqual([{ label: "Wind direction control", op: "focus" }]);
+    expect(parts.reply.highlights).toBeUndefined();
+    expect(parts.packet.directives).toHaveLength(1);
     expect(parts.record.directives).toEqual({
       "focus-wind-direction": {
         op: "focus", interactive_id: "reference-interactive",
@@ -51,13 +53,8 @@ describe("toReply", () => {
     });
   });
 
-  it("writes a highlight directive with its op", () => {
-    expect(replyOf("replays/local-v3-highlight.sse").reply.highlights).toEqual([{ label: "Wind controls", op: "highlight" }]);
-  });
-
-  it("records a tour's steps and writes no highlight for it", () => {
+  it("records a tour's steps", () => {
     const parts = replyOf("synthetic/tour-reply.sse");
-    expect(parts.reply.highlights).toBeUndefined();
     expect(parts.record.directives).toEqual({
       "tour-wind": {
         op: "tour", interactive_id: "reference-interactive",
@@ -68,6 +65,13 @@ describe("toReply", () => {
         },
       },
     });
+  });
+
+  it("records the packet's delivery interactive, null when the packet names none", () => {
+    const packet = packetOf("replays/hosted-new-http-1.sse");
+    packet.delivery.interactive_id = "106719-MwInteractive";
+    expect(toReply(packet, "req_1", "s1", "pv-1").record.deliveryInteractiveId).toBe("106719-MwInteractive");
+    expect(replyOf("replays/hosted-new-http-1.sse").record.deliveryInteractiveId).toBeNull();
   });
 
   it.each(CLOSEOUTS)("marks the closeout %s history-only", rel => {

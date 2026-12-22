@@ -57,24 +57,32 @@ const hostOf = (url: string) => {
   }
 };
 
+// The map's activity and page for a place it translates, or undefined for one sent as it is.
+function translated(map: StagingIdMap | undefined, place: TurnPlace) {
+  const activity = map?.activities.find(a => a.staging_lesson_id === place.lessonId
+    && a.staging_activity_id === place.activityId);
+  if (!map || !activity || hostOf(activity.staging_lesson_id) === hostOf(activity.lesson_id)) {
+    return undefined;
+  }
+  return { map, activity, page: activity.pages.find(p => p.staging_page_id === place.pageId) };
+}
+
 // The catalog's IDs for a turn's place. A place is translated only when the map lists its lesson on a
 // host other than the catalog's, so a lesson already on the catalog's host is sent as it is, map or
 // no map. A page of a listed lesson that the map does not list (a survey, hidden, completion or empty
 // page) is refused as CATALOG_MISMATCH, as an unlisted production page is.
 export function catalogIds(map: StagingIdMap | undefined, place: TurnPlace): CatalogIds {
-  const same: CatalogIds = { ...place, taskId: `page:${place.pageId}` };
-  const activity = map?.activities.find(a => a.staging_lesson_id === place.lessonId
-    && a.staging_activity_id === place.activityId);
-  if (!map || !activity || hostOf(activity.staging_lesson_id) === hostOf(activity.lesson_id)) {
-    return same;
+  const found = translated(map, place);
+  if (!found) {
+    return { ...place, taskId: `page:${place.pageId}` };
   }
-  const page = activity.pages.find(p => p.staging_page_id === place.pageId);
+  const { activity, page } = found;
   const taskId = page?.task_ids[`page:${place.pageId}`];
   if (!page || taskId === undefined) {
     throw new PermanentUnitError(`staging activity ${place.activityId} page ${place.pageId} is not in the staging ID map`,
       "CATALOG_MISMATCH");
   }
-  const sequence = map.sequences.find(s => s.staging_sequence_id === place.sequenceId);
+  const sequence = found.map.sequences.find(s => s.staging_sequence_id === place.sequenceId);
   return {
     lessonId: activity.lesson_id,
     activityId: activity.activity_id,
@@ -83,6 +91,17 @@ export function catalogIds(map: StagingIdMap | undefined, place: TurnPlace): Cat
     taskId,
     contentSha256: activity.content_sha256,
   };
+}
+
+// The catalog's task id for a task on a turn's page: translated through the page's task_ids for a
+// translated place, the same otherwise; undefined for a translated page or task the map lacks.
+export function catalogTaskId(map: StagingIdMap | undefined, place: TurnPlace, stagingTaskId: string): string | undefined {
+  const found = translated(map, place);
+  if (!found) {
+    return stagingTaskId;
+  }
+  const page = found.page;
+  return page && Object.prototype.hasOwnProperty.call(page.task_ids, stagingTaskId) ? page.task_ids[stagingTaskId] : undefined;
 }
 
 // One read of the map doc per loader per STAGING_MAP_CACHE_MS, so a re-seed reaches every instance

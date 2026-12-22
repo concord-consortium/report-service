@@ -551,6 +551,36 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "attentionQueue",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "attentionBatches",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "attentionReceipts",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sessionCatalogs",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sessionCatalogs",
+      "fieldPath": "catalog",
+      "ttl": false,
+      "indexes": []
+    },
+    {
       "collectionGroup": "answers_async",
       "fieldPath": "updated",
       "ttl": false,

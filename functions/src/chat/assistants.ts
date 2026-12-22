@@ -15,6 +15,12 @@ export interface AssistantEntry {
   studentCanChooseView: boolean;
   forwardLogsWhileClosed: boolean;
   pageIds?: number[];
+  // backend-only: turns started by events
+  eventTurns?: boolean;
+  // backend-only: logs uploaded as Attention signals
+  uploadInteractiveLogs?: boolean;
+  // the Activity Player forwards saved answers, and the backend uploads them to Attention, when true
+  uploadInteractiveState?: boolean;
 }
 
 export interface AssistantConfigDoc {
@@ -65,10 +71,11 @@ export interface MatchAssistantResponse {
   view: AssistantView;
   studentCanChooseView: boolean;
   forwardLogsWhileClosed: boolean;
+  uploadInteractiveState: boolean;
   pageIds?: number[];
 }
 
-// The callable's response carries no entry id.
+// The callable's response carries no entry id, and none of the entry's backend-only settings.
 export function assistantSettings(entry: AssistantEntry): MatchAssistantResponse {
   const out: MatchAssistantResponse = {
     provider: entry.provider,
@@ -76,6 +83,7 @@ export function assistantSettings(entry: AssistantEntry): MatchAssistantResponse
     view: entry.view,
     studentCanChooseView: entry.studentCanChooseView,
     forwardLogsWhileClosed: entry.forwardLogsWhileClosed,
+    uploadInteractiveState: entry.uploadInteractiveState === true,
   };
   if (entry.pageIds && entry.pageIds.length > 0) {
     out.pageIds = entry.pageIds;

@@ -1,0 +1,16 @@
+{
+  "schema": "ap_activity.v1",
+  "events": {
+    "answer_saved": {
+      "fields": {
+        "question_id": "id",
+        "origin": {
+          "enum": ["saved", "restored", "cleared"]
+        },
+        "saved_before_ms": "duration",
+        "over_length": "bool",
+        "answer": { "text": 4000 }
+      }
+    }
+  }
+}

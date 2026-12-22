@@ -8,9 +8,13 @@ import { legacyConversation } from "../conversation";
 import { WAKE_COLLECTION } from "../drain";
 import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
-import { clearCatalogCache } from "./catalog";
-import { BASE, FIXTURES, assistants, entry, fakeOpenAI, flHarness, serveActivities, ts } from "./emulator-harness";
+import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
+import { FL_CATALOG_TTL_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
+import {
+  BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
+} from "./emulator-harness";
 import { bodyHash } from "./reservation";
+import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { STAGING_MAP_PATH } from "./staging-map";
 import { FlStub, startFlStub } from "./stub";
@@ -46,7 +50,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     clearCatalogCache();
   });
 
-  const { depsFor, student, chats, bodyOf, replies } = flHarness(() => db, () => stub, "fl-uid");
+  const { depsFor, student, chats, bodyOf, replies, recordOf } = flHarness(() => db, () => stub, "fl-uid");
 
   it("answers a typed message on a sequence page with one prepare and one chat", async () => {
     const { classRef, offering } = student();
@@ -73,11 +77,93 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(docs[0].data()).toMatchObject({ needsReservation: true, sourceMessageId: "u1", activityId: 14384, pageId: 164319 });
     expect(docs[0].get("userText")).toMatch(/^I can help you find it\./);
     const record = (await o.parentRef.collection("server").doc(`reply-${docs[0].id}`).get()).data();
-    expect(record).toMatchObject({ requestId: expect.stringMatching(/^req_/), pageVisitId: "pv-164319" });
+    expect(chats()[0].requestId).toMatch(/^req_/);
+    expect(record).toMatchObject({ requestId: chats()[0].requestId, pageVisitId: "pv-164319" });
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
     const parent = (await o.parentRef.get()).data() as any;
     expect(parent.delivery).toBeUndefined();
     expect(parent.status).toBe("idle");
+  });
+
+  describe("a call that gets no answer", () => {
+    const routes = () => stub.requests.map(r => r.route);
+    beforeEach(() => {
+      jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it("reads the catalog a second time after a timeout of the production length and answers the turn", async () => {
+      const o = student().offering("130");
+      const { deps } = depsFor({ requestTimeoutMs: FL_REQUEST_TIMEOUT_MS });
+      stub.script("catalog", { hang: true });
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(routes()).toEqual(["prepare", "catalog", "catalog", "chat"]);
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+    });
+
+    it("prepares a second time under the same key after a timeout and answers the turn", async () => {
+      const o = student().offering("131");
+      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      stub.script("prepare", { hang: true });
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      const prepares = stub.requests.filter(r => r.route === "prepare");
+      expect(prepares).toHaveLength(2);
+      expect(prepares[1].headers["idempotency-key"]).toBe(prepares[0].headers["idempotency-key"]);
+      expect(await replies(o.messagesCol)).toHaveLength(1);
+    });
+
+    it("fails the turn as today when the second try times out too", async () => {
+      const o = student().offering("132");
+      const { deps } = depsFor({ requestTimeoutMs: 500 });
+      stub.script("catalog", { hang: true }, { hang: true });
+
+      await expect(handleMessageCreate(await o.send("u1"), o.conversation, deps)).rejects.toMatchObject({
+        code: "PROVIDER_ERROR", message: expect.stringMatching(/\/catalog failed: AbortError$/),
+      });
+
+      expect(routes()).toEqual(["prepare", "catalog", "catalog"]);
+      expect(await replies(o.messagesCol)).toHaveLength(0);
+    });
+
+    it("reads an open session's catalog a second time only when that ends inside the class lease", async () => {
+      const s = student();
+      const o = s.offering("134");
+      await handleMessageCreate(await o.send("u1"), o.conversation, depsFor().deps);
+      const sessionId = (await recordOf(s.classRef, o))?.sessionId as string;
+      clearCatalogCache();
+      await s.classRef.collection(SESSION_CATALOGS).doc(sessionId).delete();
+      stub.requests.length = 0;
+      stub.script("catalog", { hang: true });
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      await expect(handleMessageCreate(await o.send("u2"), o.conversation, depsFor({ requestTimeoutMs: 6_000 }).deps))
+        .rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+
+      expect(routes()).toEqual(["catalog"]);
+      warn.mockRestore();
+    });
+  });
+
+  it("reads a session's kept catalog on an instance with none cached, with no catalog call", async () => {
+    const { classRef, offering } = student();
+    const o = offering("133");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    const sessionId = (await recordOf(classRef, o))?.sessionId as string;
+    const kept = (await classRef.collection(SESSION_CATALOGS).doc(sessionId).get()).data();
+    expect(JSON.parse(kept?.catalog).registry.activities).toEqual(expect.any(Array));
+    expect(kept?.expireAt.toMillis()).toBeGreaterThan(Date.now() + FL_CATALOG_TTL_MS - 60_000);
+    clearCatalogCache();
+    stub.requests.length = 0;
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
+    expect(await replies(o.messagesCol)).toHaveLength(2);
   });
 
   it("never calls ForeverLearning for an anonymous run or another provider's activity", async () => {
@@ -104,7 +190,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
-  it("prepares one class session for two offerings that start at once", async () => {
+  it("prepares a session for each of two offerings of one activity that start at once", async () => {
     const { classRef, offering } = student();
     const a = offering("103");
     const b = offering("104");
@@ -114,36 +200,72 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await Promise.all([handleMessageCreate(ua, a.conversation, deps), handleMessageCreate(ub, b.conversation, deps)]);
 
     const prepareKeys = new Set(stub.requests.filter(r => r.route === "prepare").map(r => r.headers["idempotency-key"]));
-    expect(prepareKeys.size).toBe(1);
-    expect(chats()).toHaveLength(2);
-    const sessions = new Set(chats().map(r => bodyOf(r).session_id));
-    expect(sessions.size).toBe(1);
-    expect((await classRef.get()).get("providerState.foreverlearning.sessionId")).toBe([...sessions][0]);
+    expect(prepareKeys.size).toBe(2);
+    expect(chats().map(r => bodyOf(r).session_id).sort())
+      .toEqual([(await recordOf(classRef, a))?.sessionId, (await recordOf(classRef, b))?.sessionId].sort());
+    expect(new Set(chats().map(r => bodyOf(r).session_id)).size).toBe(2);
     expect(await replies(a.messagesCol)).toHaveLength(1);
     expect(await replies(b.messagesCol)).toHaveLength(1);
   });
 
-  it("sends no logs and reports an empty, unobserved interval", async () => {
+  it("sends the logs buffered since the last turn as events, and none once they are accepted", async () => {
     const { offering } = student();
     const o = offering("105");
     const { deps } = depsFor();
-    await o.send("l1", 14384, 164319, "log");
-    await o.send("l2", 14384, 164319, "log");
-    await o.send("l3", 14384, 164319, "log");
-    const u1 = await o.send("u1");
+    for (const id of ["l1", "l2", "l3"]) {
+      await handleMessageCreate(await o.send(id, 14384, 164319, "log"), o.conversation, deps);
+    }
 
-    await handleMessageCreate(u1, o.conversation, deps);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
-    expect(bodyOf(chats()[0]).context.envelope.trace.turn).toBe(1);
-    expect(bodyOf(chats()[0]).context.between_turn_activity).toMatchObject({
-      events: [], from_revision: "0", to_revision: "0",
+    const first = bodyOf(chats()[0]).context.between_turn_activity;
+    expect(first).toMatchObject({
+      from_revision: "0", to_revision: "3",
       completeness: { collection_active: true, coalesced: 0, dropped: 0, unknown_periods: true },
     });
-    expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("u1");
+    expect(first.events.map((e: any) => [e.event_id, e.observation_cursor])).toEqual([["l1", "1"], ["l2", "2"], ["l3", "3"]]);
+
+    await handleMessageCreate(await o.send("u2"), o.conversation, deps);
+
+    const second = bodyOf(chats()[1]).context.between_turn_activity;
+    expect(second).toMatchObject({ capture_epoch: first.capture_epoch, from_revision: "3", to_revision: "3", events: [] });
+    expect((await o.parentRef.get()).get("lastProcessedMessageId")).toBe("u2");
   });
 
-  it("serializes the class session's calls across offerings", async () => {
+  it("folds buffered events until the context fits its byte limit", async () => {
+    const o = student().offering("108f");
+    const { deps } = depsFor();
+    const wide = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "€".repeat(64)]));
+    for (let i = 1; i <= 12; i++) {
+      await o.messagesCol.doc(`l${i}`).set({ ...o.docFor("log", 14384, 164319), data: wide });
+      await handleMessageCreate(await o.messagesCol.doc(`l${i}`).get(), o.conversation, deps);
+    }
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const between = bodyOf(chats()[0]).context.between_turn_activity;
+    expect(between.events.length).toBeLessThan(12);
+    expect(between).toMatchObject({ to_revision: "12", completeness: { coalesced: 12 - between.events.length } });
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("starts a new capture epoch for a log in another activity", async () => {
+    const o = student().offering("107");
+    const { deps } = depsFor();
+    await handleMessageCreate(await o.send("l1", 14384, 164319, "log"), o.conversation, deps);
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+    await handleMessageCreate(await o.send("l2", 14385, 164327, "log"), o.conversation, deps);
+
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+    const [a, b] = chats().map(r => bodyOf(r).context.between_turn_activity);
+    expect(b.capture_epoch).not.toBe(a.capture_epoch);
+    expect(b).toMatchObject({ from_revision: "0", to_revision: "1" });
+    expect(b.events.map((e: any) => e.event_id)).toEqual(["l2"]);
+  });
+
+  it("serializes the class's ForeverLearning calls across offerings", async () => {
     const { offering } = student();
     const a = offering("106");
     const b = offering("107");
@@ -163,7 +285,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect(await replies(a.messagesCol)).toHaveLength(2);
     expect(await replies(b.messagesCol)).toHaveLength(1);
-    expect(stub.requests.map(r => r.route)).toEqual(["chat", "chat"]);
+    expect(stub.requests.map(r => r.route).sort()).toEqual(["catalog", "chat", "chat", "prepare"]);
     const spans = stub.requests.map(r => [r.start, r.end as number]).sort((x, y) => x[0] - y[0]);
     for (let i = 1; i < spans.length; i++) {
       expect(spans[i][0]).toBeGreaterThanOrEqual(spans[i - 1][1]);
@@ -175,12 +297,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     const o = offering("108");
     const { deps } = depsFor({ newBudget: () => ({ deadline: Date.now() + 1_000 }) });
     await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    const answeredKey = chats()[0].headers["idempotency-key"];
     stub.requests.length = 0;
     await classRef.update("providerState.foreverlearning.lease", { holder: "other", expiresAt: Date.now() + 120_000 });
 
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect(chats()).toHaveLength(0);
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([answeredKey]);
     const parent = (await o.parentRef.get()).data() as any;
     expect(parent.delivery).toMatchObject({ state: "retryable", code: "SESSION_BUSY", messageId: "u1" });
     expect(parent.lastProcessedMessageId).toBe("u0");
@@ -218,21 +342,25 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
   });
 
-  it("closes the class session a session_ended reply ends, for its other conversations", async () => {
+  it("closes the activity's session a session_ended reply ends, and leaves another offering's open", async () => {
     const { classRef, offering } = student();
     const a = offering("108c");
     const b = offering("108d");
     const { deps } = depsFor();
     await handleMessageCreate(await b.send("u0"), b.conversation, deps);
+    await handleMessageCreate(await a.send("u0"), a.conversation, deps);
     stub.script("chat", { sse: "replays/hosted-end-http-0.sse" });
     await handleMessageCreate(await a.send("u1"), a.conversation, deps);
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, a))?.closed).toBe(true);
+    expect((await recordOf(classRef, b))?.closed).toBeUndefined();
     stub.requests.length = 0;
 
-    await handleMessageCreate(await b.send("u1"), b.conversation, deps);
-
+    await handleMessageCreate(await a.send("u2"), a.conversation, deps);
     expect(stub.requests).toHaveLength(0);
-    expect((await b.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
+    expect((await a.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
+
+    await handleMessageCreate(await b.send("u1"), b.conversation, deps);
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
   });
 
   it("answers two queued pages in order, one chat per invocation", async () => {
@@ -277,15 +405,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(true);
   });
 
-  it("closes a refused session the status check reports closed, for every conversation that used it", async () => {
+  it("closes a refused session the status check reports closed, and only that activity's", async () => {
     const { classRef, offering } = student();
     const a = offering("111");
     const b = offering("112");
-    const c = offering("113");
     const { deps } = depsFor();
     await handleMessageCreate(await a.send("u0"), a.conversation, deps);
     await handleMessageCreate(await b.send("u0"), b.conversation, deps);
-    const firstSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
+    const answeredKey = chats()[0].headers["idempotency-key"];
     stub.requests.length = 0;
     stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
     stub.script("status", { json: "probes/status-closed.json" });
@@ -293,19 +420,14 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await a.send("u1"), a.conversation, deps);
 
     expect((await a.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, a))?.closed).toBe(true);
+    expect((await recordOf(classRef, a))?.tutorRequests).toEqual([answeredKey]);
 
     stub.requests.length = 0;
     await handleMessageCreate(await b.send("u1"), b.conversation, deps);
-    expect(stub.requests).toHaveLength(0);
-    expect((await b.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "SESSION_CLOSED" });
-
-    await handleMessageCreate(await c.send("u1"), c.conversation, deps);
-    expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat"]);
-    const secondSession = (await classRef.get()).get("providerState.foreverlearning.sessionId");
-    expect(secondSession).not.toBe(firstSession);
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
-    expect(await replies(c.messagesCol)).toHaveLength(1);
+    expect(stub.requests.map(r => r.route)).toEqual(["chat"]);
+    expect((await recordOf(classRef, b))?.closed).toBeUndefined();
+    expect(await replies(b.messagesCol)).toHaveLength(2);
   });
 
   it.each([
@@ -327,7 +449,23 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state, code });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBeUndefined();
+    expect((await recordOf(classRef, o))?.closed).toBeUndefined();
+  });
+
+  it("checks a refused session's status a second time after a timeout of the production length", async () => {
+    const { classRef, offering } = student();
+    const o = offering("114c");
+    const { deps } = depsFor({ requestTimeoutMs: FL_REQUEST_TIMEOUT_MS });
+    await handleMessageCreate(await o.send("u0"), o.conversation, deps);
+    stub.requests.length = 0;
+    stub.script("chat", { json: "probes/refusal-403.json", status: 403 });
+    stub.script("status", { hang: true }, { json: "probes/status-closed.json" });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(stub.requests.map(r => r.route)).toEqual(["chat", "status", "status"]);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
   });
 
   it("records a refusal as unknown when its status check cannot get the class lease", async () => {
@@ -364,7 +502,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     await handleMessageCreate(await o.send("u1"), o.conversation, deps);
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
   });
 
   it("checks the session's status for a refusal that comes as a stream error event", async () => {
@@ -382,7 +520,22 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(stub.requests.map(r => r.route)).toEqual(["prepare", "catalog", "chat", "status"]);
     expect((await o.parentRef.get()).get("delivery"))
       .toMatchObject({ state: "closed", code: "DEVELOPER_OPERATION_REFUSED", requestId: "req_refused" });
-    expect((await classRef.get()).get("providerState.foreverlearning.closed")).toBe(true);
+    expect((await recordOf(classRef, o))?.closed).toBe(true);
+  });
+
+  it.each(["DEVELOPER_INVALID_REQUEST", "REQUEST_FAILED"])("keeps counting a request whose stream began before a %s error", async code => {
+    const { classRef, offering } = student();
+    const o = offering(`124-${code}`);
+    const { deps } = depsFor();
+    stub.script("chat", { sseText: [
+      `data: ${JSON.stringify({ type: "metadata", request_id: "req_started" })}`,
+      `data: ${JSON.stringify({ type: "error", code })}`,
+    ].join("\n\n") + "\n\n" });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ code });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([chats()[0].headers["idempotency-key"]]);
   });
 
   it("steps over a turn whose context packet is invalid as CONTEXT_INVALID, with no chat", async () => {
@@ -483,6 +636,169 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
 
     expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "failed", code: "RESPONSE_INVALID" });
     expect(await replies(o.messagesCol)).toHaveLength(0);
+  });
+
+  describe("interactive turns", () => {
+    const BASIS = { state_epoch: "epoch-1", state_cursor: "4" };
+    const focus = (id: string, targetId: string) => ({
+      directive_id: id, tier: "observe", basis: BASIS, evidence_refs: ["page 164319"], op: "focus",
+      target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: targetId }, label: `Look at ${targetId}`,
+    });
+    const tour = {
+      directive_id: "tour-wind", tier: "observe", basis: BASIS, evidence_refs: ["page 164319"], op: "tour",
+      steps: [
+        { step_id: "s-terrain", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-button" },
+          caption: "Open Terrain Setup.", advance: "learner_next" },
+        { step_id: "s-wind", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-wind" },
+          caption: "Set the wind here.", advance: "learner_next" },
+      ],
+    };
+    const replyWith = (change: (packet: any) => void) =>
+      ({ sseText: editedSse("replays/hosted-new-http-1.sse", change) });
+
+    it("sends the interactive's context and trigger, and writes its advertised directives in order", async () => {
+      const o = student().offering("201");
+      const { deps } = depsFor();
+      stub.script("chat", replyWith(p => {
+        p.directives = [focus("focus-spark", "spark-button"), focus("focus-wind", "terrain-wind"), tour];
+      }));
+
+      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
+
+      const body = bodyOf(chats()[0]);
+      expect(validateContext(body.context)).toEqual({ ok: true, errors: [] });
+      expect(body.prompt).toBe("Where is the wind control?");
+      expect(body.context.trigger).toEqual({
+        kind: "learner_text", origin: "interactive", target: { interactive_id: WILDFIRE_INTERACTIVE, target_id: "terrain-wind" },
+      });
+      expect(body.context.interactive_context).toMatchObject({
+        interactive_id: WILDFIRE_INTERACTIVE, basis: BASIS,
+        capabilities: { target_ids: ["terrain-button", "terrain-wind"], operations: ["highlight", "focus", "tour"] },
+        snapshot: { windSpeed: 12 },
+      });
+      expect(body.context.feedback_context).toEqual([
+        { source: "interactive", text: "Try a higher wind", run_id: null, rule_id: null },
+      ]);
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.data()).toMatchObject({
+        sourceMessageId: "i1",
+        highlights: [{
+          label: "Look at terrain-wind", op: "focus", interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-wind",
+          directiveId: "focus-wind", basis: { stateEpoch: "epoch-1", stateCursor: "4" }, order: 1,
+        }],
+        tours: [{
+          tourId: "tour-wind", basis: { stateEpoch: "epoch-1", stateCursor: "4" }, order: 2,
+          steps: [
+            { interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-button", text: "Open Terrain Setup.", advance: "button",
+              receiptStepId: "s-terrain" },
+            { interactiveId: WILDFIRE_INTERACTIVE, targetId: "terrain-wind", text: "Set the wind here.", advance: "button",
+              receiptStepId: "s-wind" },
+          ],
+        }],
+      });
+    });
+
+    it("drops every directive on a typed turn with no interactive context", async () => {
+      const o = student().offering("202");
+      const { deps } = depsFor();
+      stub.script("chat", replyWith(p => {
+        p.directives = [focus("focus-wind", "terrain-wind")];
+      }));
+
+      await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+      expect(bodyOf(chats()[0]).context.interactive_context).toBeNull();
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.get("highlights")).toBeUndefined();
+      expect(reply.get("userText")).toEqual(expect.any(String));
+    });
+
+    it.each(["interactive", "chat"])("writes a silent reply with no directives for a no_reply to replyTo %s", async replyTo => {
+      const o = student().offering(`203-${replyTo}`);
+      const { deps } = depsFor();
+      stub.script("chat", { sseText: editedSse("replays/local-v3-no-reply.sse", p => {
+        p.directives = [focus("focus-wind", "terrain-wind")];
+      }) });
+
+      await handleMessageCreate(await o.sendInteractive("i1", { replyTo }), o.conversation, deps);
+
+      const [reply] = await replies(o.messagesCol);
+      const data = reply.data();
+      expect(data.userText).toBeNull();
+      for (const key of ["needsReservation", "highlights", "tours", "errorCode"]) {
+        expect(Object.keys(data)).not.toContain(key);
+      }
+    });
+
+    it("answers a refused interactive-surface turn with an error reply and no delivery", async () => {
+      const o = student().offering("204");
+      const { deps } = depsFor();
+      stub.script("chat", { json: "synthetic/refusal-429-capacity-limit.json", status: 429 });
+
+      await handleMessageCreate(await o.sendInteractive("i1"), o.conversation, deps);
+
+      const [reply] = await replies(o.messagesCol);
+      expect(reply.data()).toMatchObject({ userText: null, errorCode: "DEVELOPER_CAPACITY_LIMIT", sourceMessageId: "i1" });
+      const parent = (await o.parentRef.get()).data() as any;
+      expect(parent.delivery).toBeUndefined();
+      expect(parent.status).toBe("idle");
+      expect((await o.parentRef.collection("server").doc("request").get()).exists).toBe(false);
+    });
+  });
+
+  it("stops counting a request refused at the door as failed", async () => {
+    const { classRef, offering } = student();
+    const o = offering("123");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "probes/refusal-400-context.json", status: 400 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "failed", code: "DEVELOPER_INVALID_REQUEST" });
+    expect((await recordOf(classRef, o))?.tutorRequests).toEqual([]);
+  });
+
+  it("sends a chat answered 409 in progress once more, the same body under the same key, after its wait", async () => {
+    const o = student().offering("120");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-developer-request-in-progress.json", status: 409 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const [first, again] = chats();
+    expect(chats()).toHaveLength(2);
+    expect(again.headers["idempotency-key"]).toBe(first.headers["idempotency-key"]);
+    expect(again.body).toBe(first.body);
+    expect(again.start - (first.end as number)).toBeGreaterThanOrEqual(900);
+    expect(await replies(o.messagesCol)).toHaveLength(1);
+    expect((await o.parentRef.get()).get("delivery")).toBeUndefined();
+  });
+
+  it("records a chat answered 409 in progress twice as unconfirmed", async () => {
+    const o = student().offering("121");
+    const { deps } = depsFor();
+    stub.script("chat", { json: "synthetic/refusal-409-request-in-progress.json", status: 409 },
+      { json: "synthetic/refusal-409-request-in-progress.json", status: 409 });
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    expect(chats()).toHaveLength(2);
+    expect((await o.parentRef.get()).get("delivery")).toMatchObject({ state: "unknown", code: "DELIVERY_UNCONFIRMED" });
+  });
+
+  it("sends a typed turn in another activity on that activity's session, leaving the first one's record", async () => {
+    const { classRef, offering } = student();
+    const o = offering("122");
+    const { deps } = depsFor();
+    stub.script("end", { json: "synthetic/close-pending.json" });
+    await handleMessageCreate(await o.send("u1", 14384, 164319), o.conversation, deps);
+    const first = await recordOf(classRef, o, 14384);
+
+    await handleMessageCreate(await o.send("u2", 14385, 164327), o.conversation, deps);
+
+    expect(bodyOf(chats()[1]).session_id).toBe((await recordOf(classRef, o, 14385))?.sessionId);
+    expect(bodyOf(chats()[1]).session_id).not.toBe(first?.sessionId);
+    expect((await recordOf(classRef, o, 14384))?.sessionId).toBe(first?.sessionId);
   });
 
   it("starts a new investigation when the conversation moves from another provider", async () => {

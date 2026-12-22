@@ -255,11 +255,21 @@ service cloud.firestore {
     }
     function chatUserKeys() {
       return ['kind', 'text', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
-              'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount'];
+              'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount', 'interactive'];
     }
     function chatLogKeys() {
       return ['kind', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
-              'interactive_id', 'interactive_url', 'action', 'value', 'data'];
+              'interactive_id', 'interactive_url', 'action', 'value', 'data',
+              'observation', 'runId', 'completeness', 'interactive'];
+    }
+    function chatInteractiveKeys() {
+      return ['kind', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
+              'sequenceTitle', 'activityTitle', 'activityIndex', 'activityCount',
+              'text', 'replyTo', 'targetId', 'interactive'];
+    }
+    function chatAnswerKeys() {
+      return ['kind', 'createdAt', 'activityUrl', 'activityId', 'pageId', 'pageVisitId',
+              'refId', 'answerText', 'cleared'];
     }
     function chatRecoveryKeys() {
       return ['kind', 'createdAt', 'action', 'recoveryId', 'activityId', 'pageId', 'pageVisitId'];
@@ -297,12 +307,58 @@ service cloud.firestore {
         || ((v is map || v is list) && v.size() <= 100);
     }
 
+    function chatIdOk(v) {
+      return v is string && v.size() > 0 && v.size() <= 128;
+    }
+
+    // An interactive's state basis, echoed back on the tutor's directives.
+    function chatBasisOk(b) {
+      return b is map
+        && b.keys().hasOnly(['stateEpoch', 'stateCursor'])
+        && b.keys().hasAll(['stateEpoch', 'stateCursor'])
+        && b.stateEpoch is string && b.stateEpoch.size() > 0 && b.stateEpoch.size() <= 128
+        && b.stateCursor is string && b.stateCursor.size() > 0 && b.stateCursor.size() <= 20;
+    }
+
+    // The interactive a turn came from or is about. contextJson is the interactive's own context,
+    // free-form and serialized, which the backend parses and flattens.
+    function chatInteractiveMapOk(m) {
+      return m is map
+        && m.keys().hasOnly(['interactiveId', 'targets', 'basis', 'contextJson'])
+        && m.keys().hasAll(['interactiveId', 'targets', 'basis'])
+        && chatIdOk(m.interactiveId)
+        && m.targets is list && m.targets.size() <= 64
+        && chatBasisOk(m.basis)
+        && (!('contextJson' in m) || (m.contextJson is string && m.contextJson.size() <= 16384));
+    }
+
+    // The host state reported on each log of an interactive that has reported a run.
+    function chatObservationOk(o) {
+      return o is map
+        && o.keys().hasOnly(['current', 'completedRun', 'runActive', 'learnerRequestActive',
+                             'typing', 'guidanceActive'])
+        && o.keys().hasAll(['current', 'completedRun', 'runActive', 'learnerRequestActive',
+                            'typing', 'guidanceActive'])
+        && o.current is bool && o.completedRun is bool && o.runActive is bool
+        && o.learnerRequestActive is bool && o.typing is bool && o.guidanceActive is bool;
+    }
+
+    // The page visit's capture completeness, reported with an observation.
+    function chatCompletenessOk(c) {
+      return c is map
+        && c.keys().hasOnly(['collectionActive', 'unknownPeriods', 'dropped'])
+        && c.keys().hasAll(['collectionActive', 'unknownPeriods', 'dropped'])
+        && c.collectionActive is bool && c.unknownPeriods is bool
+        && c.dropped is int && c.dropped >= 0;
+    }
+
     function chatLearnerKindOk() {
       let d = request.resource.data;
       return (d.kind == 'user'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatUserKeys()))
                && chatTextOk(d.text) && d.text.size() > 0
-               && chatActivityUrlOk(d.activityUrl))
+               && chatActivityUrlOk(d.activityUrl)
+               && (!('interactive' in d) || chatInteractiveMapOk(d.interactive)))
         || (d.kind == 'log'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatLogKeys()))
                && chatActivityUrlOk(d.activityUrl)
@@ -310,7 +366,11 @@ service cloud.firestore {
                && chatOptionalStringOk(d, 'interactive_url', 4096)
                && chatOptionalStringOk(d, 'action', 256)
                && (!('value' in d) || chatLogValueOk(d.value))
-               && (!('data' in d) || chatLogValueOk(d.data)))
+               && (!('data' in d) || chatLogValueOk(d.data))
+               && (!('observation' in d) || chatObservationOk(d.observation))
+               && (!('runId' in d) || chatIdOk(d.runId))
+               && (!('completeness' in d) || chatCompletenessOk(d.completeness))
+               && (!('interactive' in d) || chatInteractiveMapOk(d.interactive)))
         || (d.kind == 'recovery'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatRecoveryKeys()))
                && d.action in ['retry', 'continue', 'new_session']
@@ -318,9 +378,23 @@ service cloud.firestore {
         || (d.kind == 'receipt'
                && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatReceiptKeys()))
                && d.sourceMessageId is string && d.sourceMessageId.size() > 0 && d.sourceMessageId.size() <= 128
-               && d.component is string && d.component.size() > 0 && d.component.size() <= 64
+               && d.component is string && d.component.size() > 0 && d.component.size() <= 128
                && d.stepId is string && d.stepId.size() <= 128
-               && d.status in ['reserved', 'rendered', 'stale', 'unavailable', 'unknown']);
+               && d.status in ['reserved', 'rendered', 'stale', 'unavailable', 'unknown', 'dismissed'])
+        || (d.kind == 'interactive'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatInteractiveKeys()))
+               && chatActivityUrlOk(d.activityUrl)
+               && (!('text' in d) || chatTextOk(d.text))
+               && d.replyTo in ['interactive', 'chat']
+               && chatIdOk(d.targetId)
+               && chatInteractiveMapOk(d.interactive))
+        || (d.kind == 'answer'
+               && d.keys().hasOnly(chatLearnerOwnerKeys().concat(chatAnswerKeys()))
+               && chatActivityUrlOk(d.activityUrl)
+               && chatIdOk(d.refId)
+               && d.cleared is bool
+               && (d.cleared ? !('answerText' in d)
+                             : ('answerText' in d && d.answerText is string && d.answerText.size() <= 16384)));
     }
 
     function chatLearnerMessageCreate(uid, offeringId) {

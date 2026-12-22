@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "status",
+    "session_id",
+    "request_id",
+    "accepted_activity"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ap.opportunity_receipt.v1"
+    },
+    "status": {
+      "enum": [
+        "claimed",
+        "in_progress",
+        "recoverable",
+        "suppressed",
+        "committed",
+        "failed",
+        "retired",
+        "unavailable"
+      ]
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "accepted_activity": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capture_epoch",
+            "from_revision",
+            "to_revision"
+          ],
+          "properties": {
+            "capture_epoch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "from_revision": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "to_revision": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason": {
+      "enum": [
+        "insufficient_context",
+        "active_work",
+        "delivery_unresolved",
+        "run_limit",
+        "page_visit_limit",
+        "cooldown"
+      ]
+    },
+    "provider_dispatches": {
+      "const": 0
+    },
+    "policy_version": {
+      "const": "ap-intervention-v1"
+    }
+  }
+}

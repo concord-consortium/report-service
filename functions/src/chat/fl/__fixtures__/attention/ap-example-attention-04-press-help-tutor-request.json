@@ -1,0 +1,126 @@
+{
+  "step": "4. The student presses Help: the tutor request",
+  "what_happens": "The tutor request is the one your app sends today: the page, the task, what started the turn, the simulation's state and the events since the last tutor request. Here those events are the setting change and the run of step 3, with the run's own detail. No feedback was shown, so that list is empty. One thing is different from today: no saved answer is added to the student's message. The tutor reads the newest saved answers from the store. The upload of step 3 was acknowledged first, so this request carries no unsaved_answers. It goes on the Activity Player key with the same session id and the same X-User-Id.",
+  "session_id": "example-session-1",
+  "tutor_request": {
+    "prompt": "",
+    "context": {
+      "schema_version": "ap.context_packet.v1",
+      "envelope": {
+        "catalog_version": "example-catalog-1",
+        "policy_ref": "example-policy-1",
+        "trace": {
+          "client_request_id": "example-request-1",
+          "investigation_id": "example-investigation-1",
+          "turn": 1
+        }
+      },
+      "trigger": {
+        "kind": "learner_help",
+        "origin": "activity_player"
+      },
+      "activity_context": {
+        "source": {
+          "system": "concord.activity-player",
+          "lesson_id": "https://authoring.example/api/v1/activities/example-activity-1.json"
+        },
+        "sequence_id": "example-sequence-1",
+        "activity_id": "example-activity-1",
+        "page_id": "example-page-1",
+        "page_visit_id": "example-visit-1",
+        "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "task_id": "example-task-1",
+        "task_prompt": "Synthetic task prompt for this example page."
+      },
+      "interactive_context": {
+        "interactive_id": "example-interactive-1",
+        "model_url": "https://interactive.example/index.html",
+        "basis": {
+          "state_epoch": "example-state-1",
+          "state_cursor": "7"
+        },
+        "snapshot": {
+          "wind_speed": 10,
+          "wind_speed_units": "mph",
+          "zones": 2
+        },
+        "capabilities": {
+          "target_ids": [
+            "example-target-1"
+          ],
+          "operations": [
+            "highlight",
+            "focus",
+            "tour"
+          ]
+        }
+      },
+      "between_turn_activity": {
+        "capture_epoch": "example-capture-1",
+        "from_revision": "4",
+        "to_revision": "7",
+        "events": [
+          {
+            "event_id": "example-event-5",
+            "observation_cursor": "5",
+            "name": "WindUpdated",
+            "actor": "student",
+            "occurred_at": "2026-12-14T15:02:30.000Z",
+            "run_id": null,
+            "details": {
+              "wind_speed": 10,
+              "wind_speed_units": "mph",
+              "wind_direction": 270
+            }
+          },
+          {
+            "event_id": "example-event-6",
+            "observation_cursor": "6",
+            "name": "SimulationStarted",
+            "actor": "student",
+            "occurred_at": "2026-12-14T15:02:31.800Z",
+            "run_id": "example-run-1",
+            "details": {
+              "wind_speed": 10,
+              "wind_speed_units": "mph",
+              "wind_direction": 270,
+              "zone0_vegetation": "grass",
+              "zone0_drought": "mild",
+              "zone1_vegetation": "shrub",
+              "zone1_drought": "mild",
+              "spark_count": 1,
+              "fire_line_markers": 0
+            }
+          },
+          {
+            "event_id": "example-event-7",
+            "observation_cursor": "7",
+            "name": "SimulationEnded",
+            "actor": "system",
+            "occurred_at": "2026-12-14T15:02:35.000Z",
+            "run_id": "example-run-1",
+            "details": {
+              "reason": "ByItself",
+              "zone0_burned_pct": 37.5,
+              "zone1_burned_pct": 12,
+              "example_town_1_burned": false,
+              "example_town_2_burned": false
+            }
+          }
+        ],
+        "provenance": {
+          "producer": "concord.activity-player",
+          "capture": "synthetic",
+          "adapter_version": "example-adapter-1"
+        },
+        "completeness": {
+          "collection_active": true,
+          "coalesced": 0,
+          "dropped": 0,
+          "unknown_periods": false
+        }
+      },
+      "feedback_context": []
+    }
+  }
+}
