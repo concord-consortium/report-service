@@ -272,11 +272,13 @@ describeEmu("Attention before a tutor request [emulator]", () => {
     expect(listed.every((a: any) => !uploaded.has(a.question_id))).toBe(true);
   });
 
-  it.each<[string, boolean]>([
-    ["ap-learn-task-reference-v1", true],
-    ["ap-learn-contract-sanity-20261203", false],
-  ])("sends the list on a session prepared on %s: %s", async (release, listed) => {
-    const { o, deps } = await started(release === "ap-learn-task-reference-v1" ? "805" : "806", release);
+  it.each<[string, string, boolean]>([
+    ["ap-learn-task-reference-v1", "805", true],
+    ["ap-learn-round-two-v1", "814", true],
+    ["ap-learn-setting-changes-v1", "815", true],
+    ["ap-learn-contract-sanity-20261203", "806", false],
+  ])("sends the list on a session prepared on %s (offering %s): %s", async (release, offeringId, listed) => {
+    const { o, deps } = await started(offeringId, release);
     await writeAnswer(o, "x1", "Wind pushes the fire.");
     stub.script("attention", { attention: true, delayMs: 5_000 });
 
