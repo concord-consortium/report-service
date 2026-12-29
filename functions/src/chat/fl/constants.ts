@@ -45,7 +45,9 @@ export const FL_CATALOG_TTL_MS = 30 * 24 * 3_600_000;
 // The least time before its deadline an upload is started with; with less left it waits for a later one.
 export const FL_UPLOAD_MIN_CALL_MS = 1_000;
 // The releases whose sessions take a tutor request's unsaved_answers; any other refuses the request.
-export const FL_ATTENTION_RELEASES: readonly string[] = ["ap-learn-attention-v1", "ap-learn-task-reference-v1"];
+export const FL_ATTENTION_RELEASES: readonly string[] = [
+  "ap-learn-attention-v1", "ap-learn-task-reference-v1", "ap-learn-round-two-v1", "ap-learn-setting-changes-v1",
+];
 // How long a tutor request waits for the upload made just before it.
 export const FL_ATTENTION_WAIT_MS = 3_000;
 // The wait before each later check of an unsettled event turn, the last repeated, and how long after
