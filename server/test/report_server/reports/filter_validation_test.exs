@@ -195,6 +195,9 @@ defmodule ReportServer.Reports.FilterValidationTest do
 
       assert {:error, :invalid, _} =
                FilterValidation.check_constrains_anything(%ReportFilter{exclude_internal: true})
+
+      assert {:error, :invalid, _} =
+               FilterValidation.check_constrains_anything(%ReportFilter{include_teacher_learners: true})
     end
 
     test "a dimension, a date or an application each constrain" do
