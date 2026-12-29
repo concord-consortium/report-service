@@ -361,6 +361,14 @@ defmodule ReportServerWeb.ReportFormLiveTest do
       refute has_element?(view, "#include_teacher_learners[checked]")
     end
 
+    test "renders on teacher status", %{conn: conn} do
+      {view, _user} = mount_form(conn, "teacher-status")
+      choose_first_filter(view)
+
+      assert has_element?(view, "#include_teacher_learners")
+      refute has_element?(view, "#include_teacher_learners[checked]")
+    end
+
     test "does not render on teacher actions", %{conn: conn} do
       {view, _user} = mount_form(conn, "teacher-actions")
       choose_first_filter(view)

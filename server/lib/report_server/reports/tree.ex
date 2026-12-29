@@ -152,13 +152,15 @@ defmodule ReportServer.Reports.Tree do
           slug: "resource-metrics-summary",
           title: "Summary Metrics by Assignment",
           subtitle: "Includes total number of schools, number of teachers, number of classes, and number of learners per resource.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
         ResourceMetricsDetailsReport.new(%Report{
           slug: "resource-metrics-details",
           title: "Detailed Metrics by Assignment",
           subtitle: "Includes teacher information, school information, number of classes, number of students, and assignment information per resource.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
         StudentAssignmentUsageReport.new(%Report{
           slug: "student-assignment-usage",
@@ -217,7 +219,8 @@ defmodule ReportServer.Reports.Tree do
           slug: "teacher-status",
           title: "Teacher Status",
           subtitle: "Shows what activities teachers have assigned to their classes and how many students have started them.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
       ]},
       %ReportGroup{slug: "school-reports", title: "School Reports", subtitle: "Reports about schools", children: [
@@ -226,6 +229,7 @@ defmodule ReportServer.Reports.Tree do
           title: "Detailed Metrics by School",
           subtitle: "Each row of this report will display the name of a school that had active teachers and students within the specified time period. Each school’s district, city, state, country, number of teachers, number of classes (including archived classes), number of students, class grade levels, and subject areas for the assignments associated with those teachers within the specified time period will also be included.",
           include_filters: [:country, :state, :subject_area],
+          form_options: [enable_include_teacher_learners: true],
           derives_learner_data: false
         })
       ]},
@@ -235,6 +239,7 @@ defmodule ReportServer.Reports.Tree do
           title: "Summary Metrics by Subject Area",
           subtitle: "Each row of this report will include a subject area that had active assignments (assigned by teachers and/or run by students) within the specified time period. Additional columns include number of countries, number of states, number of schools, number of teachers, number of classes (including archived classes), number of students, and class grade levels.",
           include_filters: [:country, :state, :subject_area],
+          form_options: [enable_include_teacher_learners: true],
           derives_learner_data: false
         })
       ]},

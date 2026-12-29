@@ -241,3 +241,22 @@ INSERT INTO admin_cohort_items VALUES (10,2,'Investigation',803);
 INSERT INTO admin_project_materials VALUES (3,901,'Investigation',802);
 -- An offering of another type in teacher 31's class 601 whose runnable id is activity 803's.
 INSERT INTO portal_offerings VALUES (707,'Investigation',803,601);
+
+-- Class 606, for the reports that count students: teacher 38's class, where ordinary student 81 and
+-- teacher learner 82 both ran activity 801. Those reports read run times and offering dates, which
+-- no other fixture row needs. Teacher 38 has no school, so these rows add no country or subject-area
+-- option.
+ALTER TABLE portal_offerings ADD COLUMN created_at DATETIME NULL;
+ALTER TABLE portal_runs ADD COLUMN start_time DATETIME NULL;
+INSERT INTO users VALUES (138,'gil','Gil','Teach','gil@e.org',NULL),
+  (111,'stu.eleven','Stu','Eleven','stu.eleven@e.org',NULL),(112,'gil.lm','Gil','Teach','gil.lm@e.org',NULL);
+INSERT INTO portal_teachers VALUES (38,138);
+INSERT INTO portal_clazzes (id, name, class_word) VALUES (606,'Class 606','f');
+INSERT INTO portal_teacher_clazzes VALUES (19,606,38);
+INSERT INTO portal_students (id, user_id, is_teacher_preview_student) VALUES (81,111,0),(82,112,1);
+INSERT INTO portal_student_clazzes VALUES (11,606,81),(12,606,82);
+INSERT INTO portal_offerings VALUES (706,'ExternalActivity',801,606,'2026-03-01 09:00:00');
+INSERT INTO portal_learners VALUES (910,81,706,'SECUREKEY910','2026-04-10 09:00:00'),
+  (911,82,706,'SECUREKEY911','2026-04-11 09:00:00');
+INSERT INTO portal_runs VALUES (10,910,'2026-04-10 10:00:00'),(11,911,'2026-04-12 10:00:00'),
+  (12,911,'2026-04-14 10:00:00');

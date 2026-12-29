@@ -34,7 +34,7 @@ defmodule ReportServer.Reports.Portal.ResourceMetricsDetailsReport do
         "left join portal_schools ps on (ps.id = psm.school_id)",
         "left join portal_districts pd on (pd.id = ps.district_id)",
         "left join portal_countries pco on (pco.id = ps.country_id)",
-        "left join portal_student_clazzes psc on (psc.clazz_id = pc.id)",
+        "left join portal_student_clazzes psc on (psc.clazz_id = pc.id#{teacher_learner_clazz_condition(report_filter.include_teacher_learners)})",
         # The "exists" clause is so that portal_learners without runs don't count towards "number_of_students"
         "left join portal_learners pl on (pl.offering_id = po.id and pl.student_id = psc.student_id
             and exists (select 1 from portal_runs r2 where r2.learner_id = pl.id))",

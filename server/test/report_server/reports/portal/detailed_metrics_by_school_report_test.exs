@@ -392,4 +392,15 @@ defmodule ReportServer.Reports.Portal.DetailedMetricsBySchoolReportTest do
       assert String.contains?(sql, "at.id IN (5)")
     end
   end
+
+  test "leaves teacher learners out of the class membership by default and keeps them when included" do
+    filter = %ReportFilter{country: [1]}
+    default = normalized_sql(DetailedMetricsBySchoolReport.get_query(filter, test_user()))
+    included = normalized_sql(DetailedMetricsBySchoolReport.get_query(%{filter | include_teacher_learners: true}, test_user()))
+
+    assert String.contains?(default,
+             "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id and exists (select 1 from portal_students tl where tl.id = psc.student_id and tl.is_teacher_preview_student = 0))")
+    assert String.contains?(included, "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id)")
+    refute String.contains?(included, "is_teacher_preview_student")
+  end
 end

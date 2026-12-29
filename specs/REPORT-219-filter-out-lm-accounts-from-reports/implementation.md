@@ -205,6 +205,7 @@ Tests, each named for the mutation it catches:
   - "a date range holding only a teacher learner's runs gives no row by default": `start_date` 2026-04-11, after the ordinary student's run; included, one row with 1 started and 2 runs. Catches the same misplacement through the date filters.
   - "Summary Metrics by Assignment counts no teacher learner by default": `number_of_students` 1, and 2 included. Catches the condition on Teacher Status alone.
 - `report_form_live_test.exs`: "renders on teacher status" beside the existing unchecked-render test. Catches the five reports missing from `tree.ex`.
+- `tree_test.exs`: the Learner Mode set from the step above gains the five slugs, so dropping the flag from any one of them fails it.
 
 `server/README.md`, "Teacher learner accounts": after the new sentence from the first step, "The reports that count students (Teacher Status and the Metrics reports) leave them out of every count, run total and run date the same way."
 

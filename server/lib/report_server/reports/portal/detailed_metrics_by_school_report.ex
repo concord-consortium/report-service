@@ -30,7 +30,7 @@ defmodule ReportServer.Reports.Portal.DetailedMetricsBySchoolReport do
         "join external_activities ea on (ea.id = po.runnable_id)",
         "left join taggings t on (t.taggable_type = 'ExternalActivity' and t.taggable_id = ea.id and t.context = 'subject_areas')",
         "left join admin_tags at on (at.id = t.tag_id and at.scope = 'subject_areas')",
-        "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id)",
+        "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id#{teacher_learner_clazz_condition(report_filter.include_teacher_learners)})",
         # The "exists" clause is so that portal_learners without runs don't count towards "# students started"
         "left join portal_learners pl on (pl.offering_id = po.id and pl.student_id = psc.student_id
           and exists (select 1 from portal_runs r2 where r2.learner_id = pl.id))",

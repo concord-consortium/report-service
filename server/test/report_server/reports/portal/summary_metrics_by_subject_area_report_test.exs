@@ -430,4 +430,26 @@ defmodule ReportServer.Reports.Portal.SummaryMetricsBySubjectAreaReportTest do
       assert String.contains?(sql, "WHERE (at.scope = 'subject_areas')")
     end
   end
+
+  test "leaves teacher learners out of the class membership by default and keeps them when included (starting from schools)" do
+    filter = %ReportFilter{country: [1]}
+    default = normalized_sql(SummaryMetricsBySubjectAreaReport.get_query(filter, test_user()))
+    included = normalized_sql(SummaryMetricsBySubjectAreaReport.get_query(%{filter | include_teacher_learners: true}, test_user()))
+
+    assert String.contains?(default,
+             "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id and exists (select 1 from portal_students tl where tl.id = psc.student_id and tl.is_teacher_preview_student = 0))")
+    assert String.contains?(included, "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id)")
+    refute String.contains?(included, "is_teacher_preview_student")
+  end
+
+  test "leaves teacher learners out of the class membership by default and keeps them when included (starting from subject areas)" do
+    filter = %ReportFilter{subject_area: [5]}
+    default = normalized_sql(SummaryMetricsBySubjectAreaReport.get_query(filter, test_user()))
+    included = normalized_sql(SummaryMetricsBySubjectAreaReport.get_query(%{filter | include_teacher_learners: true}, test_user()))
+
+    assert String.contains?(default,
+             "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id and exists (select 1 from portal_students tl where tl.id = psc.student_id and tl.is_teacher_preview_student = 0))")
+    assert String.contains?(included, "left join portal_student_clazzes psc on (psc.clazz_id = po_class.id)")
+    refute String.contains?(included, "is_teacher_preview_student")
+  end
 end

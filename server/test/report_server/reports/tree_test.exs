@@ -32,8 +32,9 @@ defmodule ReportServer.Reports.TreeTest do
       |> Enum.sort()
 
     assert offering == Enum.sort(~w(
-             student-actions student-actions-with-metadata student-answers student-assignment-usage
-             student-id-mapping student-metadata
+             resource-metrics-summary resource-metrics-details teacher-status school-metrics
+             summary-metrics-by-subject-area student-actions student-actions-with-metadata
+             student-answers student-assignment-usage student-id-mapping student-metadata
            ))
   end
 

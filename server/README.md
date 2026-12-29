@@ -71,9 +71,10 @@ per student or learner carries a `student_user_type` column: `teacher_learner` f
 Actions with Metadata, Student Answers, Assignment Usage by Student and a class's recent logs.
 Every report and export leaves those rows out unless its run includes them: the report form's
 Learner Mode checkbox, or `include_teacher_learners: true` in an API run's `report_filter`.
-`student_user_type` stays in the columns either way. The log events
-themselves are unchanged; the column comes from the portal, joined on as the other learner columns
-are.
+`student_user_type` stays in the columns either way. The reports that count students (Teacher
+Status and the Metrics reports) leave them out of every count, run total and run date the same
+way. The log events themselves are unchanged; the column comes from the portal, joined on as the
+other learner columns are.
 
 Two things must be in place before a release with this column serves traffic, because every
 learner query reads it and fails without it:

@@ -1,6 +1,21 @@
 defmodule ReportServer.Reports.ReportUtils do
   alias ReportServer.Reports.AllowedProjects
 
+  @doc """
+  The condition a report adds to its `portal_student_clazzes psc` join, so that every join built on
+  the class membership (learners, students, runs) leaves teacher learners out unless the filter
+  includes them. On the join, not in `WHERE`, so a class keeps its row when no other student is in
+  it.
+  """
+  def teacher_learner_clazz_condition(true), do: ""
+  def teacher_learner_clazz_condition(_include_teacher_learners),
+    do: " and exists (select 1 from portal_students tl where tl.id = psc.student_id and tl.is_teacher_preview_student = 0)"
+
+  @doc "The same choice as a condition on a `portal_students` table already joined under `table`."
+  def teacher_learner_student_condition(true, _table), do: ""
+  def teacher_learner_student_condition(_include_teacher_learners, table),
+    do: " and #{table}.is_teacher_preview_student = 0"
+
   def list_to_in(nil), do: "()"
   def list_to_in(list) do
     "(#{list |> Enum.map(&Integer.to_string/1) |> Enum.join(",")})"
