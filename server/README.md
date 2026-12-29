@@ -69,7 +69,9 @@ work is a teacher trying out an assignment, not a student's, so every report and
 per student or learner carries a `student_user_type` column: `teacher_learner` for that account and
 `student` for everyone else. That is Student ID Mapping, Student Metadata, Student Actions, Student
 Actions with Metadata, Student Answers, Assignment Usage by Student and a class's recent logs.
-Nothing is filtered out: a consumer keeps or drops those rows on this column. The log events
+Every report and export leaves those rows out unless its run includes them: the report form's
+Learner Mode checkbox, or `include_teacher_learners: true` in an API run's `report_filter`.
+`student_user_type` stays in the columns either way. The log events
 themselves are unchanged; the column comes from the portal, joined on as the other learner columns
 are.
 
@@ -87,6 +89,16 @@ learner query reads it and fails without it:
 
     Learner files uploaded before the release have no such field and read it as NULL, which is
     harmless: each run reads only the files it uploaded itself.
+
+**Rolling back past this release.** A run created from this release on stores
+`include_teacher_learners` in its `report_filter`, and an earlier release cannot load a filter with
+a key it does not know (`EctoReportFilter.load/1` builds the struct with `struct!/2`, which raises).
+Before rolling back, remove the key:
+
+```
+UPDATE report_runs SET report_filter = JSON_REMOVE(report_filter, '$.include_teacher_learners')
+WHERE JSON_CONTAINS_PATH(report_filter, 'one', '$.include_teacher_learners');
+```
 
 ### Who sees which students
 
@@ -195,7 +207,7 @@ bin/report_server eval 'ReportServer.Release.revoke_package_publisher("learn.con
 
 ### Recent logs for a class
 
-`GET /api/v1/classes/<class_id>/recent-logs` answers a class's log events from `logs_by_hour` (see "Querying recent logs"), about two minutes behind live, so a package and the Researcher Dashboard page see what students did today rather than the nightly copy's yesterday. It takes either a report-server API token (cc-data, a dashboard VM), checked as every other API route checks it, or a researcher's access token carrying `class:researcher-read` whose `context` names this class (the dashboard page, from an origin in `PACKAGES_CORS_ORIGINS`). On every call the class must be one the caller's project grants reach, with the caller's role flags read fresh from the portal for an access token; otherwise the answer is 403, the same whether or not the class exists. The class's learners are the ones a Student Actions run filtered to that class alone selects for the caller.
+`GET /api/v1/classes/<class_id>/recent-logs` answers a class's log events from `logs_by_hour` (see "Querying recent logs"), about two minutes behind live, so a package and the Researcher Dashboard page see what students did today rather than the nightly copy's yesterday. It takes either a report-server API token (cc-data, a dashboard VM), checked as every other API route checks it, or a researcher's access token carrying `class:researcher-read` whose `context` names this class (the dashboard page, from an origin in `PACKAGES_CORS_ORIGINS`). On every call the class must be one the caller's project grants reach, with the caller's role flags read fresh from the portal for an access token; otherwise the answer is 403, the same whether or not the class exists. The class's learners are the ones a Student Actions run filtered to that class alone selects for the caller, so teacher learners are left out.
 
 **The window.** The route reads from 00:00 UTC of the day before the query's date (`window_start`) to now, 24 to 48 hours, and never earlier. The day before that, `nightly_through`, is the last one it leaves to the nightly copy, so a caller that wants a class's whole history takes a Student Actions run ending on `nightly_through` and this route's rows from `window_start`, which meet with no gap; or a whole-history run whose query ran after the partitioner's 02:00 UTC run on `window_start`'s date finished, removing the overlap with this route's rows by `id`. The route returns every application's rows, so a caller whose run named applications filters these rows by `application`, the raw client value (`Activity Player`, not `Activity_Player`). This rests on the partitioner's run for `nightly_through` having succeeded; a failed run leaves that day out of every log report until the partitioner is rerun for it.
 

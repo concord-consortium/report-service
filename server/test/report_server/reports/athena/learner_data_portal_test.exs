@@ -20,12 +20,30 @@ defmodule ReportServer.Reports.Athena.LearnerDataPortalTest do
   end
 
   test "each learner carries its student_user_type into the upload" do
-    filter = %ReportFilter{filters: [:class], class: [602]}
+    filter = %ReportFilter{filters: [:class], class: [602], include_teacher_learners: true}
 
     assert {:ok, groups} = LearnerData.fetch(filter, admin())
 
     types = groups |> Enum.flat_map(& &1.learners) |> Map.new(&{&1.learner_id, &1.student_user_type})
     assert types == %{903 => "teacher_learner", 904 => "student"}
+  end
+
+  test "a filter selecting only a teacher learner finds no learners unless it includes them" do
+    filter = %ReportFilter{filters: [:student], student: [73]}
+
+    assert {:error, error} = LearnerData.fetch(filter, admin())
+    assert error == LearnerData.no_learners_error()
+    assert {:ok, []} = LearnerData.fetch(filter, admin(), allow_empty: true)
+
+    assert {:ok, [group]} = LearnerData.fetch(%{filter | include_teacher_learners: true}, admin())
+    assert Enum.map(group.learners, & &1.learner_id) == [903]
+  end
+
+  test "the learner count follows the choice" do
+    filter = %ReportFilter{filters: [:class], class: [601, 602]}
+
+    assert {:ok, 3} = LearnerData.count(filter, admin())
+    assert {:ok, 4} = LearnerData.count(%{filter | include_teacher_learners: true}, admin())
   end
 
   describe "permission_forms for a caller with a researcher project" do

@@ -18,7 +18,9 @@ defmodule ReportServer.Reports.Portal.StudentIdMappingReportDbTest do
     query
   end
 
-  defp learner_ids(user), do: user |> run() |> Enum.map(& &1.learner_id)
+  defp learner_ids(user, filter \\ filter()), do: user |> run(filter) |> Enum.map(& &1.learner_id)
+
+  defp including_teacher_learners, do: %{filter() | include_teacher_learners: true}
 
   defp run(user, filter \\ filter()) do
     query = query_for(user, filter)
@@ -48,9 +50,13 @@ defmodule ReportServer.Reports.Portal.StudentIdMappingReportDbTest do
   end
 
   test "student_user_type marks a teacher's learner mode account and no one else" do
-    by_learner = admin() |> run() |> Map.new(&{&1.learner_id, &1.student_user_type})
+    by_learner = admin() |> run(including_teacher_learners()) |> Map.new(&{&1.learner_id, &1.student_user_type})
 
     assert by_learner == %{901 => "student", 902 => "student", 903 => "teacher_learner", 904 => "student"}
+  end
+
+  test "teacher learners are left out by default" do
+    assert admin() |> learner_ids() |> Enum.sort() == [901, 902, 904]
   end
 
   test "run_remote_endpoint is byte-identical to the string LearnerData builds in Elixir" do
@@ -96,10 +102,12 @@ defmodule ReportServer.Reports.Portal.StudentIdMappingReportDbTest do
 
     test "a project researcher sees a strict subset of the project admin's learners" do
       researcher =
-        learner_ids(%User{portal_server: @server, portal_is_project_researcher: true, portal_user_id: 557})
+        learner_ids(%User{portal_server: @server, portal_is_project_researcher: true, portal_user_id: 557},
+          including_teacher_learners())
 
       project_admin =
-        learner_ids(%User{portal_server: @server, portal_is_project_admin: true, portal_user_id: 555})
+        learner_ids(%User{portal_server: @server, portal_is_project_admin: true, portal_user_id: 555},
+          including_teacher_learners())
 
       assert Enum.sort(researcher) == [901]
       assert Enum.sort(project_admin) == [901, 903, 904]
