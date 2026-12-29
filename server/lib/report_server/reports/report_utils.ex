@@ -115,6 +115,38 @@ defmodule ReportServer.Reports.ReportUtils do
     String.replace(url, ~r/[^a-z0-9]/, "-")
   end
 
+  # A run of line breaks and the whitespace around it, at the start or end of a value, then anywhere
+  # else. The lookbehind starts a match only at the first character of a whitespace run, and the
+  # lookahead tries the end alternative only where the rest of the value is whitespace, which keeps
+  # the match linear on a long run of spaces or of line breaks.
+  @line_break_at_edge ~S"^\s*[\r\n]\s*|(?<!\s)(?=\s*\z)\s*[\r\n]\s*\z"
+  @line_break ~S"(?<!\s)\s*[\r\n]\s*"
+  @line_break_at_edge_regex Regex.compile!(@line_break_at_edge)
+  @line_break_regex Regex.compile!(@line_break)
+
+  @doc """
+  Wraps the Athena expression `expr` so its text comes out on one line: each run of line breaks,
+  with the whitespace around it, becomes one space, and a run at the start or end is removed. Excel
+  ends a CSV row at a line break even inside a quoted cell. This is the rule the teacher
+  dashboard's CSV uses.
+  """
+  def single_line_sql(expr) do
+    "regexp_replace(regexp_replace(#{expr}, '#{@line_break_at_edge}', ''), '#{@line_break}', ' ')"
+  end
+
+  @doc """
+  Applies the `single_line_sql/1` rule to a string. Any other value is returned as it is.
+  """
+  def single_line(value) when is_binary(value) do
+    if String.contains?(value, ["\n", "\r"]) do
+      Regex.replace(@line_break_regex, Regex.replace(@line_break_at_edge_regex, value, ""), " ")
+    else
+      value
+    end
+  end
+
+  def single_line(value), do: value
+
   def ensure_not_empty(list, error_message) when is_list(list) do
     if Enum.empty?(list) do
       {:error, error_message}

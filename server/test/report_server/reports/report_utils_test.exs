@@ -120,4 +120,74 @@ defmodule ReportServer.Reports.ReportUtilsTest do
       end
     end
   end
+
+  describe "single_line_sql/1 and single_line/1" do
+    ## Evaluates the emitted expression as Athena would: both patterns are read back out of
+    ## the SQL and applied in order. single_line/1 must agree.
+    defp single_line(text) do
+      literal = "'((?:[^']|'')*)'"
+
+      [_, at_edge, anywhere] =
+        Regex.run(
+          ~r/\Aregexp_replace\(regexp_replace\(x, #{literal}, ''\), #{literal}, ' '\)\z/,
+          ReportUtils.single_line_sql("x")
+        )
+
+      compile = &(&1 |> String.replace("''", "'") |> Regex.compile!())
+      result = Regex.replace(compile.(anywhere), Regex.replace(compile.(at_edge), text, ""), " ")
+
+      assert ReportUtils.single_line(text) == result
+      result
+    end
+
+    test "replaces each run of line breaks, with the spaces around it, by one space" do
+      assert single_line("line 1\nline 2") == "line 1 line 2"
+      assert single_line("line 1\r\nline 2") == "line 1 line 2"
+      assert single_line("line 1\rline 2") == "line 1 line 2"
+      assert single_line("1. mean  \n\n  2. median\n3. mode") == "1. mean 2. median 3. mode"
+    end
+
+    test "drops line breaks at the start and end of a value" do
+      assert single_line("\n\n answer \n") == "answer"
+      assert single_line("a \n b \n") == "a b"
+      assert single_line("\r\n") == ""
+      assert single_line("\rx\r") == "x"
+    end
+
+    test "leaves whitespace alone where there is no line break" do
+      assert single_line("  two  spaces ") == "  two  spaces "
+      assert single_line("  x\ny  ") == "  x y  "
+    end
+
+    test "leaves a JSON-encoded line break, which is two characters, unchanged" do
+      encoded = Jason.encode!("line 1\nline 2")
+
+      assert single_line(encoded) == encoded
+    end
+
+    test "stays fast on a long run of spaces before a line break" do
+      ## A pattern without the lookbehind takes about 10 seconds here, and over two minutes on Trino at 100,000.
+      text = "a" <> String.duplicate(" ", 50_000) <> "b\nc"
+
+      {micros, result} = :timer.tc(fn -> single_line(text) end)
+
+      assert result == "a" <> String.duplicate(" ", 50_000) <> "b c"
+      assert micros < 1_000_000
+    end
+
+    test "stays fast on a long run of line breaks between words" do
+      ## Without the lookahead the end alternative backtracks over every line break in the run.
+      text = "a" <> String.duplicate("\n", 100_000) <> "b"
+
+      {micros, result} = :timer.tc(fn -> single_line(text) end)
+
+      assert result == "a b"
+      assert micros < 1_000_000
+    end
+
+    test "single_line/1 returns a value that is not a string as it is" do
+      assert ReportUtils.single_line(true) == true
+      assert ReportUtils.single_line(nil) == nil
+    end
+  end
 end
