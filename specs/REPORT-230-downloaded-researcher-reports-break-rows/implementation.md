@@ -298,7 +298,6 @@ Tests:
 ```elixir
   describe "get_log_cols/1" do
     test "puts event_value on one line and leaves every other column as it is" do
-      ## Catches event_value being left out, and wrapping more than event_value.
       cols = ReportQuery.get_log_cols()
 
       assert {ReportUtils.single_line_sql(~s("log"."event_value")), "event_value"} in cols

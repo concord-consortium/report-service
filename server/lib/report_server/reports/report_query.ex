@@ -75,6 +75,7 @@ defmodule ReportServer.Reports.ReportQuery do
       |> Enum.map(&(to_tuple("log", &1)))
       |> Enum.filter(&(!(is_username?(&1) && remove_username)))
       |> Enum.map(&(hash_username(&1, hide_names)))
+      |> Enum.map(&single_line_event_value/1)
   end
 
   def get_learner_cols(opts \\ []) do
@@ -160,6 +161,10 @@ defmodule ReportServer.Reports.ReportQuery do
     {"TO_HEX(SHA1(CAST(('#{hide_username_hash_salt}' || #{table_and_col}) AS VARBINARY)))", col}
   end
   defp hash_username(tuple, _), do: tuple
+
+  # Logging clients send event_value as free text, so it can hold line breaks.
+  defp single_line_event_value({table_and_col, col = "event_value"}), do: {ReportUtils.single_line_sql(table_and_col), col}
+  defp single_line_event_value(tuple), do: tuple
 
   # when the second parameter is true this hides the student name to prevent PII from being exposed by replacing it with the student_id while keeping the column name as student_name.
   defp hide_learner_student_name({_, "student_name"}, true) do

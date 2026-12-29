@@ -3,6 +3,7 @@ defmodule ReportServer.RecentLogsTest do
   use ExUnit.Case, async: false
 
   alias ReportServer.RecentLogs
+  alias ReportServer.Reports.ReportUtils
 
   @window_start 1_792_454_400_000
 
@@ -29,7 +30,8 @@ defmodule ReportServer.RecentLogsTest do
   end
 
   @select ~s(SELECT "log"."id" AS id, "log"."session" AS session, "log"."application" AS application, ) <>
-            ~s("log"."activity" AS activity, "log"."event" AS event, "log"."event_value" AS event_value, ) <>
+            ~s("log"."activity" AS activity, "log"."event" AS event, ) <>
+            "#{ReportUtils.single_line_sql(~s("log"."event_value"))} AS event_value, " <>
             ~s("log"."time" AS time, "log"."parameters" AS parameters, "log"."extras" AS extras, ) <>
             ~s("log"."run_remote_endpoint" AS run_remote_endpoint, "log"."timestamp" AS timestamp, ) <>
             ~s("learner"."user_id" AS user_id, "learner"."primary_user_id" AS primary_user_id, ) <>
