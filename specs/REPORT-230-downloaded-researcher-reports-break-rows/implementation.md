@@ -243,7 +243,7 @@ The multiple-choice and header-row tests need a resource with a multiple-choice 
     end
 
     test "the prompt and correct answer header rows are put on one line" do
-      ## Catches either header row emitting its expression raw.
+      ## Catches either header row emitting its expression raw, and a column with no header being wrapped.
       sql = choice_sql()
       prompt = "activities_1.questions['#{@choice_question}'].prompt"
       correct = "activities_1.questions['#{@choice_question}'].correctAnswer"
@@ -252,6 +252,8 @@ The multiple-choice and header-row tests need a resource with a multiple-choice 
       assert sql =~ "#{ReportUtils.single_line_sql(correct)} AS res_1_#{@choice_question}_choice"
       refute sql =~ "#{prompt} AS"
       refute sql =~ "#{correct} AS"
+      assert sql =~ "null AS user_id"
+      refute sql =~ "regexp_replace(regexp_replace(, "
     end
 ```
 

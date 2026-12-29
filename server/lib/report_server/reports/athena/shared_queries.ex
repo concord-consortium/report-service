@@ -241,7 +241,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
         all_columns
         |> Enum.with_index()
         |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Prompt'", else: Map.get(column, :header) || "null"
+          value = if idx == 0, do: "'Prompt'", else: header_value(Map.get(column, :header))
           "#{value} AS #{Map.get(column, :name)}"
         end)
         |> Enum.join(",\n  ")
@@ -250,7 +250,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
         all_columns
         |> Enum.with_index()
         |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Correct answer'", else: Map.get(column, :second_header) || "null"
+          value = if idx == 0, do: "'Correct answer'", else: header_value(Map.get(column, :second_header))
           "#{value} AS #{Map.get(column, :name)}"
         end)
         |> Enum.join(",\n  ")
@@ -473,13 +473,13 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
       case type do
         "clue_text_tile" ->
           [
-            %{name: "#{column_prefix}_text", value: "json_extract_scalar(#{answer}, '$.text')", header: prompt_header},
+            %{name: "#{column_prefix}_text", value: ReportUtils.single_line_sql("json_extract_scalar(#{answer}, '$.text')"), header: prompt_header},
             %{name: "#{column_prefix}_url", value: "json_extract_scalar(#{answer}, '$.url')", header: prompt_header}
           ]
         "image_question" ->
           [
             %{name: "#{column_prefix}_image_url", value: "json_extract_scalar(#{answer}, '$.image_url')", header: prompt_header},
-            %{name: "#{column_prefix}_text", value: "json_extract_scalar(#{answer}, '$.text')", header: prompt_header},
+            %{name: "#{column_prefix}_text", value: ReportUtils.single_line_sql("json_extract_scalar(#{answer}, '$.text')"), header: prompt_header},
             %{name: "#{column_prefix}_answer", value: answer, header: prompt_header}
           ]
 
@@ -487,13 +487,14 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
           # Opening an open response question without answering it saves the question's report state as the answer.
           # Every answer is JSON-encoded on its way to S3, so the placeholder arrives as an encoded string
           # (or, in parquet files written before April 2021, unencoded) and is blanked here, as is an answer the
-          # student typed and then cleared.
+          # student typed and then cleared. The text is put on one line for answers stored unencoded; an encoded
+          # answer has no raw line break to change.
           # note: conditional_model_url.() is not used here as students can answer with only audio responses, and in that
           # case the stored answer is missing or is only the report-state placeholder, so it does not show the audio.
           # Open response answers are only the text of the answer due to the question type being ported from the legacy
           # LARA built in open response questions which only saved the text.
           # Without the url column an audio-only answer looks unanswered.
-          text_column = %{name: "#{column_prefix}_text", value: open_response_text(answer), header: prompt_header}
+          text_column = %{name: "#{column_prefix}_text", value: ReportUtils.single_line_sql(open_response_text(answer)), header: prompt_header}
           url_column = %{name: "#{column_prefix}_url", value: model_url.(answers_source_key_with_no_answer_fallback), header: prompt_header}
 
           if remove_open_response_urls, do: [text_column], else: [text_column, url_column]
@@ -514,7 +515,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
           choice_ids_as_array = "CAST(json_extract(#{answer}, '$.choice_ids') AS ARRAY(VARCHAR))"
 
           [
-            %{name: "#{column_prefix}_choice", value: "array_join(transform(#{choice_ids_as_array}, x -> CONCAT(#{activities_table}.choices['#{question_id}'][x].content, #{answer_score})), ', ')", header: prompt_header, second_header: "#{activities_table}.questions['#{question_id}'].correctAnswer"}
+            %{name: "#{column_prefix}_choice", value: ReportUtils.single_line_sql("array_join(transform(#{choice_ids_as_array}, x -> CONCAT(#{activities_table}.choices['#{question_id}'][x].content, #{answer_score})), ', ')"), header: prompt_header, second_header: "#{activities_table}.questions['#{question_id}'].correctAnswer"}
           ]
 
         "iframe_interactive" ->
@@ -567,6 +568,10 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
   end
 
   defp select_from_column(%{name: name, value: value}), do: "#{value} AS #{name}"
+
+  # Prompts and correct answers are authored text, so they can hold line breaks.
+  defp header_value(nil), do: "null"
+  defp header_value(expr), do: ReportUtils.single_line_sql(expr)
 
   defp ensure_auth_domain_with_scheme(auth_domain) do
     cond do

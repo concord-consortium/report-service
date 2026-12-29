@@ -20,11 +20,16 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
   renders here, so those tests read the `regexp_like` pattern back out of it and
   run it on the answer bytes the writers store, which is what catches an
   escaping mistake.
+
+  Text, choice and header cells are put on one line, because Excel ends a row
+  at a line break even inside a quoted cell. JSON and URL cells are left as
+  they are.
   """
   use ExUnit.Case, async: true
 
   alias ReportServer.Reports.Athena.SharedQueries
   alias ReportServer.Reports.ReportFilter
+  alias ReportServer.Reports.ReportUtils
 
   @auth_domain "https://learn.concord.org"
   @key "q39487a59642d"
@@ -150,9 +155,11 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
                %{
                  name: "res_1_#{@key}_text",
                  value:
-                   "CASE WHEN regexp_like(#{answer}, '" <>
-                     ~S[^(?:"\{\\"mode\\":\\"report\\",\\"authoredState\\":|\{"mode":"report","authoredState":|"\{\\"version\\":1,\\"mode\\":\\"report\\",\\"authoredState\\":|\{"version":1,"mode":"report","authoredState":|""\z)] <>
-                     "') THEN '' ELSE (#{answer}) END",
+                   ReportUtils.single_line_sql(
+                     "CASE WHEN regexp_like(#{answer}, '" <>
+                       ~S[^(?:"\{\\"mode\\":\\"report\\",\\"authoredState\\":|\{"mode":"report","authoredState":|"\{\\"version\\":1,\\"mode\\":\\"report\\",\\"authoredState\\":|\{"version":1,"mode":"report","authoredState":|""\z)] <>
+                       "') THEN '' ELSE (#{answer}) END"
+                   ),
                  header: "activities_1.questions['#{@key}'].prompt"
                },
                %{
@@ -203,7 +210,7 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
 
       [_, pattern] =
         Regex.run(
-          ~r/\ACASE WHEN regexp_like\(#{answer}, '((?:[^']|'')*)'\) THEN '' ELSE \(#{answer}\) END\z/,
+          ~r/CASE WHEN regexp_like\(#{answer}, '((?:[^']|'')*)'\) THEN '' ELSE \(#{answer}\) END/,
           text_column.value
         )
 
@@ -295,6 +302,70 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
       assert sql =~ "arbitrary(student_user_type) as student_user_type"
       assert alias_count(sql, "student_user_type") == 2
       assert sql =~ ~r/unique_user_class\.primary_user_id,\s+unique_user_class\.student_user_type,/
+    end
+  end
+
+  describe "line breaks in text cells" do
+    test "the text column of each text question type is put on one line" do
+      ## Catches a type whose text column is left out.
+      for type <- ["clue_text_tile", "image_question", "open_response"] do
+        text = columns(type) |> Enum.find(&String.ends_with?(&1.name, "_text"))
+
+        assert String.starts_with?(text.value, "regexp_replace(regexp_replace("), "#{type} text is not on one line"
+      end
+    end
+
+    test "the image question text is the decoded text, put on one line" do
+      ## Catches wrapping the raw answer instead of the extracted text.
+      text = columns("image_question") |> Enum.find(&String.ends_with?(&1.name, "_text"))
+
+      assert text.value ==
+               ReportUtils.single_line_sql("json_extract_scalar(learners_and_answers_1.kv1['#{@key}'], '$.text')")
+    end
+
+    test "JSON, answer and URL columns are left as they are" do
+      ## Catches wrapping every column rather than the text ones.
+      for type <- ["image_question", "clue_text_tile", "open_response", "iframe_interactive", "clue_question", "clue_tile", "unknown_type"],
+          column <- columns(type),
+          not String.ends_with?(column.name, "_text") do
+        refute column.value =~ "regexp_replace(regexp_replace(", "#{type} #{column.name} was changed"
+      end
+    end
+
+    @choice_question "qchoice1"
+
+    defp choice_sql do
+      denormalized = %{
+        "choices" => %{@choice_question => %{"c1" => %{"content" => "yes", "correct" => true}}},
+        questions: %{@choice_question => %{type: "multiple_choice", prompt: "p", required: false}},
+        question_order: [@choice_question]
+      }
+
+      resource_data = [
+        %{runnable_url: "https://activity-player.concord.org/branch/master?activity=1", query_id: "q1", resource: nil, denormalized: denormalized}
+      ]
+
+      {:ok, query} = SharedQueries.generate_resource_sql(:answers, %ReportFilter{}, resource_data, @auth_domain)
+      query.raw_sql
+    end
+
+    test "the multiple choice cell is put on one line after its choices are joined" do
+      ## Catches the choice column being left out.
+      assert choice_sql() =~ ~r/regexp_replace\(regexp_replace\(array_join\(transform\(/
+    end
+
+    test "the prompt and correct answer header rows are put on one line" do
+      ## Catches either header row emitting its expression raw, and a column with no header being wrapped.
+      sql = choice_sql()
+      prompt = "activities_1.questions['#{@choice_question}'].prompt"
+      correct = "activities_1.questions['#{@choice_question}'].correctAnswer"
+
+      assert sql =~ "#{ReportUtils.single_line_sql(prompt)} AS res_1_#{@choice_question}_choice"
+      assert sql =~ "#{ReportUtils.single_line_sql(correct)} AS res_1_#{@choice_question}_choice"
+      refute sql =~ "#{prompt} AS"
+      refute sql =~ "#{correct} AS"
+      assert sql =~ "null AS user_id"
+      refute sql =~ "regexp_replace(regexp_replace(, "
     end
   end
 
