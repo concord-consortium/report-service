@@ -1,6 +1,7 @@
 defmodule ReportServer.Reports.ReportUtils do
   alias ReportServer.Reports.AllowedProjects
 
+  # these helpers take a boolean: ReportFilter imports this module, so its struct here deadlocks compilation
   @doc """
   The condition a report adds to its `portal_student_clazzes psc` join, so that every join built on
   the class membership (learners, students, runs) leaves teacher learners out unless the filter
