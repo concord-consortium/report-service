@@ -331,17 +331,17 @@ In `process_rows/5`, between the `Stream.transform/3` that runs the steps and `C
         |> CSV.encode()
 ```
 
-This covers the header row and every data row from every step, present and future. Cells the SQL already flattened pass through unchanged, and so do non-string cells such as `has_audio`'s booleans.
+This covers the header row and every data row from every step, present and future, and the test puts a line break in a header cell as well as in data cells. Cells the SQL already flattened pass through unchanged, and so do non-string cells such as `has_audio`'s booleans.
 
 Test in `job_test.exs`, under `describe "run/4"`:
 
 ```elixir
     test "writes every cell on one line" do
-      input = "header1,header2\r\n\"line 1\n\n  line 2\",\"value \r\n\"\r\nvalue3,value4\r\n"
+      input = "\"header\n1\",header2\r\n\"line 1\n\n  line 2\",\"value \r\n\"\r\nvalue3,value4\r\n"
       {job, query_result, overrides, get_output} = job_fixture(input)
 
       Job.run(job, query_result, nil, overrides)
-      assert get_output.() == "header1,header2\r\nline 1 line 2,value\r\nvalue3,value4\r\n"
+      assert get_output.() == "header 1,header2\r\nline 1 line 2,value\r\nvalue3,value4\r\n"
     end
 ```
 

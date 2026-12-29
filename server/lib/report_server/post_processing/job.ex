@@ -224,6 +224,7 @@ defmodule ReportServer.PostProcessing.Job do
             end
           end
         end)
+        |> Stream.map(fn row -> Enum.map(row, &ReportUtils.single_line/1) end)
         |> CSV.encode()
         |> put_output_stream(job, query_result, overrides)
 
