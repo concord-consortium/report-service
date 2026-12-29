@@ -116,7 +116,8 @@ defmodule ReportServer.Reports.ReportUtils do
   end
 
   # Runs of line breaks at the edges of a value (removed), then inner runs (one space). The lookarounds
-  # start each match once per whitespace run, so a long run of spaces or line breaks stays linear.
+  # start each match once per whitespace run, so a long run of spaces or line breaks stays linear. Athena
+  # runs them with Java regex syntax and single_line/1 with PCRE, so they keep to syntax both accept.
   @line_break_at_edge ~S"^\s*[\r\n]\s*|(?<!\s)(?=\s*\z)\s*[\r\n]\s*\z"
   @line_break ~S"(?<!\s)\s*[\r\n]\s*"
   @line_break_at_edge_regex Regex.compile!(@line_break_at_edge)

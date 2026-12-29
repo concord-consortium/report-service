@@ -488,7 +488,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
           # Every answer is JSON-encoded on its way to S3, so the placeholder arrives as an encoded string
           # (or, in parquet files written before April 2021, unencoded) and is blanked here, as is an answer the
           # student typed and then cleared. The text is put on one line for answers stored unencoded; an encoded
-          # answer has no raw line break to change.
+          # answer has no raw line break to change, and decoding it to plain text would change what existing reports show.
           # note: conditional_model_url.() is not used here as students can answer with only audio responses, and in that
           # case the stored answer is missing or is only the report-state placeholder, so it does not show the audio.
           # Open response answers are only the text of the answer due to the question type being ported from the legacy
