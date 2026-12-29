@@ -80,8 +80,9 @@ How the choice applies:
 
 - A run that does not set `include_teacher_learners` leaves them out, and that includes every run
   made before the choice existed: its portal downloads and run-keyed exports leave them out, while
-  an Athena CSV already computed keeps whatever it had. Duplicate the run with the box checked to
-  get them back.
+  an Athena CSV already computed keeps whatever it had. To get them back, create a new run with the
+  same filters and the box checked: duplicating a run copies its stored filter, so a duplicate of
+  an older run leaves them out too.
 - A teacher learner picked by name in the Student filter is still left out unless the run includes
   teacher learners.
 - The form offers the checkbox only on reports whose CSV it changes, so not on Teacher Actions. The
