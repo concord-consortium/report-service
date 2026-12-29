@@ -56,6 +56,23 @@ defmodule ReportServerWeb.CustomComponentsTest do
     refute html =~ "Hide Names"
     refute html =~ "Application"
     refute html =~ "Remove Open Response Links"
+    refute html =~ "Learner Mode"
+  end
+
+  test "report_filter_values shows Include Learner Mode Accounts when the run includes them" do
+    run = %ReportRun{report_filter: %ReportFilter{include_teacher_learners: true}, report_filter_values: nil}
+
+    html = render_component(&CustomComponents.report_filter_values/1, report_run: run)
+
+    assert html =~ "Include Learner Mode Accounts"
+  end
+
+  test "report_filter_values says nothing about Learner Mode accounts for a default run" do
+    run = %ReportRun{report_filter: %ReportFilter{}, report_filter_values: nil}
+
+    html = render_component(&CustomComponents.report_filter_values/1, report_run: run)
+
+    refute html =~ "Learner Mode"
   end
 
   test "report_filter_values renders the remove open response links row when the option is on" do

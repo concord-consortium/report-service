@@ -165,7 +165,7 @@ defmodule ReportServer.Reports.Tree do
           title: "Assignment Usage by Student",
           subtitle: "Includes ids, usernames, and other information about the student, teacher, class, school, etc as well as summary information about the resource(s) in your query like total number of questions and answers.",
           include_filters: [:cohort, :school, :teacher, :assignment, :permission_form],
-          form_options: [enable_hide_names: true]
+          form_options: [enable_hide_names: true, enable_include_teacher_learners: true]
         })
       ]},
       %ReportGroup{slug: "student-reports", title: "Student Reports", subtitle: "Reports about students", children: [
@@ -174,34 +174,35 @@ defmodule ReportServer.Reports.Tree do
           title: "Student Actions",
           subtitle: "Returns the low-level log event stream for the learners, including model-level interactions.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true]
+          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true, enable_include_teacher_learners: true]
         }),
         StudentActionsWithMetadataReport.new(%Report{
           slug: "student-actions-with-metadata",
           title: "Student Actions with Metadata",
           subtitle: "Includes everything in the Student Actions report plus information provided by the Portal about the student, teacher, class, school, permission forms, portal ids, etc.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true]
+          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true, enable_include_teacher_learners: true]
         }),
         StudentAnswersReport.new(%Report{
           slug: "student-answers",
           title: "Student Answers",
           subtitle: "Includes everything from the Assignment Usage by Student report plus details about student answers to all questions in the resource(s) in your query.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_remove_open_response_urls: true]
+          form_options: [enable_hide_names: true, enable_remove_open_response_urls: true, enable_include_teacher_learners: true]
         }),
         StudentIdMappingReport.new(%Report{
           slug: "student-id-mapping",
           title: "Student ID Mapping",
           subtitle: "One row per selected learner with the portal ids and the run_remote_endpoint that joins them to the answers, history and attachments stored for those learners. No names.",
-          include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form]
+          include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
+          form_options: [enable_include_teacher_learners: true]
         }),
         StudentMetadataReport.new(%Report{
           slug: "student-metadata",
           title: "Student Metadata",
           subtitle: "One row per selected learner with the human-readable context: name, username, class, school, teachers, permission forms. Joins 1:1 to Student ID Mapping on learner_id. Names are hidden unless you are an admin and clear the hide-names option.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true]
+          form_options: [enable_hide_names: true, enable_include_teacher_learners: true]
         }),
       ]},
       %ReportGroup{slug: "teacher-reports", title: "Teacher Reports", subtitle: "Reports about teachers", children: [

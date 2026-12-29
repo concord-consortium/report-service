@@ -294,6 +294,10 @@ defmodule ReportServerWeb.CustomComponents do
         <div class="table-cell capitalize font-bold">Remove Open Response Links</div>
         <div class="table-cell pl-3">True</div>
       </div>
+      <div class="table-row" :if={@report_filter.include_teacher_learners}>
+        <div class="table-cell capitalize font-bold">Include Learner Mode Accounts</div>
+        <div class="table-cell pl-3">True</div>
+      </div>
     </div>
     """
   end

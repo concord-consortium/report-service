@@ -51,6 +51,7 @@ defmodule ReportServer.Reports.ReportFilter do
     |> Map.put(:exclude_internal, form.params["exclude_internal"] == "true")
     |> Map.put(:app, form.params["app"])
     |> Map.put(:remove_open_response_urls, form.params["remove_open_response_urls"] == "true")
+    |> Map.put(:include_teacher_learners, form.params["include_teacher_learners"] == "true")
   end
 
   @doc """

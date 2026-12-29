@@ -111,6 +111,13 @@
         </div>
       </div>
 
+      <div :if={@form_options.enable_include_teacher_learners}>
+        <div class="flex gap-2 items-center">
+          <.input type="checkbox" id="include_teacher_learners" field={@form["include_teacher_learners"]} />
+          <label for="include_teacher_learners">Include Learner Mode (teacher learner) accounts</label>
+        </div>
+      </div>
+
       <div :if={@form_options.enable_remove_open_response_urls}>
         <div class="flex gap-2 items-center">
           <.input type="checkbox" id="remove_open_response_urls" field={@form["remove_open_response_urls"]} />

@@ -351,6 +351,51 @@ defmodule ReportServerWeb.ReportFormLiveTest do
     end
   end
 
+  describe "the Learner Mode checkbox" do
+    test "renders unchecked with its label on student id mapping", %{conn: conn} do
+      {view, _user} = mount_form(conn, "student-id-mapping")
+      html = choose_first_filter(view)
+
+      assert html =~ ~s(id="include_teacher_learners")
+      assert html =~ ~s|<label for="include_teacher_learners">Include Learner Mode (teacher learner) accounts</label>|
+      refute has_element?(view, "#include_teacher_learners[checked]")
+    end
+
+    test "does not render on teacher actions", %{conn: conn} do
+      {view, _user} = mount_form(conn, "teacher-actions")
+      choose_first_filter(view)
+
+      assert has_element?(view, "#start_date")
+      refute has_element?(view, "#include_teacher_learners")
+    end
+
+    test "checking it stores the option on the run", %{conn: conn} do
+      {view, user} = mount_form(conn, "student-answers")
+      choose_first_filter(view)
+
+      view
+      |> form("form[phx-submit=submit_form]", filter_form: %{"include_teacher_learners" => "true"})
+      |> render_change(%{"_target" => ["filter_form", "include_teacher_learners"]})
+
+      render_click(view, "submit_form")
+      assert_redirect(view)
+
+      assert [run] = Reports.list_user_report_runs(user, "student-answers")
+      assert run.report_filter.include_teacher_learners == true
+    end
+
+    test "leaving it alone stores the option off", %{conn: conn} do
+      {view, user} = mount_form(conn, "student-answers")
+      choose_first_filter(view)
+
+      render_click(view, "submit_form")
+      assert_redirect(view)
+
+      assert [run] = Reports.list_user_report_runs(user, "student-answers")
+      assert run.report_filter.include_teacher_learners == false
+    end
+  end
+
   describe "submitting" do
     test "stores the selected application on the run", %{conn: conn} do
       {view, user} = mount_form(conn, "student-actions")

@@ -52,9 +52,9 @@ defmodule ReportServer.Reports.FilterValidation do
   Whether the filter expresses any constraint at all, which is what an Athena create is judged by
   because its report's query builder is not affordable in a request.
 
-  `hide_names`, `exclude_internal` and `remove_open_response_urls` are modifiers rather than
-  constraints: none of them narrows anything on its own, and `exclude_internal` contributes no
-  clause at all when the portal has no Concord schools.
+  `hide_names`, `exclude_internal`, `remove_open_response_urls` and `include_teacher_learners` are
+  modifiers rather than constraints: none of them narrows anything on its own, and
+  `exclude_internal` contributes no clause at all when the portal has no Concord schools.
   """
   def check_constrains_anything(report_filter = %ReportFilter{}) do
     dimensions = Enum.any?(ReportFilter.dimensions(), &(Map.get(report_filter, &1) not in [nil, []]))
@@ -84,6 +84,10 @@ defmodule ReportServer.Reports.FilterValidation do
   @doc "Whether the report's form offers the checkbox that drops the open response link columns."
   def offers_remove_open_response_urls?(%Report{form_options: form_options}),
     do: Keyword.get(form_options, :enable_remove_open_response_urls, false)
+
+  @doc "Whether the Learner Mode choice changes the report's CSV, so its form offers it."
+  def offers_include_teacher_learners?(%Report{form_options: form_options}),
+    do: Keyword.get(form_options, :enable_include_teacher_learners, false)
 
   # false is accepted everywhere, so a filter copied from any run's JSON can be sent back unchanged
   def check_remove_open_response_urls_supported(%ReportFilter{remove_open_response_urls: true}, report = %Report{}) do

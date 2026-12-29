@@ -47,7 +47,8 @@ defmodule ReportServerWeb.Api.V1.ReportJSON do
       end_date: presence(report_filter.end_date),
       hide_names: !!report_filter.hide_names,
       exclude_internal: !!report_filter.exclude_internal,
-      remove_open_response_urls: !!report_filter.remove_open_response_urls
+      remove_open_response_urls: !!report_filter.remove_open_response_urls,
+      include_teacher_learners: !!report_filter.include_teacher_learners
     }
 
     Enum.reduce(ReportFilter.dimensions(), base, fn dimension, acc ->

@@ -88,8 +88,8 @@ defmodule ReportServer.Reports.Portal.StudentIdMappingReportTest do
     refute "student-id-mapping" in Tree.athena_report_slugs()
   end
 
-  test "the report offers no form options" do
-    assert Tree.find_report("student-id-mapping").form_options == []
+  test "the report offers only the Learner Mode choice" do
+    assert Tree.find_report("student-id-mapping").form_options == [enable_include_teacher_learners: true]
   end
 
   test "a run of the report reports a sync execution and a null report_type" do

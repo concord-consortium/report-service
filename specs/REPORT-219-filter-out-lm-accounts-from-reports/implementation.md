@@ -94,7 +94,7 @@ Tests, each named for the mutation it catches:
 - `server/lib/report_server_web/components/custom_components.ex`: the run page line when included.
 - `server/lib/report_server_web/api/v1/filter_params.ex`, `report_json.ex`: the key.
 - `server/lib/report_server_web/api/v1/filter_options_controller.ex`: the moduledoc's list of emitted keys that narrow nothing gains `include_teacher_learners` (the Student options are unchanged).
-- Tests: `report_form_live_test.exs`, `custom_components_test.exs`, `filter_params_test.exs`, `report_controller_test.exs`, `report_filter_test.exs`.
+- Tests: `report_form_live_test.exs`, `custom_components_test.exs`, `filter_params_test.exs`, `report_controller_test.exs`, `report_create_test.exs`, `report_filter_test.exs`, and the two `form_options` assertions in `student_id_mapping_report_test.exs` and `student_metadata_report_test.exs`.
 
 **Estimated diff size**: ~200 lines.
 
@@ -149,8 +149,11 @@ Tests:
 - `report_form_live_test.exs`, a describe block modeled on the remove-open-response one: "renders unchecked with its label on student id mapping" (catches the box defaulting on or losing its label); "does not render on teacher actions" (catches it showing on a report whose CSV it cannot change); "checking it stores the option on the run" and "leaving it alone stores the option off" (catch a broken `from_form/2` line in either direction).
 - `custom_components_test.exs`: "report_filter_values shows Include Learner Mode Accounts when the run includes them" and "... says nothing about Learner Mode accounts for a default run" (catch the row missing or shown unconditionally). The existing nil-filter test gains `refute html =~ "Learner Mode"`.
 - `filter_params_test.exs`: "include_teacher_learners is carried and defaults to false" and the non-boolean case in the existing malformed-values test (`include_teacher_learners must be true or false`). Catch the key not being parsed and a truthy string slipping through.
-- `report_controller_test.exs`: `@filter_keys` gains `include_teacher_learners`; the two exact-key-set assertions then catch the key missing from the JSON. New: "a created run keeps include_teacher_learners and its duplicate keeps it too", posting `true` and reading it back from the create and from `POST /reports/:id/duplicate`. Catches the create path or the duplicate dropping it.
-- `test/report_server/report_filter_test.exs`, in its `from_form/2` block: `from_params(%{"include_teacher_learners" => "true"}).include_teacher_learners` is `true` and `from_params(%{})` gives `false`.
+- `report_controller_test.exs`: `@filter_keys` gains `include_teacher_learners`; the two exact-key-set assertions then catch the key missing from the JSON.
+- `report_create_test.exs`, beside the `remove_open_response_urls` create test: "a created run keeps include_teacher_learners and its duplicate keeps it too", posting `true` and reading it back from the create and from `POST /reports/:id/duplicate`, in the JSON and the stored run. Catches the create path or the duplicate dropping it.
+- `student_id_mapping_report_test.exs` and `student_metadata_report_test.exs` pin each report's `form_options`; they gain the new flag.
+- `tree_test.exs`, new: "the Learner Mode checkbox is offered on exactly the reports whose CSV it changes", the sorted set of slugs whose `form_options` carry the flag. Catches the flag missing from, or added to, any one report; the next step adds its five reports to the set.
+- `test/report_server/report_filter_test.exs`, beside "reads the remove open response links checkbox" in its `from_form/2` block: `"true"` reads as `true`, and `"false"` and an absent key as `false`. In its `EctoReportFilter.load/1` block: "a run stored before include_teacher_learners existed loads with teacher learners left out", which catches the struct default changing and the pre-release runs with it.
 
 ---
 
@@ -291,4 +294,4 @@ Checked by rebuilding the first step and the Teacher Status and Summary Metrics 
 `FilterOptionsController`'s moduledoc names every key `GET /api/v1/reports/:id` emits that narrows nothing there; the new key is one of them. Fixed: added to the form and API step.
 
 #### RESOLVED: Small inaccuracies in the plan
-The five aggregate reports have no `form_options` today, `report_filter_test.exs` has no remove-open-response case to sit beside, and the "1579 tests" count was not measured on the head commit. Fixed in place.
+The five aggregate reports have no `form_options` today, and the "1579 tests" count was not measured on the head commit. Fixed in place.

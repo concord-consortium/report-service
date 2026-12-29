@@ -23,6 +23,20 @@ defmodule ReportServer.Reports.TreeTest do
     assert "student-actions" in offering
   end
 
+  test "the Learner Mode checkbox is offered on exactly the reports whose CSV it changes" do
+    offering =
+      Tree.root()
+      |> all_reports()
+      |> Enum.filter(&Keyword.get(&1.form_options, :enable_include_teacher_learners, false))
+      |> Enum.map(& &1.slug)
+      |> Enum.sort()
+
+    assert offering == Enum.sort(~w(
+             student-actions student-actions-with-metadata student-answers student-assignment-usage
+             student-id-mapping student-metadata
+           ))
+  end
+
   test "the portal student reports do not offer the application filter" do
     for slug <- ["student-id-mapping", "student-metadata"] do
       report = Tree.find_report(slug)

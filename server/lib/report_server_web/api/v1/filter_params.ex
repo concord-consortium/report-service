@@ -34,6 +34,7 @@ defmodule ReportServerWeb.Api.V1.FilterParams do
     with {:ok, exclude_internal} <- boolean(filter, "exclude_internal"),
          {:ok, hide_names} <- boolean(filter, "hide_names"),
          {:ok, remove_open_response_urls} <- boolean(filter, "remove_open_response_urls"),
+         {:ok, include_teacher_learners} <- boolean(filter, "include_teacher_learners"),
          {:ok, app} <- app(filter),
          {:ok, start_date} <- date(filter, "start_date"),
          {:ok, end_date} <- date(filter, "end_date") do
@@ -41,6 +42,7 @@ defmodule ReportServerWeb.Api.V1.FilterParams do
         exclude_internal: exclude_internal,
         hide_names: hide_names,
         remove_open_response_urls: remove_open_response_urls,
+        include_teacher_learners: include_teacher_learners,
         app: app,
         start_date: start_date,
         end_date: end_date
