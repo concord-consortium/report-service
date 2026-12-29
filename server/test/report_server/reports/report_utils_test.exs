@@ -165,7 +165,7 @@ defmodule ReportServer.Reports.ReportUtilsTest do
       assert single_line(encoded) == encoded
     end
 
-    test "stays fast on a long run of spaces before a line break" do
+    test "stays fast on a long run of spaces with no line break after it" do
       ## A pattern without the lookbehind takes about 10 seconds here, and over two minutes on Trino at 100,000.
       text = "a" <> String.duplicate(" ", 50_000) <> "b\nc"
 

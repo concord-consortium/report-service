@@ -84,8 +84,8 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
       test "#{type} takes both headers from the question's prompt" do
         assert [json_column, url_column] = columns(unquote(type))
 
-        assert json_column.header == "activities_1.questions['#{@key}'].prompt"
-        assert url_column.header == "activities_1.questions['#{@key}'].prompt"
+        assert json_column.header == "activities_1.prompts['#{@key}']"
+        assert url_column.header == "activities_1.prompts['#{@key}']"
       end
 
       test "#{type} emits no text sub-column" do
@@ -160,12 +160,12 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
                        ~S[^(?:"\{\\"mode\\":\\"report\\",\\"authoredState\\":|\{"mode":"report","authoredState":|"\{\\"version\\":1,\\"mode\\":\\"report\\",\\"authoredState\\":|\{"version":1,"mode":"report","authoredState":|""\z)] <>
                        "') THEN '' ELSE (#{answer}) END"
                    ),
-                 header: "activities_1.questions['#{@key}'].prompt"
+                 header: "activities_1.prompts['#{@key}']"
                },
                %{
                  name: "res_1_#{@key}_url",
                  value: "CONCAT('https://portal-report.concord.org/branch/master/?auth-domain=https%3A%2F%2Flearn.concord.org&firebase-app=report-service-pro&sourceKey=authoring.concord.org&iframeQuestionId=#{@key}&class=https%3A%2F%2Flearn.concord.org%2Fapi%2Fv1%2Fclasses%2F', CAST(learners_and_answers_1.class_id AS VARCHAR), '&offering=https%3A%2F%2Flearn.concord.org%2Fapi%2Fv1%2Fofferings%2F', CAST(learners_and_answers_1.offering_id AS VARCHAR), '&studentId=', CAST(learners_and_answers_1.user_id AS VARCHAR), '&answersSourceKey=', COALESCE(learners_and_answers_1.source_key['#{@key}'], IF(COALESCE(url_extract_parameter(learners_and_answers_1.resource_url, 'answersSourceKey'), url_extract_host(learners_and_answers_1.resource_url)) = 'activity-player-offline.concord.org', 'activity-player.concord.org', COALESCE(url_extract_parameter(learners_and_answers_1.resource_url, 'answersSourceKey'), url_extract_host(learners_and_answers_1.resource_url)))))",
-                 header: "activities_1.questions['#{@key}'].prompt"
+                 header: "activities_1.prompts['#{@key}']"
                }
              ]
     end
@@ -355,17 +355,35 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
     end
 
     test "the prompt and correct answer header rows are put on one line" do
-      ## Catches either header row emitting its expression raw, and a column with no header being wrapped.
+      ## Catches either header row reading the raw authored text, and a column with no header being wrapped.
       sql = choice_sql()
-      prompt = "activities_1.questions['#{@choice_question}'].prompt"
-      correct = "activities_1.questions['#{@choice_question}'].correctAnswer"
 
-      assert sql =~ "#{ReportUtils.single_line_sql(prompt)} AS res_1_#{@choice_question}_choice"
-      assert sql =~ "#{ReportUtils.single_line_sql(correct)} AS res_1_#{@choice_question}_choice"
-      refute sql =~ "#{prompt} AS"
-      refute sql =~ "#{correct} AS"
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.prompt")}) AS prompts"
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.correctAnswer")}) AS correct_answers"
+      assert sql =~ "activities_1.prompts['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      assert sql =~ "activities_1.correct_answers['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      refute sql =~ "questions['#{@choice_question}']"
       assert sql =~ "null AS user_id"
       refute sql =~ "regexp_replace(regexp_replace(, "
+    end
+
+    test "the header rows add no wrapper per question" do
+      ## Athena caps the query's size, so a wrapper in every header cell would shrink the largest report that runs.
+      ids = for n <- 1..20, do: "qimage#{n}"
+
+      denormalized = %{
+        questions: Map.new(ids, &{&1, %{type: "image_question", prompt: "p", required: false}}),
+        choices: %{},
+        question_order: ids
+      }
+
+      resource_data = [
+        %{runnable_url: "https://activity-player.concord.org/branch/master?activity=1", query_id: "q1", resource: nil, denormalized: denormalized}
+      ]
+
+      {:ok, query} = SharedQueries.generate_resource_sql(:answers, %ReportFilter{}, resource_data, @auth_domain)
+
+      assert length(Regex.scan(~r/regexp_replace\(regexp_replace\(/, query.raw_sql)) == 2 + length(ids)
     end
   end
 

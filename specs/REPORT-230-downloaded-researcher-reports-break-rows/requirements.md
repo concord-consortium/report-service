@@ -106,13 +106,13 @@ Typed open-response answers written since April 2021 are stored JSON-encoded, so
 
 ## Open Questions
 
-### RESOLVED: Judgment call: wrap the header rows where they are emitted, not in each column map
-**Context**: The prompt expression could be wrapped once in `get_columns_for_question/6` (every column's `header`) or where `generate_resource_sql/4` writes the two header rows.
+### RESOLVED: Judgment call: flatten the header text once per activity, not in each header cell
+**Context**: The prompt and correct answer could be wrapped in each header cell, or once per activity where the `activities_N` CTE reads `activity_structure`.
 **Options considered**:
-- A) Wrap at emission, in the Prompt and Correct answer selects.
-- B) Wrap `prompt_header` and `second_header` inside each question type's column map.
+- A) Wrap each header cell where the Prompt and Correct answer rows are emitted.
+- B) Flatten `prompt` and `correctAnswer` once per activity with `transform_values` in the CTE, and have the header cells read the flattened maps.
 
-**Decision**: A. Two call sites cover every column and both header rows, any future question type is covered without remembering to wrap it, and the column maps (which existing tests pin as consumed contracts) stay unchanged.
+**Decision**: B. Athena caps a query at 262,144 bytes and each wrapper adds 112, and the Prompt row repeats a question's prompt in every one of its columns, so A cost three or four wrappers per question: a 240-question report grew 31% and went over the cap. B costs two per activity, and a test pins that the header rows add no wrapper per question.
 
 ### RESOLVED: Judgment call: fix in the SQL rather than in `ResourceData` for prompts and choices
 **Context**: Prompts, choices and `correctAnswer` are built in Elixir (`ResourceData.denormalize_question/2`) before being uploaded as `activity_structure`, so they could be flattened there instead.

@@ -23,10 +23,8 @@ SERVER_ACCESS_KEY_ID=test SERVER_SECRET_ACCESS_KEY=test REPORT_SERVICE_TOKEN=tes
 **Estimated diff size**: ~90 lines
 
 ```elixir
-  # A run of line breaks and the whitespace around it, at the start or end of a value, then anywhere
-  # else. The lookbehind starts a match only at the first character of a whitespace run, and the
-  # lookahead tries the end alternative only where the rest of the value is whitespace, which keeps
-  # the match linear on a long run of spaces or of line breaks.
+  # Runs of line breaks at the edges of a value (removed), then inner runs (one space). The lookarounds
+  # start each match once per whitespace run, so a long run of spaces or line breaks stays linear.
   @line_break_at_edge ~S"^\s*[\r\n]\s*|(?<!\s)(?=\s*\z)\s*[\r\n]\s*\z"
   @line_break ~S"(?<!\s)\s*[\r\n]\s*"
   @line_break_at_edge_regex Regex.compile!(@line_break_at_edge)
@@ -105,7 +103,7 @@ Tests. The SQL only renders here, so the helper reads both patterns back out of 
       assert single_line(encoded) == encoded
     end
 
-    test "stays fast on a long run of spaces before a line break" do
+    test "stays fast on a long run of spaces with no line break after it" do
       ## A pattern without the lookbehind takes about 10 seconds here, and over two minutes on Trino at 100,000.
       text = "a" <> String.duplicate(" ", 50_000) <> "b\nc"
 
@@ -153,36 +151,29 @@ Changes in `get_columns_for_question/6`:
 - `open_response` `_text`: `value: ReportUtils.single_line_sql(open_response_text(answer))`. The comment above that branch gains one line saying the text is put on one line for answers stored unencoded, since an encoded answer has no raw line break to change.
 - `multiple_choice` `_choice`: `value: ReportUtils.single_line_sql("array_join(transform(...), ', ')")`, wrapping the whole joined cell.
 
-The `header` and `second_header` keys stay raw expressions. In `generate_resource_sql/4` both header selects take them through one private function:
+The prompts and correct answers are flattened once per activity rather than in each header cell, since every wrapper adds 112 bytes to a query Athena caps at 262,144 (`AthenaDb.check_query_size/1`), and the Prompt row repeats a question's prompt in each of its columns. The `activities_N` CTE in `generate_resource_sql/4` gains two maps, and the column maps read from them:
 
 ```elixir
-      header_row_select =
-        all_columns
-        |> Enum.with_index()
-        |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Prompt'", else: header_value(Map.get(column, :header))
-          "#{value} AS #{Map.get(column, :name)}"
-        end)
-        |> Enum.join(",\n  ")
-
-      secondary_header_select =
-        all_columns
-        |> Enum.with_index()
-        |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Correct answer'", else: header_value(Map.get(column, :second_header))
-          "#{value} AS #{Map.get(column, :name)}"
-        end)
-        |> Enum.join(",\n  ")
+          "activities_#{res_index} AS (SELECT *, cardinality(questions) AS num_questions, #{single_line_question_field("prompt")} AS prompts, #{single_line_question_field("correctAnswer")} AS correct_answers FROM \"report-service\".\"activity_structure\" WHERE structure_id = '#{ReportUtils.escape_single_quote(query_id)}')"
 ```
 
 ```elixir
-  # Prompts and correct answers are authored text, so they can hold line breaks.
-  defp header_value(nil), do: "null"
-  defp header_value(expr), do: ReportUtils.single_line_sql(expr)
+  # Prompts and correct answers are authored text, so they can hold line breaks. They are flattened once per
+  # activity rather than in each header cell, since every wrapper adds to a query whose size Athena caps.
+  defp single_line_question_field(field) do
+    "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.#{field}")})"
+  end
 ```
+
+- `prompt_header` becomes `"#{activities_table}.prompts['#{question_id}']"`.
+- The multiple-choice `second_header` becomes `"#{activities_table}.correct_answers['#{question_id}']"`.
+- The header selects stay as they are, with `null` for a column with no header.
+
+On a local Trino container, `transform_values` over a `map(varchar, row(prompt, correctAnswer, ...))` flattened both fields and kept a NULL correct answer NULL. For 3 activities of 80 mixed questions the SQL is 260,963 bytes, against 243,086 before this story and 319,043 with a wrapper in each header cell.
 
 Existing tests that change:
 
+- The pinned `header` values in the CLUE and open-response tests become `"activities_1.prompts['#{@key}']"`.
 - `"by default emits the text and the single-question link"`: the expected `_text` value becomes `ReportUtils.single_line_sql("CASE WHEN regexp_like(...) THEN '' ELSE (#{answer}) END")`, built from the same literal it pins today.
 - `blanked?/1`: its read-back regex drops the `\A` and `\z` anchors, so it finds the `CASE` inside the wrapper. The placeholder tests then run unchanged.
 - The moduledoc gains a paragraph: text, choice and header cells are put on one line because Excel ends a row at a line break inside a quoted cell, and JSON and URL cells are left as they are.
@@ -243,17 +234,35 @@ The multiple-choice and header-row tests need a resource with a multiple-choice 
     end
 
     test "the prompt and correct answer header rows are put on one line" do
-      ## Catches either header row emitting its expression raw, and a column with no header being wrapped.
+      ## Catches either header row reading the raw authored text, and a column with no header being wrapped.
       sql = choice_sql()
-      prompt = "activities_1.questions['#{@choice_question}'].prompt"
-      correct = "activities_1.questions['#{@choice_question}'].correctAnswer"
 
-      assert sql =~ "#{ReportUtils.single_line_sql(prompt)} AS res_1_#{@choice_question}_choice"
-      assert sql =~ "#{ReportUtils.single_line_sql(correct)} AS res_1_#{@choice_question}_choice"
-      refute sql =~ "#{prompt} AS"
-      refute sql =~ "#{correct} AS"
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.prompt")}) AS prompts"
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.correctAnswer")}) AS correct_answers"
+      assert sql =~ "activities_1.prompts['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      assert sql =~ "activities_1.correct_answers['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      refute sql =~ "questions['#{@choice_question}']"
       assert sql =~ "null AS user_id"
       refute sql =~ "regexp_replace(regexp_replace(, "
+    end
+
+    test "the header rows add no wrapper per question" do
+      ## Athena caps the query's size, so a wrapper in every header cell would shrink the largest report that runs.
+      ids = for n <- 1..20, do: "qimage#{n}"
+
+      denormalized = %{
+        questions: Map.new(ids, &{&1, %{type: "image_question", prompt: "p", required: false}}),
+        choices: %{},
+        question_order: ids
+      }
+
+      resource_data = [
+        %{runnable_url: "https://activity-player.concord.org/branch/master?activity=1", query_id: "q1", resource: nil, denormalized: denormalized}
+      ]
+
+      {:ok, query} = SharedQueries.generate_resource_sql(:answers, %ReportFilter{}, resource_data, @auth_domain)
+
+      assert length(Regex.scan(~r/regexp_replace\(regexp_replace\(/, query.raw_sql)) == 2 + length(ids)
     end
 ```
 

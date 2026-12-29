@@ -91,7 +91,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
         ]
 
         activities_queries = [
-          "activities_#{res_index} AS (SELECT *, cardinality(questions) AS num_questions FROM \"report-service\".\"activity_structure\" WHERE structure_id = '#{ReportUtils.escape_single_quote(query_id)}')"
+          "activities_#{res_index} AS (SELECT *, cardinality(questions) AS num_questions, #{single_line_question_field("prompt")} AS prompts, #{single_line_question_field("correctAnswer")} AS correct_answers FROM \"report-service\".\"activity_structure\" WHERE structure_id = '#{ReportUtils.escape_single_quote(query_id)}')"
           | activities_queries
         ]
 
@@ -241,7 +241,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
         all_columns
         |> Enum.with_index()
         |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Prompt'", else: header_value(Map.get(column, :header))
+          value = if idx == 0, do: "'Prompt'", else: Map.get(column, :header) || "null"
           "#{value} AS #{Map.get(column, :name)}"
         end)
         |> Enum.join(",\n  ")
@@ -250,7 +250,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
         all_columns
         |> Enum.with_index()
         |> Enum.map(fn {column, idx} ->
-          value = if idx == 0, do: "'Correct answer'", else: header_value(Map.get(column, :second_header))
+          value = if idx == 0, do: "'Correct answer'", else: Map.get(column, :second_header) || "null"
           "#{value} AS #{Map.get(column, :name)}"
         end)
         |> Enum.join(",\n  ")
@@ -427,7 +427,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
     activities_table = "activities_#{activity_index}"
     learners_and_answers_table = "learners_and_answers_#{activity_index}"
 
-    prompt_header = "#{activities_table}.questions['#{question_id}'].prompt"
+    prompt_header = "#{activities_table}.prompts['#{question_id}']"
     column_prefix = "res_#{activity_index}_#{question_id}"
 
     portal_report_url = PortalReport.get_url()
@@ -515,7 +515,7 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
           choice_ids_as_array = "CAST(json_extract(#{answer}, '$.choice_ids') AS ARRAY(VARCHAR))"
 
           [
-            %{name: "#{column_prefix}_choice", value: ReportUtils.single_line_sql("array_join(transform(#{choice_ids_as_array}, x -> CONCAT(#{activities_table}.choices['#{question_id}'][x].content, #{answer_score})), ', ')"), header: prompt_header, second_header: "#{activities_table}.questions['#{question_id}'].correctAnswer"}
+            %{name: "#{column_prefix}_choice", value: ReportUtils.single_line_sql("array_join(transform(#{choice_ids_as_array}, x -> CONCAT(#{activities_table}.choices['#{question_id}'][x].content, #{answer_score})), ', ')"), header: prompt_header, second_header: "#{activities_table}.correct_answers['#{question_id}']"}
           ]
 
         "iframe_interactive" ->
@@ -569,9 +569,11 @@ defmodule ReportServer.Reports.Athena.SharedQueries do
 
   defp select_from_column(%{name: name, value: value}), do: "#{value} AS #{name}"
 
-  # Prompts and correct answers are authored text, so they can hold line breaks.
-  defp header_value(nil), do: "null"
-  defp header_value(expr), do: ReportUtils.single_line_sql(expr)
+  # Prompts and correct answers are authored text, so they can hold line breaks. They are flattened once per
+  # activity rather than in each header cell, since every wrapper adds to a query whose size Athena caps.
+  defp single_line_question_field(field) do
+    "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.#{field}")})"
+  end
 
   defp ensure_auth_domain_with_scheme(auth_domain) do
     cond do
