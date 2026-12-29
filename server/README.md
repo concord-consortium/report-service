@@ -76,6 +76,22 @@ Status and the Metrics reports) leave them out of every count, run total and run
 way. The log events themselves are unchanged; the column comes from the portal, joined on as the
 other learner columns are.
 
+How the choice applies:
+
+- A run that does not set `include_teacher_learners` leaves them out, and that includes every run
+  made before the choice existed: its portal downloads and run-keyed exports leave them out, while
+  an Athena CSV already computed keeps whatever it had. Duplicate the run with the box checked to
+  get them back.
+- A teacher learner picked by name in the Student filter is still left out unless the run includes
+  teacher learners.
+- The form offers the checkbox only on reports whose CSV it changes, so not on Teacher Actions. The
+  API accepts the key on every report, because a Teacher Actions run's run-keyed exports derive
+  learners too.
+- Recent logs for a class has no parameter to include them. The Researcher Dashboard's packages
+  create their runs without the key, so they get the default, but a package that adopts a
+  researcher's run with the same class filter takes that run's choice as it is: the match compares
+  the class and dates, not this key.
+
 Two things must be in place before a release with this column serves traffic, because every
 learner query reads it and fails without it:
 

@@ -5,7 +5,9 @@ defmodule ReportServer.Reports.ReportUtils do
   The condition a report adds to its `portal_student_clazzes psc` join, so that every join built on
   the class membership (learners, students, runs) leaves teacher learners out unless the filter
   includes them. On the join, not in `WHERE`, so a class keeps its row when no other student is in
-  it.
+  it. Not on the later `portal_students` join either: runs hang off `portal_learners`, so there it
+  would drop teacher learners from the student counts while their runs still counted and set run
+  dates.
   """
   def teacher_learner_clazz_condition(true), do: ""
   def teacher_learner_clazz_condition(_include_teacher_learners),

@@ -245,7 +245,9 @@ INSERT INTO portal_offerings VALUES (707,'Investigation',803,601);
 -- Class 606, for the reports that count students: teacher 38's class, where ordinary student 81 and
 -- teacher learner 82 both ran activity 801. Those reports read run times and offering dates, which
 -- no other fixture row needs. Teacher 38 has no school, so these rows add no country or subject-area
--- option.
+-- option. Detailed Metrics by School, Summary Metrics by Subject Area and Detailed Metrics by
+-- Assignment have SQL tests only: the first two need grade, city and country-code tables and columns
+-- this fixture lacks, and this MySQL's ONLY_FULL_GROUP_BY mode refuses the third.
 ALTER TABLE portal_offerings ADD COLUMN created_at DATETIME NULL;
 ALTER TABLE portal_runs ADD COLUMN start_time DATETIME NULL;
 INSERT INTO users VALUES (138,'gil','Gil','Teach','gil@e.org',NULL),
