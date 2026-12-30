@@ -77,7 +77,7 @@ const MAX_TARGET_ID: number = interactiveContextProps.capabilities.properties.ta
 
 export interface InteractiveParts {
   ...
-  left: string[];                  // declarations left out, for the operational log
+  left: string[];                  // guidance ids and declarations left out, for the operational log
 }
 
 export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null,
@@ -282,16 +282,24 @@ const parse = (json: unknown): unknown[] => {
   }
 };
 
-// The settings and actions to send from a map's actionsJson: each declaration ForeverLearning would take, in
-// the interactive's order, a setting only with its value in the snapshot, up to the schema's limits.
-export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, SnapshotValue>): Capabilities {
+// The settings and actions to send from a map's actionsJson: each declaration of a list the session takes that
+// ForeverLearning would take, in the interactive's order, a setting only with its value in the snapshot, up to
+// the schema's limits. A declaration of a list the session does not take is passed over without a word.
+export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, SnapshotValue>,
+                               take: { settings: boolean; actions: boolean }): Capabilities {
   const out: Capabilities = { settings: [], actions: [], left: [] };
+  if (!take.settings && !take.actions) {
+    return out;
+  }
   const seen = new Set<string>();
   for (const d of parse(actionsJson) as any[]) {
     const leave = (reason: string) => out.left.push(`${JSON.stringify(String(d?.name).slice(0, 80))}: ${reason}`);
     const isSetting = d?.kind === "setting";
     if (!isSetting && d?.kind !== "command") {
       leave("no kind");
+      continue;
+    }
+    if (!(isSetting ? take.settings : take.actions)) {
       continue;
     }
     if (!text(d.name, MAX_ID) || seen.has(d.name)) {
@@ -326,9 +334,7 @@ export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, Sn
 `interactiveParts`, after the snapshot is built:
 
 ```ts
-  const declarations = capabilitiesOf(map.actionsJson, snapshot);
-  const settings = accepts.settings ? declarations.settings : [];
-  const actions = accepts.actions ? declarations.actions : [];
+  const { settings, actions, left: undeclarable } = capabilitiesOf(map.actionsJson, snapshot, accepts);
   const operations = [
     ...(targetIds.length > 0 ? stringList(catalogPage?.operations) : []),
     ...(settings.length > 0 ? ["set"] : []),
@@ -341,7 +347,7 @@ export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, Sn
         ...(actions.length > 0 ? { actions } : {}),
       },
   ...
-    left: [...left, ...(accepts.settings || accepts.actions ? declarations.left : [])],
+    left: [...left, ...undeclarable],
 ```
 
 `advertisedBy` adds `settings` and `actions`, each the `target_id`s of the body's `capabilities.settings` and `capabilities.actions` entries (`[]` when absent), so a resent body is checked against its own declarations.

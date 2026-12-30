@@ -35,11 +35,12 @@ const part = (value: unknown) => encodeURIComponent(String(value));
 
 export const answerQueueId = (sessionId: string, questionId: string) => `answer:${part(sessionId)}:${part(questionId)}`;
 
-// A later setting change of one interactive's setting, or a later save of one question, replaces the
-// waiting signal.
+// A later setting change of one interactive's setting by the same actor, or a later save of one question,
+// replaces the waiting signal.
 export function queueId(sessionId: string, signal: Signal): string {
   if (signal.type === "setting_changed") {
-    return `setting:${part(sessionId)}:${part(signal.fields.interactive_id)}:${part(signal.fields.setting)}`;
+    const by = signal.actor === "system" ? ":system" : "";
+    return `setting:${part(sessionId)}:${part(signal.fields.interactive_id)}:${part(signal.fields.setting)}${by}`;
   }
   if (signal.type === "answer_saved") {
     return answerQueueId(sessionId, String(signal.fields.question_id));

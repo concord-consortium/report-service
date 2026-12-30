@@ -21,7 +21,6 @@ export interface ApCatalogActivity {
 
 export interface ApCatalog {
   session_id?: string;
-  // what the session takes from ap-learn-setting-changes-v1 on; absent from a catalog answer saved before that release
   accepts?: unknown;
   registry: {
     registry_version: string;

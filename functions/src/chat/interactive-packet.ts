@@ -28,7 +28,7 @@ export interface InteractiveParts {
   feedbackContext: FeedbackItem[];
   dropped: number;                 // leaves the snapshot left out, for the operational log
   contextUnreadable: boolean;      // contextJson present but not a JSON object, for the operational log
-  left: string[];                  // declarations left out, for the operational log
+  left: string[];                  // guidance ids and declarations left out, for the operational log
 }
 
 // The embed's URL as authored: an MwInteractive's url, a ManagedInteractive's library base_url.
@@ -143,9 +143,7 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
     : stringList(catalogPage?.target_ids).filter(t => declared.includes(t))).slice(0, MAX_ADVERTISED_TARGETS);
   const context = parseContext(map.contextJson);
   const { snapshot, dropped } = flattenContext(context);
-  const declarations = capabilitiesOf(map.actionsJson, snapshot);
-  const settings = accepts.settings ? declarations.settings : [];
-  const actions = accepts.actions ? declarations.actions : [];
+  const { settings, actions, left: undeclarable } = capabilitiesOf(map.actionsJson, snapshot, accepts);
   const operations = [
     ...(targetIds.length > 0 ? stringList(catalogPage?.operations) : []),
     ...(settings.length > 0 ? ["set"] : []),
@@ -166,7 +164,7 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
     feedbackContext: feedbackItems(context),
     dropped,
     contextUnreadable: "contextJson" in map && context === undefined,
-    left: [...left, ...(accepts.settings || accepts.actions ? declarations.left : [])],
+    left: [...left, ...undeclarable],
   };
 }
 

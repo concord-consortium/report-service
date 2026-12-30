@@ -1,5 +1,5 @@
 // ForeverLearning's directives (ap.response.v1), checked against what the turn advertised and written in
-// the shapes the Activity Player reads for highlights and for its tour runner.
+// the shapes the Activity Player reads for highlights, its tour runner and change requests.
 export interface StateBasis {
   stateEpoch: string;
   stateCursor: string;

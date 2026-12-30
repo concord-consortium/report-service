@@ -1,13 +1,21 @@
 import { attentionOn, attentionSwitches, queueId } from "./attention-queue";
 import type { Signal } from "./attention-signals";
 
-const signal = (type: string, fields: Record<string, unknown>, eventId = "e/1") =>
-  ({ type, eventId, fields } as unknown as Signal);
+const signal = (type: string, fields: Record<string, unknown>, eventId = "e/1", actor = "user") =>
+  ({ type, eventId, actor, fields } as unknown as Signal);
 
 describe("queueId", () => {
   it("keys a setting change by session, interactive and setting, each part one id segment", () => {
     expect(queueId("s/1", signal("setting_changed", { interactive_id: "a/b", setting: "wind_speed" })))
       .toBe("setting:s%2F1:a%2Fb:wind_speed");
+  });
+
+  it("keys a system setting change apart from the student's, so neither replaces the other", () => {
+    const wind = { interactive_id: "a", setting: "wind_speed" };
+    expect(queueId("s", signal("setting_changed", wind, "e1"))).toBe(queueId("s", signal("setting_changed", wind, "e2")));
+    expect(queueId("s", signal("setting_changed", wind, "e1", "system"))).toBe("setting:s:a:wind_speed:system");
+    expect(queueId("s", signal("setting_changed", wind, "e1", "system")))
+      .not.toBe(queueId("s", signal("setting_changed", wind, "e2")));
   });
 
   it("keys a saved answer by session and question", () => {

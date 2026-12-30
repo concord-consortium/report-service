@@ -80,16 +80,24 @@ const parse = (json: unknown): unknown[] => {
   }
 };
 
-// The settings and actions to send from a map's actionsJson: each declaration ForeverLearning would take, in
-// the interactive's order, a setting only with its value in the snapshot, up to the schema's limits.
-export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, SnapshotValue>): Capabilities {
+// The settings and actions to send from a map's actionsJson: each declaration of a list the session takes that
+// ForeverLearning would take, in the interactive's order, a setting only with its value in the snapshot, up to
+// the schema's limits. A declaration of a list the session does not take is passed over without a word.
+export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, SnapshotValue>,
+                               take: { settings: boolean; actions: boolean }): Capabilities {
   const out: Capabilities = { settings: [], actions: [], left: [] };
+  if (!take.settings && !take.actions) {
+    return out;
+  }
   const seen = new Set<string>();
   for (const d of parse(actionsJson) as any[]) {
     const leave = (reason: string) => out.left.push(`${JSON.stringify(String(d?.name).slice(0, 80))}: ${reason}`);
     const isSetting = d?.kind === "setting";
     if (!isSetting && d?.kind !== "command") {
       leave("no kind");
+      continue;
+    }
+    if (!(isSetting ? take.settings : take.actions)) {
       continue;
     }
     if (!text(d.name, MAX_ID) || seen.has(d.name)) {

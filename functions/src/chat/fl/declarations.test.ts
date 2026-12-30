@@ -10,12 +10,23 @@ const setting = (name: string, value: Record<string, unknown>, over: Record<stri
 const command = (name: string, properties: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => ({
   name, label: name, kind: "command", parameters: { type: "object", properties }, ...over,
 });
-const of = (declarations: unknown[], snapshot: Record<string, any> = {}) =>
-  capabilitiesOf(JSON.stringify(declarations), snapshot);
+const BOTH = { settings: true, actions: true };
+const of = (declarations: unknown[], snapshot: Record<string, any> = {}, take = BOTH) =>
+  capabilitiesOf(JSON.stringify(declarations), snapshot, take);
 
 describe("capabilitiesOf", () => {
+  it("passes over, without a word, a declaration of a list the session does not take", () => {
+    const declarations = [command("wind"), setting("wind", { type: "boolean" }), command("bad", { b: { type: "boolean" } })];
+    expect(of(declarations, { wind: true }, { settings: true, actions: false }))
+      .toEqual({ settings: [{ target_id: "wind", label: "wind", kind: "toggle" }], actions: [], left: [] });
+    expect(of([setting("s", { type: "boolean" }), command("a")], {}, { settings: false, actions: true }))
+      .toEqual({ settings: [], actions: [{ target_id: "a", label: "a", kind: "none" }], left: [] });
+    expect(of([{ name: "x" }, setting("s", { type: "boolean" })], {}, { settings: false, actions: false }))
+      .toEqual({ settings: [], actions: [], left: [] });
+  });
+
   it("turns the contract example's declarations back into its settings and actions, but for unit", () => {
-    const out = capabilitiesOf(JSON.stringify(exampleDeclarations(example)), example.snapshot);
+    const out = capabilitiesOf(JSON.stringify(exampleDeclarations(example)), example.snapshot, BOTH);
     expect(out.settings).toEqual(example.capabilities.settings.map(withoutUnit));
     expect(out.actions).toEqual(example.capabilities.actions.map(withoutUnit));
     expect(out.left).toEqual([]);
@@ -105,7 +116,7 @@ describe("capabilitiesOf", () => {
 
   it.each<[string, unknown]>([["missing", undefined], ["malformed", "[{"], ["not a list", JSON.stringify({ name: "x" })]])(
     "reads nothing from a %s actionsJson", (_label, json) => {
-      expect(capabilitiesOf(json, {})).toEqual({ settings: [], actions: [], left: [] });
+      expect(capabilitiesOf(json, {}, BOTH)).toEqual({ settings: [], actions: [], left: [] });
     });
 
   it("takes the schema's limits: 12 settings and 8 actions", () => {
