@@ -35,6 +35,8 @@ export interface Advertised {
   interactiveId: string;
   targetIds: string[];
   operations: string[];
+  settings: string[];   // the target_ids of the body's capabilities.settings
+  actions: string[];    // the target_ids of the body's capabilities.actions
 }
 
 export type DropReason = "no_context" | "op_not_advertised" | "target_not_advertised";

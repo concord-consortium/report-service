@@ -1,7 +1,7 @@
 import { ACCEPTS_NONE, Accepts, ApCatalogPage, catalogPlace } from "./fl/catalog";
 import { NO_OBSERVATION, betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
 import { buildContext } from "./fl/packet";
-import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
+import { catalogFixture, exampleDeclarations, loadActivity, pageOf, settingChangesExample } from "./fl/test-activity";
 import { validateContext } from "./fl/validate";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
 import {
@@ -94,6 +94,7 @@ describe("interactiveParts", () => {
     const parts = interactiveParts(map(), page, catalogPage, VERSION, ACCEPTS_NONE);
     expect(advertisedBy(parts.interactiveContext)).toEqual({
       interactiveId: WILDFIRE, targetIds: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour"],
+      settings: [], actions: [],
     });
     expect(parts.interactiveContext).toEqual({
       interactive_id: WILDFIRE,
@@ -124,10 +125,10 @@ describe("interactiveParts", () => {
 
   it("gives no operations when nothing is advertised or the catalog page lists no targets", () => {
     expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION, ACCEPTS_NONE).interactiveContext))
-      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
+      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [], settings: [], actions: [] });
     const bare = { page_id: "164319", task_ids: ["page:164319"], model_urls: [MODEL_URL] };
     expect(advertisedBy(interactiveParts(map(), page, bare, VERSION, ACCEPTS_NONE).interactiveContext))
-      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
+      .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [], settings: [], actions: [] });
   });
 
   it("gives no interactive context with no map or an unknown ref_id", () => {
@@ -176,6 +177,71 @@ describe("interactiveParts", () => {
         .toEqual(["highlight", "focus", "tour"]);
       expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION, TARGET_IDS).interactiveContext)
         ?.operations).toEqual([]);
+    });
+  });
+
+  describe("settings and actions", () => {
+    const declarations = [
+      { name: "windSpeed", label: "Wind speed", kind: "setting",
+        parameters: { type: "object", properties: { value: { type: "integer", minimum: 0, maximum: 30 } } } },
+      { name: "start", label: "Start", kind: "command", parameters: { type: "object", properties: {} } },
+    ];
+    const declaring = (over: Record<string, unknown> = {}) => map({ actionsJson: JSON.stringify(declarations), ...over });
+    const capabilities = (accepts: Partial<Accepts>, m = declaring()) =>
+      interactiveParts(m, page, catalogPage, VERSION, { ...ACCEPTS_NONE, listed: true, ...accepts }).interactiveContext
+        ?.capabilities as any;
+    const SETTING = { target_id: "windSpeed", label: "Wind speed", kind: "number", min: 0, max: 30, step: 1 };
+    const ACTION = { target_id: "start", label: "Start", kind: "none" };
+
+    it("sends settings and set only when the session accepts settings", () => {
+      expect(capabilities({ settings: true })).toEqual({
+        target_ids: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour", "set"], settings: [SETTING],
+      });
+      const actionsOnly = capabilities({ actions: true });
+      expect(actionsOnly.settings).toBeUndefined();
+      expect(actionsOnly.operations).not.toContain("set");
+    });
+
+    it("sends actions and do only when the session accepts actions", () => {
+      expect(capabilities({ actions: true })).toEqual({
+        target_ids: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour", "do"], actions: [ACTION],
+      });
+      const settingsOnly = capabilities({ settings: true });
+      expect(settingsOnly.actions).toBeUndefined();
+      expect(settingsOnly.operations).not.toContain("do");
+    });
+
+    it("leaves the settings key out, and set with it, when nothing is sendable, and names why in left", () => {
+      const noValue = declaring({ contextJson: JSON.stringify({ other: 1 }), targets: [] });
+      expect(capabilities({ settings: true }, noValue)).toEqual({ target_ids: [], operations: [] });
+      expect(interactiveParts(noValue, page, catalogPage, VERSION, { ...ACCEPTS_NONE, settings: true }).left)
+        .toEqual(['"windSpeed": no value in the snapshot']);
+    });
+
+    it("builds a context that passes validateContext from the place-spark example's declarations", () => {
+      const example = settingChangesExample("place-spark").context.interactive_context;
+      const actionsJson = JSON.stringify(exampleDeclarations(example));
+      const parts = interactiveParts(map({ actionsJson, contextJson: JSON.stringify(example.snapshot) }), page, catalogPage,
+        VERSION, { ...ACCEPTS_NONE, listed: true, settings: true, actions: true });
+      expect((parts.interactiveContext?.capabilities as any).settings).toHaveLength(9);
+      expect((parts.interactiveContext?.capabilities as any).actions).toHaveLength(4);
+      expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
+    });
+
+    it("builds a context equal to today's on a session that accepts nothing", () => {
+      expect(JSON.stringify(contextWith(interactiveParts(declaring(), page, catalogPage, VERSION, ACCEPTS_NONE))))
+        .toBe(JSON.stringify(contextWith(interactiveParts(map(), page, catalogPage, VERSION, ACCEPTS_NONE))));
+      expect(interactiveParts(declaring({ contextJson: JSON.stringify({ other: 1 }) }), page, catalogPage, VERSION, ACCEPTS_NONE)
+        .left).toEqual([]);
+    });
+
+    it("advertisedBy reads back the body's settings and actions", () => {
+      const parts = interactiveParts(declaring(), page, catalogPage, VERSION,
+        { ...ACCEPTS_NONE, listed: true, settings: true, actions: true });
+      expect(advertisedBy(parts.interactiveContext)).toEqual({
+        interactiveId: WILDFIRE, targetIds: ["restart-button", "terrain-wind"],
+        operations: ["highlight", "focus", "tour", "set", "do"], settings: ["windSpeed"], actions: ["start"],
+      });
     });
   });
 
@@ -252,7 +318,7 @@ describe("interactiveParts' model_url", () => {
 describe("advertisedBy", () => {
   it("advertises nothing for no interactive context, and no lists for a context without capabilities", () => {
     expect(advertisedBy(null)).toBeNull();
-    expect(advertisedBy({ interactive_id: "x" })).toEqual({ interactiveId: "x", targetIds: [], operations: [] });
+    expect(advertisedBy({ interactive_id: "x" })).toEqual({ interactiveId: "x", targetIds: [], operations: [], settings: [], actions: [] });
   });
 });
 

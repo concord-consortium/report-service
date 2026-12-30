@@ -4,7 +4,7 @@ import focusReply from "./fixtures/fl-reply-focus.json";
 const focusDirective = focusReply.directives[0];
 const advertised = (over: Partial<Advertised> = {}): Advertised => ({
   interactiveId: "probe-interactive", targetIds: ["terrain-wind", "run-button"],
-  operations: ["highlight", "focus", "tour"], ...over,
+  operations: ["highlight", "focus", "tour"], settings: [], actions: [], ...over,
 });
 const basis = { state_epoch: "epoch-1", state_cursor: "3" };
 const highlight = (over: Record<string, unknown> = {}) => ({

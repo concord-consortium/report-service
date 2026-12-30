@@ -6,6 +6,7 @@ import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
 import { Advertised } from "./directives";
 import { Accepts, ApCatalogPage } from "./fl/catalog";
+import { capabilitiesOf } from "./fl/declarations";
 import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
 import { EventTrigger } from "./provider";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
@@ -104,10 +105,14 @@ export function advertisedBy(interactiveContext: any): Advertised | null {
   if (!interactiveContext) {
     return null;
   }
+  const ids = (entries: unknown) => (Array.isArray(entries) ? entries : []).map(e => e?.target_id)
+    .filter((id): id is string => typeof id === "string");
   return {
     interactiveId: interactiveContext.interactive_id,
     targetIds: stringList(interactiveContext.capabilities?.target_ids),
     operations: stringList(interactiveContext.capabilities?.operations),
+    settings: ids(interactiveContext.capabilities?.settings),
+    actions: ids(interactiveContext.capabilities?.actions),
   };
 }
 
@@ -136,21 +141,32 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
   const targetIds = (accepts.targetIds
     ? sendableTargetIds(declared, left)
     : stringList(catalogPage?.target_ids).filter(t => declared.includes(t))).slice(0, MAX_ADVERTISED_TARGETS);
-  const operations = targetIds.length > 0 ? stringList(catalogPage?.operations) : [];
   const context = parseContext(map.contextJson);
   const { snapshot, dropped } = flattenContext(context);
+  const declarations = capabilitiesOf(map.actionsJson, snapshot);
+  const settings = accepts.settings ? declarations.settings : [];
+  const actions = accepts.actions ? declarations.actions : [];
+  const operations = [
+    ...(targetIds.length > 0 ? stringList(catalogPage?.operations) : []),
+    ...(settings.length > 0 ? ["set"] : []),
+    ...(actions.length > 0 ? ["do"] : []),
+  ];
   return {
     interactiveContext: {
       interactive_id: map.interactiveId,
       model_url: modelUrl,
       basis: { state_epoch: map.basis.stateEpoch, state_cursor: map.basis.stateCursor },
       snapshot,
-      capabilities: { target_ids: targetIds, operations },
+      capabilities: {
+        target_ids: targetIds, operations,
+        ...(settings.length > 0 ? { settings } : {}),
+        ...(actions.length > 0 ? { actions } : {}),
+      },
     },
     feedbackContext: feedbackItems(context),
     dropped,
     contextUnreadable: "contextJson" in map && context === undefined,
-    left,
+    left: [...left, ...(accepts.settings || accepts.actions ? declarations.left : [])],
   };
 }
 
