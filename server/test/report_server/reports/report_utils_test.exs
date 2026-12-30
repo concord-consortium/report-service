@@ -152,6 +152,7 @@ defmodule ReportServer.Reports.ReportUtilsTest do
       assert single_line("a \n b \n") == "a b"
       assert single_line("\r\n") == ""
       assert single_line("\rx\r") == "x"
+      assert single_line(" \t\n\tx\t\n\ty\t\n\t") == "x y"
     end
 
     test "leaves whitespace alone where there is no line break" do
