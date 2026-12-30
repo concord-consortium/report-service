@@ -288,6 +288,48 @@ describeEmu("Attention before a tutor request [emulator]", () => {
     expect(uploads()[1].start < chats()[0].start).toBe(listed);
   });
 
+  describe("on a session whose catalog answer lists accepts", () => {
+    const CATALOG = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+    const acceptingCatalog = (accepts: unknown) => stub.setDefault("catalog", { body: { ...CATALOG, accepts } });
+
+    it("sends the list and uploads before the chat on a release not in the list when accepts lists unsaved_answers",
+      async () => {
+        acceptingCatalog(["unsaved_answers"]);
+        const { o, deps } = await started("816", "ap-learn-contract-sanity-20261203");
+        await writeAnswer(o, "x1", "Wind pushes the fire.");
+        stub.script("attention", { attention: true, delayMs: 5_000 });
+
+        await typed(o, deps, "u1");
+
+        expect(lastChat().context.unsaved_answers).toHaveLength(1);
+        expect(uploads()[1].start < chats()[0].start).toBe(true);
+      });
+
+    it("sends no list and makes no upload before the chat on a listed release when accepts leaves unsaved_answers out",
+      async () => {
+        acceptingCatalog(["settings"]);
+        const { o, deps } = await started("817", "ap-learn-attention-v1");
+        await writeAnswer(o, "x1", "Wind pushes the fire.");
+        stub.script("attention", { attention: true, delayMs: 5_000 });
+
+        await typed(o, deps, "u1");
+
+        expect(lastChat().context.unsaved_answers).toBeUndefined();
+        expect(uploads()[1].start < chats()[0].start).toBe(false);
+      });
+
+    it("sends no list on a listed release when accepts is an empty list", async () => {
+      acceptingCatalog([]);
+      const { o, deps } = await started("818", "ap-learn-attention-v1");
+      await writeAnswer(o, "x1", "Wind pushes the fire.");
+      stub.script("attention", { attention: true, delayMs: 5_000 });
+
+      await typed(o, deps, "u1");
+
+      expect(lastChat().context.unsaved_answers).toBeUndefined();
+    });
+  });
+
   it("leaves out an answer holding [--two words--]", async () => {
     const { o, deps } = await started("807");
     await writeAnswer(o, "x1", "See [--two words--] here.");

@@ -22,7 +22,7 @@ import { sessionRef } from "../session";
 import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
 import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
-import { ApCatalog, acceptsOf, catalogPlace, keptCatalog } from "./catalog";
+import { Accepts, ApCatalog, acceptsOf, catalogPlace, keptCatalog } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
@@ -411,12 +411,17 @@ export function createForeverLearningProvider({
     docs: turn.unit.docs,
   });
 
-  // unsaved_answers for a request on a session whose release takes them, after the drain's one upload.
-  const unsavedFor = async (turn: ChatTurn, classRef: DocumentReference, sessionId: string, userId: string) => {
+  const takesUnsaved = (accepts: Accepts, contentRelease: string | undefined) =>
+    accepts.listed ? accepts.unsavedAnswers : FL_ATTENTION_RELEASES.includes(contentRelease ?? "");
+
+  // unsaved_answers for a request on a session that takes them (its catalog answer's accepts, else its release),
+  // after the drain's one upload.
+  const unsavedFor = async (turn: ChatTurn, classRef: DocumentReference, sessionId: string, userId: string,
+                            accepts: Accepts) => {
     const recordKey = recordKeyOf(turn.owner, turn.activityId);
     const record = classFlStateOf(await classRef.get()).activities?.[recordKey];
     const on = attentionOn(attentionSwitches(turn.assistant, memoryKeySet));
-    if (record?.sessionId !== sessionId || !FL_ATTENTION_RELEASES.includes(record.contentRelease ?? "") || !on) {
+    if (record?.sessionId !== sessionId || !takesUnsaved(accepts, record.contentRelease) || !on) {
       return undefined;
     }
     const reread = isStale(record, Date.now(), retentionDays)
@@ -516,8 +521,8 @@ export function createForeverLearningProvider({
     const catalog = await catalogFor(classRef, userId, sessionId, budget, retryUntil);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
-    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version,
-      acceptsOf(catalog));
+    const accepts = acceptsOf(catalog);
+    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version, accepts);
     const interactiveId = doc.interactive?.interactiveId;
     if (parts.dropped > 0) {
       console.warn(`[chat] snapshot dropped ${parts.dropped} values for ${interactiveId} in ${turn.conversation.parentPath}`);
@@ -532,7 +537,7 @@ export function createForeverLearningProvider({
       ? { prompt: "", trigger: eventTrigger(event) }
       : turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
     const trace = { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 };
-    const unsaved = await unsavedFor(turn, classRef, sessionId, userId);
+    const unsaved = await unsavedFor(turn, classRef, sessionId, userId, accepts);
     // Read after unsavedFor's upload, so a receipt it brought counts.
     const acceptedLogs = new Set(event
       ? classFlStateOf(await classRef.get()).activities?.[recordKeyOf(turn.owner, turn.activityId)]?.acceptedLogs ?? []

@@ -32,16 +32,24 @@ export interface ApCatalog {
 
 // Which optional context parts a session takes, read from its catalog answer's accepts.
 export interface Accepts {
+  // whether the catalog answer carries an accepts list at all (one saved before ap-learn-setting-changes-v1 does not)
+  listed: boolean;
+  unsavedAnswers: boolean;
   settings: boolean;
   actions: boolean;
   targetIds: boolean;
 }
 
-export const ACCEPTS_NONE: Accepts = { settings: false, actions: false, targetIds: false };
+export const ACCEPTS_NONE: Accepts = { listed: false, unsavedAnswers: false, settings: false, actions: false, targetIds: false };
 
 export function acceptsOf(catalog: ApCatalog): Accepts {
+  // a present accepts that is not a list says no to everything rather than falling back to the release list
+  const listed = catalog.accepts !== undefined;
   const list: unknown[] = Array.isArray(catalog.accepts) ? catalog.accepts : [];
-  return { settings: list.includes("settings"), actions: list.includes("actions"), targetIds: list.includes("target_ids") };
+  return {
+    listed, unsavedAnswers: list.includes("unsaved_answers"),
+    settings: list.includes("settings"), actions: list.includes("actions"), targetIds: list.includes("target_ids"),
+  };
 }
 
 export interface CatalogPlace {

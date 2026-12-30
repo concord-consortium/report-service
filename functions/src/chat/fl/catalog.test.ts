@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { ApCatalog, acceptsOf, cachedCatalog, catalogPlace, clearCatalogCache } from "./catalog";
+import { ACCEPTS_NONE, ApCatalog, acceptsOf, cachedCatalog, catalogPlace, clearCatalogCache } from "./catalog";
 import { catalogFixture, codeOf } from "./test-activity";
 
 const catalog = catalogFixture();
@@ -57,20 +57,26 @@ describe("acceptsOf", () => {
   const withAccepts = (accepts: unknown): ApCatalog => ({ ...catalog, accepts });
 
   it("reads each entry on its own", () => {
-    expect(acceptsOf(withAccepts(["settings"]))).toEqual({ settings: true, actions: false, targetIds: false });
-    expect(acceptsOf(withAccepts(["actions"]))).toEqual({ settings: false, actions: true, targetIds: false });
-    expect(acceptsOf(withAccepts(["target_ids"]))).toEqual({ settings: false, actions: false, targetIds: true });
+    const only = (flag: string) => ({ ...ACCEPTS_NONE, listed: true, [flag]: true });
+    expect(acceptsOf(withAccepts(["settings"]))).toEqual(only("settings"));
+    expect(acceptsOf(withAccepts(["actions"]))).toEqual(only("actions"));
+    expect(acceptsOf(withAccepts(["target_ids"]))).toEqual(only("targetIds"));
+    expect(acceptsOf(withAccepts(["unsaved_answers"]))).toEqual(only("unsavedAnswers"));
   });
 
-  it.each<[string, unknown]>([["missing", undefined], ["a string", "settings"], ["an object", { settings: true }]])(
-    "accepts nothing when accepts is %s", (_label, accepts) => {
-      expect(acceptsOf(withAccepts(accepts))).toEqual({ settings: false, actions: false, targetIds: false });
+  it("reports a missing accepts as not listed, so the release list decides unsaved answers", () => {
+    expect(acceptsOf(withAccepts(undefined))).toEqual(ACCEPTS_NONE);
+  });
+
+  it.each<[string, unknown]>([["an empty list", []], ["a string", "settings"], ["an object", { settings: true }]])(
+    "reports %s as listed with nothing accepted, so nothing falls back", (_label, accepts) => {
+      expect(acceptsOf(withAccepts(accepts))).toEqual({ ...ACCEPTS_NONE, listed: true });
     });
 
   it("accepts all of the contract's example catalog answer lists", () => {
     const example = JSON.parse(fs.readFileSync(
       path.join(__dirname, "__fixtures__", "setting-changes", "catalog-answer.synthetic.json"), "utf8"));
-    expect(acceptsOf(example)).toEqual({ settings: true, actions: true, targetIds: true });
+    expect(acceptsOf(example)).toEqual({ listed: true, unsavedAnswers: true, settings: true, actions: true, targetIds: true });
   });
 });
 
