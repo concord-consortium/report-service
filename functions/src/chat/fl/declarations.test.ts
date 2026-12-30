@@ -122,6 +122,17 @@ describe("capabilitiesOf", () => {
     expect(out.left).toEqual(['"over": label or description']);
   });
 
+  it("leaves out a declaration whose name is not a string without reading the name as text", () => {
+    const out = of([
+      command("x", {}, { name: { toString: null } }),
+      setting("y", { type: "boolean" }, { name: 7 }),
+      { kind: "command", label: "no name", parameters: { type: "object" } },
+    ]);
+    expect(out.actions).toEqual([]);
+    expect(out.settings).toEqual([]);
+    expect(out.left).toEqual(Array(3).fill("a declaration with no string name: id"));
+  });
+
   it("keeps the first 12 settings and 8 actions in order", () => {
     const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
     const settings = names("s", 13);

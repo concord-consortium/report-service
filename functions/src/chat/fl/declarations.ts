@@ -97,7 +97,8 @@ export function capabilitiesOf(actionsJson: unknown, snapshot: Record<string, Sn
   }
   const seen = new Set<string>();
   for (const d of parse(actionsJson) as any[]) {
-    const leave = (reason: string) => out.left.push(`${JSON.stringify(String(d?.name).slice(0, 80))}: ${reason}`);
+    const shown = typeof d?.name === "string" ? JSON.stringify(d.name.slice(0, 80)) : "a declaration with no string name";
+    const leave = (reason: string) => out.left.push(`${shown}: ${reason}`);
     const isSetting = d?.kind === "setting";
     if (!isSetting && d?.kind !== "command") {
       leave("no kind");
