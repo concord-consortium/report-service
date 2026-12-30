@@ -955,6 +955,9 @@ export function createForeverLearningProvider({
       if (mapped.tours.length > 0) {
         reply.tours = mapped.tours;
       }
+      if (mapped.changeRequests.length > 0) {
+        reply.changeRequests = mapped.changeRequests;
+      }
       for (const { directiveId, reason } of mapped.dropped) {
         console.warn(`[chat] dropped directive ${directiveId} (${reason}) in ${turn.conversation.parentPath}`);
       }

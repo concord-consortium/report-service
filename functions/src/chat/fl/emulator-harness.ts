@@ -84,7 +84,7 @@ export const editedSse = (rel: string, change: (packet: any) => void): string =>
 export const WILDFIRE_INTERACTIVE = "106719-MwInteractive";
 export const WILDFIRE_URL = "https://wildfire.concord.org/branch/master/index.html?preset=plainsTwoZone";
 
-const wildfireMap = () => ({
+export const wildfireMap = () => ({
   interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
   targets: [{ id: "terrain-wind", label: "Wind", visible: true }, { id: "terrain-button", label: "Terrain", visible: true }],
   contextJson: JSON.stringify({ windSpeed: 12, aiFeedbackItems: ["Try a higher wind"] }),

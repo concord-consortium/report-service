@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 
 import { AssistantEntry } from "./assistants";
 import { Conversation } from "./conversation";
-import { Highlight, Tour } from "./directives";
+import { ChangeRequest, Highlight, Tour } from "./directives";
 import { SessionDoc } from "./session";
 
 type QueryDocumentSnapshot = admin.firestore.QueryDocumentSnapshot;
@@ -81,6 +81,7 @@ export interface Reply {
   // kept in the transcript, never shown as a new message
   historyOnly?: boolean;
   tours?: Tour[];
+  changeRequests?: ChangeRequest[];
   errorCode?: string;
 }
 

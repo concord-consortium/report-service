@@ -30,6 +30,7 @@ describe("mapDirectives", () => {
         basis: { stateEpoch: focusDirective.basis.state_epoch, stateCursor: "0" }, order: 0,
       }],
       tours: [],
+      changeRequests: [],
       dropped: [],
     });
   });
@@ -42,6 +43,62 @@ describe("mapDirectives", () => {
     const out = mapDirectives([directive], adv as Advertised);
     expect(out.highlights).toEqual([]);
     expect(out.dropped).toEqual([{ directiveId: "h-1", reason }]);
+  });
+
+  describe("set and do", () => {
+    const declaring = (over: Partial<Advertised> = {}) => advertised({
+      operations: ["highlight", "focus", "tour", "set", "do"], settings: ["wind-speed"], actions: ["start"], ...over,
+    });
+    const change = (op: "set" | "do", targetId: string, over: Record<string, unknown> = {}) => ({
+      directive_id: `${op}-1`, tier: "act", basis, op, label: `Change **${targetId}**?`, value: op === "set" ? 10 : null,
+      target: { interactive_id: "probe-interactive", target_id: targetId }, ...over,
+    });
+
+    it("keeps a set whose target is a declared setting as a change request, with its value and label", () => {
+      expect(mapDirectives([highlight(), change("set", "wind-speed")], declaring())).toMatchObject({
+        changeRequests: [{
+          directiveId: "set-1", op: "set", interactiveId: "probe-interactive", targetId: "wind-speed", value: 10,
+          label: "Change **wind-speed**?", basis: { stateEpoch: "epoch-1", stateCursor: "3" }, order: 1,
+        }],
+        dropped: [],
+      });
+    });
+
+    it("keeps a do whose target is a declared action, value null for kind none", () => {
+      expect(mapDirectives([change("do", "start")], declaring()).changeRequests).toEqual([{
+        directiveId: "do-1", op: "do", interactiveId: "probe-interactive", targetId: "start", value: null,
+        label: "Change **start**?", basis: { stateEpoch: "epoch-1", stateCursor: "3" }, order: 0,
+      }]);
+    });
+
+    it("drops a set naming an action and a do naming a setting", () => {
+      const out = mapDirectives([change("set", "start"), change("do", "wind-speed")], declaring());
+      expect(out.changeRequests).toEqual([]);
+      expect(out.dropped).toEqual([
+        { directiveId: "set-1", reason: "target_not_advertised" }, { directiveId: "do-1", reason: "target_not_advertised" },
+      ]);
+    });
+
+    it("drops a set naming a guidance id that is not a setting", () => {
+      expect(mapDirectives([change("set", "terrain-wind")], declaring()).dropped)
+        .toEqual([{ directiveId: "set-1", reason: "target_not_advertised" }]);
+    });
+
+    it("drops a set when the body advertised no set", () => {
+      expect(mapDirectives([change("set", "wind-speed")], declaring({ operations: ["highlight", "do"] })).dropped)
+        .toEqual([{ directiveId: "set-1", reason: "op_not_advertised" }]);
+    });
+
+    it("drops a set for another interactive", () => {
+      const other = change("set", "wind-speed", { target: { interactive_id: "other", target_id: "wind-speed" } });
+      expect(mapDirectives([other], declaring()).dropped).toEqual([{ directiveId: "set-1", reason: "target_not_advertised" }]);
+    });
+
+    it("never writes a change request as a highlight", () => {
+      const out = mapDirectives([change("set", "wind-speed"), change("do", "start")], declaring());
+      expect(out.highlights).toEqual([]);
+      expect(out.changeRequests).toHaveLength(2);
+    });
   });
 
   it("drops every directive as no_context without advertised targets", () => {
