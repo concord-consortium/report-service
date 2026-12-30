@@ -1,0 +1,569 @@
+{
+  "provenance": "Synthetic contract fixture for a tutor-proposed action (release ap-learn-setting-changes-v1), not a hosted model capture. The context declares every setting and the four actions Wildfire offers on this page.",
+  "catalog": {
+    "schema": "ap.catalog.v1",
+    "content_release": "ap-learn-setting-changes-v1",
+    "accepts": [
+      "unsaved_answers",
+      "settings",
+      "actions",
+      "target_ids"
+    ]
+  },
+  "context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "client-request-synthetic-1",
+        "investigation_id": "investigation-synthetic-1",
+        "turn": 1
+      }
+    },
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "375089-ManagedInteractive",
+      "task_prompt": "Experiment with different wind directions. Watch how the wildfires spread. How does wind direction affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "state-epoch-synthetic-1",
+        "state_cursor": "4"
+      },
+      "snapshot": {
+        "wind-speed": 0,
+        "wind-direction": 270,
+        "zone1-terrain": "Plains",
+        "zone1-vegetation": "Shrub",
+        "zone1-drought": "Mild Drought",
+        "zone2-terrain": "Plains",
+        "zone2-vegetation": "Shrub",
+        "zone2-drought": "Mild Drought",
+        "speed": "1x",
+        "simulation.state": "Run: idle. Setup panel closed. Sparks: 1, 0"
+      },
+      "capabilities": {
+        "target_ids": [
+          "start-button",
+          "terrain-button",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour",
+          "set",
+          "do"
+        ],
+        "settings": [
+          {
+            "target_id": "wind-speed",
+            "label": "Wind speed",
+            "description": "Sets the wind speed in MPH, 0 to 30, as the wind control shows it. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 30,
+            "step": 1,
+            "unit": "mph"
+          },
+          {
+            "target_id": "wind-direction",
+            "label": "Wind direction",
+            "description": "Sets the direction the wind blows from, in degrees: 0 from the north, 90 from the east. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 359,
+            "step": 1,
+            "unit": "degrees"
+          },
+          {
+            "target_id": "zone1-terrain",
+            "label": "Zone 1 terrain",
+            "description": "Sets the zone's terrain. Only with two zones. Changing to Mountains turns grass into shrub; leaving Mountains turns forest with suppression into forest. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Plains",
+              "Hills",
+              "Mountains"
+            ]
+          },
+          {
+            "target_id": "zone1-vegetation",
+            "label": "Zone 1 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          },
+          {
+            "target_id": "zone1-drought",
+            "label": "Zone 1 drought",
+            "description": "Sets the zone's drought level. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "No Drought",
+              "Mild Drought",
+              "Medium Drought"
+            ]
+          },
+          {
+            "target_id": "zone2-terrain",
+            "label": "Zone 2 terrain",
+            "description": "Sets the zone's terrain. Only with two zones. Changing to Mountains turns grass into shrub; leaving Mountains turns forest with suppression into forest. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Plains",
+              "Hills",
+              "Mountains"
+            ]
+          },
+          {
+            "target_id": "zone2-vegetation",
+            "label": "Zone 2 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          },
+          {
+            "target_id": "zone2-drought",
+            "label": "Zone 2 drought",
+            "description": "Sets the zone's drought level. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "No Drought",
+              "Mild Drought",
+              "Medium Drought"
+            ]
+          },
+          {
+            "target_id": "speed",
+            "label": "Speed",
+            "description": "Sets how fast the model runs: 0.5x, 1x or 2x. Possible during a run.",
+            "kind": "choice",
+            "values": [
+              "0.5x",
+              "1x",
+              "2x"
+            ]
+          }
+        ],
+        "actions": [
+          {
+            "target_id": "start",
+            "label": "Start the model",
+            "description": "Starts the run, or resumes a paused one. Needs a spark. It cannot be undone; Restart ends the run.",
+            "kind": "none"
+          },
+          {
+            "target_id": "restart",
+            "label": "Restart the model",
+            "description": "Ends the run and returns to the setup before it, keeping zones and sparks. A wind the run changed goes back to the one the student set. It cannot be undone.",
+            "kind": "none"
+          },
+          {
+            "target_id": "useSetupFromRun",
+            "label": "Use the last run's setup",
+            "description": "Restores the zones and the wind the last run started with. Fire lines and speed stay as they are, and so do sparks, except that a smaller zone count removes the sparks beyond it, last placed first. Only before a run, or after Restart.",
+            "kind": "none"
+          },
+          {
+            "target_id": "placeSpark",
+            "label": "Place a spark",
+            "description": "Places a spark at the center of a zone, the same point each time. The model holds as many sparks as zones, in any zones. Only before a run, or after Restart. It cannot be undone; the student's Clear All removes every spark.",
+            "kind": "number",
+            "min": 1,
+            "max": 2,
+            "step": 1
+          }
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "capture-epoch-synthetic-1",
+      "from_revision": "0",
+      "to_revision": "12",
+      "events": [],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "example-1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  },
+  "learner_text": "put a spark in zone 2",
+  "packet": {
+    "schema_version": "ap.response_packet.v1",
+    "disposition": "reply",
+    "reason": "learner_question",
+    "learner_message": {
+      "text": "Confirm the spark below, then you can start the model.",
+      "format": "text_bold"
+    },
+    "directives": [
+      {
+        "directive_id": "do-place-spark-1",
+        "tier": "act",
+        "op": "do",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        },
+        "evidence_refs": [
+          "learner asked for a spark in zone 2"
+        ],
+        "target": {
+          "interactive_id": "reference-interactive",
+          "target_id": "placeSpark"
+        },
+        "value": 2,
+        "label": "Place a spark in **zone 2**?"
+      }
+    ],
+    "in_reply_to": {
+      "client_request_id": "client-request-synthetic-1",
+      "investigation_id": "investigation-synthetic-1",
+      "page_id": "164363",
+      "trigger_kind": "learner_text",
+      "trigger": {
+        "kind": "learner_text",
+        "origin": "chat"
+      },
+      "accepted_activity": {
+        "capture_epoch": "capture-epoch-synthetic-1",
+        "to_revision": "12"
+      }
+    },
+    "delivery": {
+      "surface": "chat",
+      "page_id": "164363",
+      "interactive_id": null,
+      "fallback": "history_only"
+    }
+  },
+  "method": "POST",
+  "path": "/v1/activity-player/sessions/REPLACE_WITH_YOUR_SESSION_ID/delivery",
+  "success_sequence": [
+    {
+      "request_id": "req_synthetic_do_1",
+      "component": "message",
+      "step_id": "",
+      "status": "reserved",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": null,
+        "basis": null
+      }
+    },
+    {
+      "request_id": "req_synthetic_do_1",
+      "component": "message",
+      "step_id": "",
+      "status": "rendered",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": null,
+        "basis": null
+      }
+    },
+    {
+      "request_id": "req_synthetic_do_1",
+      "component": "do-place-spark-1",
+      "step_id": "",
+      "status": "reserved",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    },
+    {
+      "request_id": "req_synthetic_do_1",
+      "component": "do-place-spark-1",
+      "step_id": "",
+      "status": "rendered",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    }
+  ],
+  "result_in_next_context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "client-request-synthetic-2",
+        "investigation_id": "investigation-synthetic-1",
+        "turn": 2
+      }
+    },
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "375089-ManagedInteractive",
+      "task_prompt": "Experiment with different wind directions. Watch how the wildfires spread. How does wind direction affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "state-epoch-synthetic-1",
+        "state_cursor": "5"
+      },
+      "snapshot": {
+        "wind-speed": 0,
+        "wind-direction": 270,
+        "zone1-terrain": "Plains",
+        "zone1-vegetation": "Shrub",
+        "zone1-drought": "Mild Drought",
+        "zone2-terrain": "Plains",
+        "zone2-vegetation": "Shrub",
+        "zone2-drought": "Mild Drought",
+        "speed": "1x",
+        "simulation.state": "Run: idle. Setup panel closed. Sparks: 1, 1"
+      },
+      "capabilities": {
+        "target_ids": [
+          "start-button",
+          "terrain-button",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour",
+          "set",
+          "do"
+        ],
+        "settings": [
+          {
+            "target_id": "wind-speed",
+            "label": "Wind speed",
+            "description": "Sets the wind speed in MPH, 0 to 30, as the wind control shows it. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 30,
+            "step": 1,
+            "unit": "mph"
+          },
+          {
+            "target_id": "wind-direction",
+            "label": "Wind direction",
+            "description": "Sets the direction the wind blows from, in degrees: 0 from the north, 90 from the east. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 359,
+            "step": 1,
+            "unit": "degrees"
+          },
+          {
+            "target_id": "zone1-terrain",
+            "label": "Zone 1 terrain",
+            "description": "Sets the zone's terrain. Only with two zones. Changing to Mountains turns grass into shrub; leaving Mountains turns forest with suppression into forest. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Plains",
+              "Hills",
+              "Mountains"
+            ]
+          },
+          {
+            "target_id": "zone1-vegetation",
+            "label": "Zone 1 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          },
+          {
+            "target_id": "zone1-drought",
+            "label": "Zone 1 drought",
+            "description": "Sets the zone's drought level. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "No Drought",
+              "Mild Drought",
+              "Medium Drought"
+            ]
+          },
+          {
+            "target_id": "zone2-terrain",
+            "label": "Zone 2 terrain",
+            "description": "Sets the zone's terrain. Only with two zones. Changing to Mountains turns grass into shrub; leaving Mountains turns forest with suppression into forest. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Plains",
+              "Hills",
+              "Mountains"
+            ]
+          },
+          {
+            "target_id": "zone2-vegetation",
+            "label": "Zone 2 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          },
+          {
+            "target_id": "zone2-drought",
+            "label": "Zone 2 drought",
+            "description": "Sets the zone's drought level. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "No Drought",
+              "Mild Drought",
+              "Medium Drought"
+            ]
+          },
+          {
+            "target_id": "speed",
+            "label": "Speed",
+            "description": "Sets how fast the model runs: 0.5x, 1x or 2x. Possible during a run.",
+            "kind": "choice",
+            "values": [
+              "0.5x",
+              "1x",
+              "2x"
+            ]
+          }
+        ],
+        "actions": [
+          {
+            "target_id": "start",
+            "label": "Start the model",
+            "description": "Starts the run, or resumes a paused one. Needs a spark. It cannot be undone; Restart ends the run.",
+            "kind": "none"
+          },
+          {
+            "target_id": "restart",
+            "label": "Restart the model",
+            "description": "Ends the run and returns to the setup before it, keeping zones and sparks. A wind the run changed goes back to the one the student set. It cannot be undone.",
+            "kind": "none"
+          },
+          {
+            "target_id": "useSetupFromRun",
+            "label": "Use the last run's setup",
+            "description": "Restores the zones and the wind the last run started with. Fire lines and speed stay as they are, and so do sparks, except that a smaller zone count removes the sparks beyond it, last placed first. Only before a run, or after Restart.",
+            "kind": "none"
+          },
+          {
+            "target_id": "placeSpark",
+            "label": "Place a spark",
+            "description": "Places a spark at the center of a zone, the same point each time. The model holds as many sparks as zones, in any zones. Only before a run, or after Restart. It cannot be undone; the student's Clear All removes every spark.",
+            "kind": "number",
+            "min": 1,
+            "max": 2,
+            "step": 1
+          }
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "capture-epoch-synthetic-1",
+      "from_revision": "12",
+      "to_revision": "13",
+      "events": [
+        {
+          "event_id": "action-result-synthetic-1",
+          "observation_cursor": "13",
+          "name": "action_result",
+          "actor": "system",
+          "initiated_by": "tutor",
+          "occurred_at": "2026-12-22T15:00:05.000Z",
+          "run_id": null,
+          "details": {
+            "target_id": "placeSpark",
+            "requested": 2
+          },
+          "directive_id": "do-place-spark-1",
+          "command_id": "host-command-synthetic-1",
+          "authorization_ref": "confirmation-synthetic-1",
+          "outcome": "applied"
+        }
+      ],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "example-1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  },
+  "alternatives": {
+    "student_declines": {
+      "name": "action_result",
+      "actor": "system",
+      "initiated_by": "tutor",
+      "details": {
+        "target_id": "placeSpark",
+        "requested": 2
+      },
+      "directive_id": "do-place-spark-1",
+      "command_id": "host-command-synthetic-1",
+      "authorization_ref": "confirmation-synthetic-1",
+      "outcome": "rejected"
+    }
+  },
+  "instructions": "The steps are the same as for a setting. The event is action_result, with only target_id and requested in its details. Never post these made-up ids to a real session."
+}
