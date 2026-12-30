@@ -21,11 +21,27 @@ export interface ApCatalogActivity {
 
 export interface ApCatalog {
   session_id?: string;
+  // what the session takes from ap-learn-setting-changes-v1 on; absent from a catalog answer saved before that release
+  accepts?: unknown;
   registry: {
     registry_version: string;
     policy_ref: string;
     activities: ApCatalogActivity[];
   };
+}
+
+// Which optional context parts a session takes, read from its catalog answer's accepts.
+export interface Accepts {
+  settings: boolean;
+  actions: boolean;
+  targetIds: boolean;
+}
+
+export const ACCEPTS_NONE: Accepts = { settings: false, actions: false, targetIds: false };
+
+export function acceptsOf(catalog: ApCatalog): Accepts {
+  const list: unknown[] = Array.isArray(catalog.accepts) ? catalog.accepts : [];
+  return { settings: list.includes("settings"), actions: list.includes("actions"), targetIds: list.includes("target_ids") };
 }
 
 export interface CatalogPlace {

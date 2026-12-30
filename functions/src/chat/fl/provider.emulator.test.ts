@@ -698,6 +698,28 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       });
     });
 
+    it("sends every declared guidance id, and warns of one left out, on a session whose catalog accepts target_ids", async () => {
+      const catalog = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+      stub.script("catalog", { body: { ...catalog, accepts: ["target_ids"] } });
+      const o = student().offering("205");
+      const { deps } = depsFor();
+      const warn = jest.spyOn(console, "warn");
+
+      await handleMessageCreate(await o.sendInteractive("i1", {
+        interactive: {
+          interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
+          targets: [{ id: "terrain-wind" }, { id: "not-in-catalog" }, { id: "" }],
+          contextJson: JSON.stringify({ windSpeed: 12 }),
+        },
+      }), o.conversation, deps);
+
+      const body = bodyOf(chats()[0]);
+      expect(validateContext(body.context)).toEqual({ ok: true, errors: [] });
+      expect(body.context.interactive_context.capabilities.target_ids).toEqual(["terrain-wind", "not-in-catalog"]);
+      expect(warn.mock.calls.some(c => String(c[0]).includes(`left out of ${WILDFIRE_INTERACTIVE}'s context`))).toBe(true);
+      warn.mockRestore();
+    });
+
     it("drops every directive on a typed turn with no interactive context", async () => {
       const o = student().offering("202");
       const { deps } = depsFor();

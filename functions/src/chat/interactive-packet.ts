@@ -5,17 +5,18 @@ import { Page } from "./types";
 import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
 import { Advertised } from "./directives";
-import { ApCatalogPage } from "./fl/catalog";
+import { Accepts, ApCatalogPage } from "./fl/catalog";
 import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
 import { EventTrigger } from "./provider";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
 
 interface InteractiveContextSchema {
-  properties: { capabilities: { properties: { target_ids: { maxItems: number } } } };
+  properties: { capabilities: { properties: { target_ids: { maxItems: number; items: { maxLength: number } } } } };
 }
 const { properties: interactiveContextProps } =
   contextSchema.properties.interactive_context.anyOf[0] as InteractiveContextSchema;
 export const MAX_ADVERTISED_TARGETS = interactiveContextProps.capabilities.properties.target_ids.maxItems;
+const MAX_TARGET_ID: number = interactiveContextProps.capabilities.properties.target_ids.items.maxLength;
 
 // Model URL query parameters that change only how the model is shown, never its setup, so an authored URL
 // carrying them still names the catalog's model.
@@ -26,6 +27,7 @@ export interface InteractiveParts {
   feedbackContext: FeedbackItem[];
   dropped: number;                 // leaves the snapshot left out, for the operational log
   contextUnreadable: boolean;      // contextJson present but not a JSON object, for the operational log
+  left: string[];                  // declarations left out, for the operational log
 }
 
 // The embed's URL as authored: an MwInteractive's url, a ManagedInteractive's library base_url.
@@ -41,13 +43,27 @@ export function embedUrl(page: Page, refId: string): string | null {
   return null;
 }
 
-// The ids of the interactive's declared targets. targets is client-written and the rules check only that it is
-// a list, so each entry's shape is checked here.
-function declaredTargetIds(targets: unknown): Set<string> {
-  const ids = new Set<string>();
-  for (const t of Array.isArray(targets) ? targets : []) {
-    if (t && typeof t === "object" && typeof t.id === "string") {
-      ids.add(t.id);
+// The ids of the interactive's declared targets, in its order, repeats included. targets is client-written and
+// the rules check only that it is a list, so each entry's shape is checked here.
+function declaredTargetIds(targets: unknown): string[] {
+  return (Array.isArray(targets) ? targets : [])
+    .filter(t => t && typeof t === "object" && typeof t.id === "string")
+    .map(t => t.id as string);
+}
+
+// The declared ids a session that accepts target_ids is sent, an empty, over-long or repeated one named in `left`.
+function sendableTargetIds(declared: string[], left: string[]): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const id of declared) {
+    const shown = JSON.stringify(id.slice(0, 80));
+    if (id.length < 1 || id.length > MAX_TARGET_ID) {
+      left.push(`guidance id ${shown}`);
+    } else if (seen.has(id)) {
+      left.push(`guidance id ${shown} repeated`);
+    } else {
+      seen.add(id);
+      ids.push(id);
     }
   }
   return ids;
@@ -96,10 +112,10 @@ export function advertisedBy(interactiveContext: any): Advertised | null {
 }
 
 // The interactive_context and feedback_context from a doc's interactive map (rules-checked) and the
-// catalog's entry for the page, from catalog `catalogVersion`.
+// catalog's entry for the page, from catalog `catalogVersion`, sending what the session `accepts`.
 export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPage | null,
-                                 catalogVersion: string): InteractiveParts {
-  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
+                                 catalogVersion: string, accepts: Accepts): InteractiveParts {
+  const none: InteractiveParts = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false, left: [] };
   if (!map) {
     return none;
   }
@@ -116,7 +132,10 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
     return none;
   }
   const declared = declaredTargetIds(map.targets);
-  const targetIds = stringList(catalogPage?.target_ids).filter(t => declared.has(t)).slice(0, MAX_ADVERTISED_TARGETS);
+  const left: string[] = [];
+  const targetIds = (accepts.targetIds
+    ? sendableTargetIds(declared, left)
+    : stringList(catalogPage?.target_ids).filter(t => declared.includes(t))).slice(0, MAX_ADVERTISED_TARGETS);
   const operations = targetIds.length > 0 ? stringList(catalogPage?.operations) : [];
   const context = parseContext(map.contextJson);
   const { snapshot, dropped } = flattenContext(context);
@@ -131,6 +150,7 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
     feedbackContext: feedbackItems(context),
     dropped,
     contextUnreadable: "contextJson" in map && context === undefined,
+    left,
   };
 }
 

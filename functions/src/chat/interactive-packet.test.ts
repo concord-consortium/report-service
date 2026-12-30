@@ -1,4 +1,4 @@
-import { ApCatalogPage, catalogPlace } from "./fl/catalog";
+import { ACCEPTS_NONE, Accepts, ApCatalogPage, catalogPlace } from "./fl/catalog";
 import { NO_OBSERVATION, betweenTurnActivity, newBuffer } from "./fl/activity-buffer";
 import { buildContext } from "./fl/packet";
 import { catalogFixture, loadActivity, pageOf } from "./fl/test-activity";
@@ -91,7 +91,7 @@ describe("embedUrl", () => {
 
 describe("interactiveParts", () => {
   it("advertises only declared ids the catalog lists, in the catalog's order, with the page's operations", () => {
-    const parts = interactiveParts(map(), page, catalogPage, VERSION);
+    const parts = interactiveParts(map(), page, catalogPage, VERSION, ACCEPTS_NONE);
     expect(advertisedBy(parts.interactiveContext)).toEqual({
       interactiveId: WILDFIRE, targetIds: ["restart-button", "terrain-wind"], operations: ["highlight", "focus", "tour"],
     });
@@ -108,7 +108,7 @@ describe("interactiveParts", () => {
   });
 
   it("skips a targets entry that is a string or has a numeric id", () => {
-    const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage, VERSION);
+    const parts = interactiveParts(map({ targets: ["terrain-wind", { id: 7 }, { id: "spark-button" }] }), page, catalogPage, VERSION, ACCEPTS_NONE);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["spark-button"]);
   });
 
@@ -117,38 +117,71 @@ describe("interactiveParts", () => {
     expect(maxItems).toBe(16);
     const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
     const wide = { ...catalogPage, target_ids: ids };
-    const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide, VERSION);
+    const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, wide, VERSION, ACCEPTS_NONE);
     expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, maxItems));
     expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
   });
 
   it("gives no operations when nothing is advertised or the catalog page lists no targets", () => {
-    expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION).interactiveContext))
+    expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION, ACCEPTS_NONE).interactiveContext))
       .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
     const bare = { page_id: "164319", task_ids: ["page:164319"], model_urls: [MODEL_URL] };
-    expect(advertisedBy(interactiveParts(map(), page, bare, VERSION).interactiveContext))
+    expect(advertisedBy(interactiveParts(map(), page, bare, VERSION, ACCEPTS_NONE).interactiveContext))
       .toEqual({ interactiveId: WILDFIRE, targetIds: [], operations: [] });
   });
 
   it("gives no interactive context with no map or an unknown ref_id", () => {
-    const none = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false };
-    expect(interactiveParts(undefined, page, catalogPage, VERSION)).toEqual(none);
-    expect(interactiveParts(map({ interactiveId: "999-MwInteractive" }), page, catalogPage, VERSION)).toEqual(none);
+    const none = { interactiveContext: null, feedbackContext: [], dropped: 0, contextUnreadable: false, left: [] };
+    expect(interactiveParts(undefined, page, catalogPage, VERSION, ACCEPTS_NONE)).toEqual(none);
+    expect(interactiveParts(map({ interactiveId: "999-MwInteractive" }), page, catalogPage, VERSION, ACCEPTS_NONE)).toEqual(none);
   });
 
   it("marks an unparsable contextJson unreadable, and a missing one not", () => {
-    const broken = interactiveParts(map({ contextJson: "{" }), page, catalogPage, VERSION);
+    const broken = interactiveParts(map({ contextJson: "{" }), page, catalogPage, VERSION, ACCEPTS_NONE);
     expect(broken.interactiveContext?.snapshot).toEqual({});
     expect(broken.contextUnreadable).toBe(true);
     const { contextJson: _c, ...noContext } = map();
-    const missing = interactiveParts(noContext, page, catalogPage, VERSION);
+    const missing = interactiveParts(noContext, page, catalogPage, VERSION, ACCEPTS_NONE);
     expect(missing.interactiveContext?.snapshot).toEqual({});
     expect(missing.contextUnreadable).toBe(false);
   });
 
+  describe("on a session that accepts target_ids", () => {
+    const TARGET_IDS: Accepts = { ...ACCEPTS_NONE, targetIds: true };
+
+    it("sends every declared guidance id in the interactive's order", () => {
+      const parts = interactiveParts(map(), page, catalogPage, VERSION, TARGET_IDS);
+      expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["terrain-wind", "restart-button", "not-in-catalog"]);
+      expect(parts.left).toEqual([]);
+    });
+
+    it("caps declared ids at 16, in a packet that validates", () => {
+      const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
+      const parts = interactiveParts(map({ targets: ids.map(id => ({ id })) }), page, catalogPage, VERSION, TARGET_IDS);
+      expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(ids.slice(0, 16));
+      expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
+    });
+
+    it("leaves out an empty, an over-128-character and a repeated declared id, and names them in left", () => {
+      const long = "x".repeat(129);
+      const parts = interactiveParts(map({ targets: [{ id: "a" }, { id: "" }, { id: long }, { id: "a" }, { id: "b" }] }),
+        page, catalogPage, VERSION, TARGET_IDS);
+      expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual(["a", "b"]);
+      expect(parts.left).toEqual(['guidance id ""', `guidance id ${JSON.stringify("x".repeat(80))}`, 'guidance id "a" repeated']);
+      expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
+    });
+
+    it("sends the catalog's operations only with a guidance id", () => {
+      expect(advertisedBy(interactiveParts(map(), page, catalogPage, VERSION, TARGET_IDS).interactiveContext)?.operations)
+        .toEqual(["highlight", "focus", "tour"]);
+      expect(advertisedBy(interactiveParts(map({ targets: [] }), page, catalogPage, VERSION, TARGET_IDS).interactiveContext)
+        ?.operations).toEqual([]);
+    });
+  });
+
   it("counts the snapshot values left out", () => {
     const wide = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`k${String(i).padStart(2, "0")}`, i]));
-    expect(interactiveParts(map({ contextJson: JSON.stringify(wide) }), page, catalogPage, VERSION).dropped).toBe(2);
+    expect(interactiveParts(map({ contextJson: JSON.stringify(wide) }), page, catalogPage, VERSION, ACCEPTS_NONE).dropped).toBe(2);
   });
 });
 
@@ -158,7 +191,7 @@ describe("interactiveParts' model_url", () => {
     url.replace("https://wildfire.concord.org/", "https://models-resources.concord.org/wildfire-model/branch/hazbot-chat-mode/");
   const otherSetup = (url: string, rules: string) => url.replace(/hazbotRules=\d+/, `hazbotRules=${rules}`);
   const sent = (authored: string, catalogEntry: any) =>
-    interactiveParts(map(), withEmbed(WILDFIRE, e => { e.url = authored; }), catalogEntry, VERSION).interactiveContext;
+    interactiveParts(map(), withEmbed(WILDFIRE, e => { e.url = authored; }), catalogEntry, VERSION, ACCEPTS_NONE).interactiveContext;
   let warn: jest.SpyInstance;
   beforeEach(() => {
     warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -248,7 +281,7 @@ describe("turnTrigger", () => {
 
 describe("the context packet with an interactive's parts", () => {
   const packetFor = (kind: "user" | "interactive", doc: Record<string, any>) =>
-    contextWith(interactiveParts(doc.interactive, page, catalogPage, VERSION), doc, turnTrigger(kind, doc).trigger);
+    contextWith(interactiveParts(doc.interactive, page, catalogPage, VERSION, ACCEPTS_NONE), doc, turnTrigger(kind, doc).trigger);
 
   it.each<[string, "user" | "interactive", Record<string, any>, string | undefined]>([
     ["a typed turn with an interactive map", "user", { text: "why?", interactive: map() }, undefined],

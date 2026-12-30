@@ -1,4 +1,7 @@
-import { ApCatalog, cachedCatalog, catalogPlace, clearCatalogCache } from "./catalog";
+import * as fs from "fs";
+import * as path from "path";
+
+import { ApCatalog, acceptsOf, cachedCatalog, catalogPlace, clearCatalogCache } from "./catalog";
 import { catalogFixture, codeOf } from "./test-activity";
 
 const catalog = catalogFixture();
@@ -47,6 +50,27 @@ describe("catalogPlace", () => {
       damage(damaged.registry.activities.find(a => a.activity_id === "14384"));
       expect(codeOf(() => catalogPlace(damaged, "14384", "164319"))).toBe("CATALOG_MISMATCH");
     }
+  });
+});
+
+describe("acceptsOf", () => {
+  const withAccepts = (accepts: unknown): ApCatalog => ({ ...catalog, accepts });
+
+  it("reads each entry on its own", () => {
+    expect(acceptsOf(withAccepts(["settings"]))).toEqual({ settings: true, actions: false, targetIds: false });
+    expect(acceptsOf(withAccepts(["actions"]))).toEqual({ settings: false, actions: true, targetIds: false });
+    expect(acceptsOf(withAccepts(["target_ids"]))).toEqual({ settings: false, actions: false, targetIds: true });
+  });
+
+  it.each<[string, unknown]>([["missing", undefined], ["a string", "settings"], ["an object", { settings: true }]])(
+    "accepts nothing when accepts is %s", (_label, accepts) => {
+      expect(acceptsOf(withAccepts(accepts))).toEqual({ settings: false, actions: false, targetIds: false });
+    });
+
+  it("accepts all of the contract's example catalog answer lists", () => {
+    const example = JSON.parse(fs.readFileSync(
+      path.join(__dirname, "__fixtures__", "setting-changes", "catalog-answer.synthetic.json"), "utf8"));
+    expect(acceptsOf(example)).toEqual({ settings: true, actions: true, targetIds: true });
   });
 });
 

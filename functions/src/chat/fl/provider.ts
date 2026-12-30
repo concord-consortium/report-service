@@ -22,7 +22,7 @@ import { sessionRef } from "../session";
 import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
 import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
-import { ApCatalog, catalogPlace, keptCatalog } from "./catalog";
+import { ApCatalog, acceptsOf, catalogPlace, keptCatalog } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
@@ -516,10 +516,14 @@ export function createForeverLearningProvider({
     const catalog = await catalogFor(classRef, userId, sessionId, budget, retryUntil);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
-    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version);
+    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version,
+      acceptsOf(catalog));
     const interactiveId = doc.interactive?.interactiveId;
     if (parts.dropped > 0) {
       console.warn(`[chat] snapshot dropped ${parts.dropped} values for ${interactiveId} in ${turn.conversation.parentPath}`);
+    }
+    if (parts.left.length > 0) {
+      console.warn(`[chat] left out of ${interactiveId}'s context in ${turn.conversation.parentPath}: ${parts.left.join("; ")}`);
     }
     if (parts.contextUnreadable) {
       console.warn(`[chat] unreadable contextJson for ${interactiveId} in ${turn.conversation.parentPath}`);
