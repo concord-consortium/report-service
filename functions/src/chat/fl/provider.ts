@@ -8,7 +8,7 @@ import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
 import { findPage } from "../find-page";
 import { createdAtDate } from "../drain";
 import {
-  advertisedBy, completenessFlags, eventTrigger, interactiveParts, opportunityObservedEvent, turnTrigger,
+  advertisedBy, completenessFlags, eventTrigger, interactiveParts, opportunityObservedEvent, turnTrigger, withoutLastDeclaration,
 } from "../interactive-packet";
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
@@ -54,7 +54,7 @@ import {
   unmarkTutorRequest,
 } from "./session";
 import { StagingIdMap, catalogTaskId } from "./staging-map";
-import { validateContext } from "./validate";
+import { MAX_CONTEXT_BYTES, contextBytes, validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
 
@@ -547,11 +547,25 @@ export function createForeverLearningProvider({
       : betweenTurnActivity(buffer);
     const session = forSession(state.buffer, sessionId, recordKeyOf(turn.owner, turn.activityId));
     const start = event ? addLogs(session, logDocsOf(turn)) : session;
-    const { context } = fitToBytes(start, buffer => buildContext({
+    const fitted = (withDeclarations: Record<string, unknown> | null) => fitToBytes(start, buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
-      interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
+      interactiveContext: withDeclarations, feedbackContext: parts.feedbackContext,
       between: between(buffer), unsavedAnswers: unsaved,
-    }));
+    })).context;
+    // With every event folded and still too large, the interactive's last declarations go, one at a time.
+    let interactiveContext = parts.interactiveContext;
+    let context = fitted(interactiveContext);
+    const trimmed: string[] = [];
+    for (let less = withoutLastDeclaration(interactiveContext); less && contextBytes(context) > MAX_CONTEXT_BYTES;
+         less = withoutLastDeclaration(interactiveContext)) {
+      interactiveContext = less.interactiveContext;
+      trimmed.push(less.targetId);
+      context = fitted(interactiveContext);
+    }
+    if (trimmed.length > 0) {
+      console.warn(`[chat] left out of ${interactiveId}'s context in ${turn.conversation.parentPath} to fit its size: `
+        + trimmed.map(id => JSON.stringify(id.slice(0, 80))).join(", "));
+    }
     const validation = validateContext(context);
     if (!validation.ok) {
       console.error(`[fl] context for ${turn.unit.docs[0].id} is invalid: ${validation.errors.join("; ")}`);

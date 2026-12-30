@@ -6,7 +6,7 @@ import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
 import { flattenContext, feedbackItems, parseContext, textLength, FeedbackItem } from "./interactive-context";
 import { Advertised } from "./directives";
 import { Accepts, ApCatalogPage } from "./fl/catalog";
-import { capabilitiesOf } from "./fl/declarations";
+import { Entry, capabilitiesOf } from "./fl/declarations";
 import { Flags, NO_OBSERVATION } from "./fl/activity-buffer";
 import { EventTrigger } from "./provider";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
@@ -166,6 +166,27 @@ export function interactiveParts(map: any, page: Page, catalogPage: ApCatalogPag
     contextUnreadable: "contextJson" in map && context === undefined,
     left: [...left, ...undeclarable],
   };
+}
+
+// An interactive_context less its last declaration, an action before a setting, dropping set or do with the
+// last of its list, and the dropped declaration's id; undefined for one that declares none.
+export function withoutLastDeclaration(interactiveContext: Record<string, unknown> | null):
+    { interactiveContext: Record<string, unknown>; targetId: string } | undefined {
+  const capabilities = interactiveContext?.capabilities as Record<string, any> | undefined;
+  if (!interactiveContext || !capabilities) {
+    return undefined;
+  }
+  const key = (capabilities.actions ?? []).length > 0 ? "actions" : (capabilities.settings ?? []).length > 0 ? "settings" : null;
+  if (key === null) {
+    return undefined;
+  }
+  const list: Entry[] = capabilities[key];
+  const { [key]: _list, ...rest } = capabilities;
+  const operation = key === "actions" ? "do" : "set";
+  const next = list.length > 1
+    ? { ...rest, [key]: list.slice(0, -1) }
+    : { ...rest, operations: (rest.operations as string[]).filter(o => o !== operation) };
+  return { interactiveContext: { ...interactiveContext, capabilities: next }, targetId: list[list.length - 1].target_id };
 }
 
 // The trigger and prompt for a user or interactive unit. An interactive-origin trigger always names its

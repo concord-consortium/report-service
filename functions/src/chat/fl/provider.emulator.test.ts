@@ -10,6 +10,7 @@ import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
 import { FL_CATALOG_TTL_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
+import { MAX_ACTIONS_JSON } from "./declarations";
 import {
   BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts, wildfireMap,
 } from "./emulator-harness";
@@ -743,6 +744,35 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       expect(validateContext(body.context)).toEqual({ ok: true, errors: [] });
       expect(body.context.interactive_context.capabilities.target_ids).toEqual(["terrain-wind", "not-in-catalog"]);
       expect(warn.mock.calls.some(c => String(c[0]).includes(`left out of ${WILDFIRE_INTERACTIVE}'s context`))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it("leaves out the last declarations, with a warning, when the context would be over its size with every event folded", async () => {
+      const catalog = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+      stub.script("catalog", { body: { ...catalog, accepts: ["settings", "actions", "target_ids"] } });
+      const o = student().offering("208");
+      const { deps } = depsFor();
+      const warn = jest.spyOn(console, "warn");
+      const names = Array.from({ length: 8 }, (_, i) => `pick-${i}`);
+      const actionsJson = JSON.stringify(names.map(name => ({
+        name, label: name, kind: "command", parameters: { type: "object", properties: { value: {
+          type: "string", enum: Array.from({ length: 16 }, (_, v) => `${v}`.padEnd(64, "\u20AC")),
+        } } },
+      })));
+      expect(actionsJson.length).toBeLessThanOrEqual(MAX_ACTIONS_JSON);
+
+      await handleMessageCreate(await o.sendInteractive("i1", { interactive: { ...wildfireMap(), actionsJson } }),
+        o.conversation, deps);
+
+      const capabilities = bodyOf(chats()[0]).context.interactive_context.capabilities;
+      expect(validateContext(bodyOf(chats()[0]).context)).toEqual({ ok: true, errors: [] });
+      const kept = capabilities.actions.map((a: any) => a.target_id);
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(names.length);
+      expect(kept).toEqual(names.slice(0, kept.length));
+      expect(capabilities.operations).toContain("do");
+      const dropped = names.slice(kept.length).reverse().map(n => JSON.stringify(n)).join(", ");
+      expect(warn.mock.calls.some(c => String(c[0]).endsWith(`to fit its size: ${dropped}`))).toBe(true);
       warn.mockRestore();
     });
 

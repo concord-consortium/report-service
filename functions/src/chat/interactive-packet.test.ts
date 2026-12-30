@@ -9,7 +9,7 @@ import {
 } from "./interactive-context";
 import {
   DISPLAY_ONLY_PARAMS, advertisedBy, completenessFlags, embedUrl, interactiveParts, opportunityObservedEvent,
-  turnTrigger,
+  turnTrigger, withoutLastDeclaration,
 } from "./interactive-packet";
 import { EventObservation, EventTrigger } from "./provider";
 import { Page } from "./types";
@@ -328,6 +328,39 @@ describe("advertisedBy", () => {
   it("advertises nothing for no interactive context, and no lists for a context without capabilities", () => {
     expect(advertisedBy(null)).toBeNull();
     expect(advertisedBy({ interactive_id: "x" })).toEqual({ interactiveId: "x", targetIds: [], operations: [], settings: [], actions: [] });
+  });
+});
+
+describe("withoutLastDeclaration", () => {
+  const entry = (target_id: string) => ({ target_id, label: target_id, kind: "none" });
+  const withLists = (settings: unknown[], actions: unknown[]) => ({
+    interactive_id: "i", capabilities: {
+      target_ids: ["t"], operations: ["focus", "set", "do"], settings, actions,
+    },
+  });
+
+  it("drops the last action before any setting, keeping do while an action is left", () => {
+    const less = withoutLastDeclaration(withLists([entry("s0")], [entry("a0"), entry("a1")]));
+    expect(less?.targetId).toBe("a1");
+    expect(less?.interactiveContext.capabilities).toEqual({
+      target_ids: ["t"], operations: ["focus", "set", "do"], settings: [entry("s0")], actions: [entry("a0")],
+    });
+  });
+
+  it("drops do with the last action, then the settings from the end, then set with the last", () => {
+    const steps: string[] = [];
+    let context: Record<string, unknown> | null = withLists([entry("s0"), entry("s1")], [entry("a0")]);
+    for (let less = withoutLastDeclaration(context); less; less = withoutLastDeclaration(context)) {
+      steps.push(less.targetId);
+      context = less.interactiveContext;
+    }
+    expect(steps).toEqual(["a0", "s1", "s0"]);
+    expect(context?.capabilities).toEqual({ target_ids: ["t"], operations: ["focus"] });
+  });
+
+  it("is undefined for a context with no declarations and for none at all", () => {
+    expect(withoutLastDeclaration({ capabilities: { target_ids: [], operations: [] } })).toBeUndefined();
+    expect(withoutLastDeclaration(null)).toBeUndefined();
   });
 });
 
