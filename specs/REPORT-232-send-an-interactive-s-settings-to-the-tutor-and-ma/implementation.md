@@ -241,11 +241,17 @@ const text = (v: unknown, max: number): v is string => typeof v === "string" && 
 const contractNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
   && Math.abs(v) <= MAX_NUMBER && (/e/i.test(String(v)) ? v === 0 : (String(v).split(".")[1] ?? "").length <= MAX_DECIMALS);
 
-// A declaration's parameters as a range: none for no parameter, else its one parameter's integer or number
-// range, list of strings, or boolean. Undefined for any other shape.
+// A declaration's parameters as a range: none for an object schema with no properties or none listed, else its
+// one parameter's integer or number range, list of strings, or boolean. Undefined for any other shape.
 function rangeOf(parameters: any): Range | undefined {
-  const props = parameters?.properties;
-  if (props === undefined || props === null || typeof props !== "object" || Array.isArray(props)) {
+  if (parameters === null || typeof parameters !== "object" || Array.isArray(parameters)) {
+    return undefined;
+  }
+  const props = parameters.properties;
+  if (props === undefined) {
+    return { kind: "none" };
+  }
+  if (props === null || typeof props !== "object" || Array.isArray(props)) {
     return undefined;
   }
   const names = Object.keys(props);
@@ -492,10 +498,9 @@ export type FoldKind = "setting" | "other" | "run" | "outcome";
 export const OUTCOME_EVENTS = ["setting_change", "action_result"];
 const OUTCOMES = ["applied", "rejected", "failed", "unknown"];
 const MAX_OUTCOME_ID = 128;
-const MAX_DETAIL_STRING = 64;
 
 const detailValue = (v: unknown) => v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
-  || (typeof v === "string" && v.length >= 1 && v.length <= MAX_DETAIL_STRING);
+  || (typeof v === "string" && v.length >= 1 && v.length <= MAX_SNAPSHOT_STRING);
 const outcomeId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= MAX_OUTCOME_ID;
 
 // An outcome log's event fields from its data, or undefined when they do not make the contract's event.

@@ -277,7 +277,7 @@ describeEmu("Attention before a tutor request [emulator]", () => {
     ["ap-learn-round-two-v1", "814", true],
     ["ap-learn-setting-changes-v1", "815", true],
     ["ap-learn-contract-sanity-20261203", "806", false],
-  ])("sends the list on a session prepared on %s (offering %s): %s", async (release, offeringId, listed) => {
+  ])("on a catalog answer with no accepts, sends the list on a session prepared on %s (offering %s): %s", async (release, offeringId, listed) => {
     const { o, deps } = await started(offeringId, release);
     await writeAnswer(o, "x1", "Wind pushes the fire.");
     stub.script("attention", { attention: true, delayMs: 5_000 });

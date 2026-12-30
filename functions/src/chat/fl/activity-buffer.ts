@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { createdAtDate } from "../drain";
-import { SnapshotValue, flattenContext } from "../interactive-context";
+import { MAX_SNAPSHOT_STRING, SnapshotValue, flattenContext } from "../interactive-context";
 import { MAX_CONTEXT_BYTES, contextBytes } from "./validate";
 
 // The logs a ForeverLearning conversation forwards between its turns, kept as events of one capture
@@ -48,7 +48,6 @@ export const FEEDBACK_ACTIONS = ["HazbotFeedbackShown", "HazbotTourCompleted", "
 export const OUTCOME_EVENTS = ["setting_change", "action_result"];
 const OUTCOMES = ["applied", "rejected", "failed", "unknown"];
 const MAX_OUTCOME_ID = 128;
-const MAX_DETAIL_STRING = 64;
 
 // A log the interactive wrote for a change the tutor suggested: the student-control events Wildfire logs with
 // assisted: true after an applied change, and its AssistedChange summary when the tutor asked.
@@ -162,7 +161,7 @@ function foldKindOf(data: Record<string, any>): FoldKind {
 }
 
 const detailValue = (v: unknown) => v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
-  || (typeof v === "string" && v.length >= 1 && v.length <= MAX_DETAIL_STRING);
+  || (typeof v === "string" && v.length >= 1 && v.length <= MAX_SNAPSHOT_STRING);
 const outcomeId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= MAX_OUTCOME_ID;
 
 // An outcome log's event fields from its data, or undefined when they do not make the contract's event.

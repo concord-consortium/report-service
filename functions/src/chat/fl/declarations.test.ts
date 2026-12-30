@@ -60,6 +60,15 @@ describe("capabilitiesOf", () => {
       ]);
   });
 
+  it("turns an object schema with no properties into an action of kind none, but no setting", () => {
+    const out = of([
+      { ...command("start"), parameters: { type: "object" } }, { ...setting("s", { type: "boolean" }), parameters: { type: "object" } },
+      { ...command("bad"), parameters: "none" },
+    ], { s: true });
+    expect(out.actions).toEqual([{ target_id: "start", label: "start", kind: "none" }]);
+    expect(out.left).toEqual(['"s": parameters', '"bad": parameters']);
+  });
+
   it("sends kind setting as a setting and kind command as an action, and neither without one", () => {
     const out = of([
       setting("s", { type: "boolean" }), command("c"), command("k", {}, { kind: undefined }), command("o", {}, { kind: "other" }),
