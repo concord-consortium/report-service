@@ -829,7 +829,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       const [reply] = await replies(o.messagesCol);
       const data = reply.data();
       expect(data.userText).toBeNull();
-      for (const key of ["needsReservation", "highlights", "tours", "errorCode"]) {
+      for (const key of ["needsReservation", "highlights", "tours", "changeRequests", "errorCode"]) {
         expect(Object.keys(data)).not.toContain(key);
       }
     });
