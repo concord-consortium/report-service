@@ -18,7 +18,7 @@ import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { STAGING_MAP_PATH } from "./staging-map";
 import { FlStub, startFlStub } from "./stub";
-import { stagingActivityJson, stagingMapFixture } from "./test-activity";
+import { settingChangesExample, stagingActivityJson, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -248,6 +248,32 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(between.events.length).toBeLessThan(12);
     expect(between).toMatchObject({ to_revision: "12", completeness: { coalesced: 12 - between.events.length } });
     expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("sends a setting_change log on the next turn as the contract's event, after eleven other logs and one more", async () => {
+    const o = student().offering("108o");
+    const { deps } = depsFor();
+    const example = settingChangesExample("set-wind-speed");
+    const { name, details, directive_id, command_id, authorization_ref, outcome } =
+      example.result_in_next_context.between_turn_activity.events[0];
+    await handleMessageCreate(await o.sendLog("sc1", {
+      action: name, data: { directive_id, command_id, authorization_ref, outcome, details },
+    }), o.conversation, deps);
+    for (let i = 1; i <= 12; i++) {
+      await handleMessageCreate(await o.sendLog(`l${i}`, { action: "ButtonClicked" }), o.conversation, deps);
+    }
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const context = bodyOf(chats()[0]).context;
+    const between = context.between_turn_activity;
+    expect(between).toMatchObject({ to_revision: "13", completeness: { coalesced: 1 } });
+    expect(between.events).toHaveLength(12);
+    expect(between.events[0]).toMatchObject({
+      event_id: "sc1", name: "setting_change", actor: "system", initiated_by: "tutor", details,
+      directive_id, command_id, authorization_ref, outcome,
+    });
+    expect(validateContext(context)).toEqual({ ok: true, errors: [] });
   });
 
   it("starts a new capture epoch for a log in another activity", async () => {

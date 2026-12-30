@@ -3,7 +3,7 @@ import {
   AcceptedActivity, ActivityBuffer, BufferedEvent, MAX_EVENTS, NO_OBSERVATION, acceptInterval, addLogs, betweenTurnActivity,
   bufferOf, eventInterval, sentBuffer, fitToBytes, foldOne, forSession, forUnprepared, newBuffer,
 } from "./activity-buffer";
-import { contextFixture } from "./test-activity";
+import { contextFixture, settingChangesExample } from "./test-activity";
 import { MAX_CONTEXT_BYTES, validateContext } from "./validate";
 
 const AT = new Date("2026-12-15T12:00:00Z");
@@ -101,10 +101,12 @@ describe("addLogs and betweenTurnActivity", () => {
     expect(addLogs(newBuffer("s1"), runs).folded).toEqual([{ logId: runs[0].id, run: true, revision: 1 }]);
   });
 
-  it("picks the oldest setting change, else the oldest other log, else the oldest", () => {
+  it("picks the oldest setting change, else the oldest other log, else the oldest run's event, else the oldest", () => {
     expect(foldOne([{ fold: "run" }, { fold: "other" }, { fold: "setting" }, { fold: "setting" }])).toBe(2);
     expect(foldOne([{ fold: "run" }, { fold: "other" }, { fold: "other" }])).toBe(1);
     expect(foldOne([{ fold: "run" }, { fold: "run" }])).toBe(0);
+    expect(foldOne([{ fold: "outcome" }, { fold: "run" }])).toBe(1);
+    expect(foldOne([{ fold: "outcome" }, { fold: "outcome" }])).toBe(0);
   });
 
   describe("a log the tutor's suggestion caused", () => {
@@ -365,5 +367,107 @@ describe("eventInterval", () => {
     const between = eventInterval(addLogs(epoch(newBuffer()), logs(2)), flags(2), none, observation);
 
     expect(between.completeness).toEqual({ collection_active: true, unknown_periods: false, dropped: 2, coalesced: 0 });
+  });
+});
+
+describe("a tutor suggestion's outcome log", () => {
+  const setWind = settingChangesExample("set-wind-speed");
+  const placeSpark = settingChangesExample("place-spark");
+  const eventsOf = (example: any) => example.result_in_next_context.between_turn_activity.events;
+  const { event_id: _i, observation_cursor: _c, occurred_at: _o, ...applied } = eventsOf(setWind)[0];
+  const { event_id: _j, observation_cursor: _d, occurred_at: _p, ...sparked } = eventsOf(placeSpark)[0];
+  const EXAMPLES: Array<[string, any]> = [
+    ["setting_change applied", applied],
+    ["setting_change rejected", setWind.alternatives.student_declines],
+    ["setting_change failed", setWind.alternatives.change_fails],
+    ["setting_change closed without an answer", setWind.alternatives.closed_without_an_answer],
+    ["action_result applied", sparked],
+    ["action_result rejected", placeSpark.alternatives.student_declines],
+  ];
+  const outcomeLog = ({ name, details, directive_id, command_id, authorization_ref, outcome: result }: any) => log({
+    action: name, data: { directive_id, command_id, authorization_ref, outcome: result, details },
+  });
+  const outcome = (over: Record<string, unknown> = {}, details: Record<string, unknown> = { ...applied.details }) =>
+    outcomeLog({ ...applied, ...over, details });
+
+  beforeEach(() => jest.spyOn(console, "warn").mockImplementation(() => undefined));
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(EXAMPLES)("turns the example's %s log into the example's event", (_label, expected) => {
+    const { event_id: _e, observation_cursor: _oc, occurred_at: _at, ...event } =
+      addLogs(newBuffer("s1"), [outcomeLog(expected)]).entries[0].event;
+    expect(event).toEqual({ run_id: null, ...expected });
+  });
+
+  it("builds a context with each example's event that passes validateContext", () => {
+    const buffer = addLogs(epoch(newBuffer("s1")), EXAMPLES.map(([, e]) => outcomeLog(e)));
+    expect(buffer.entries).toHaveLength(EXAMPLES.length);
+    expect(validateContext({ ...contextFixture(), between_turn_activity: betweenTurnActivity(buffer) }))
+      .toEqual({ ok: true, errors: [] });
+  });
+
+  it.each<[string, any]>([
+    ["no directive_id", outcome({ directive_id: undefined })],
+    ["an empty command_id", outcome({ command_id: "" })],
+    ["a 129-character authorization_ref", outcome({ authorization_ref: "x".repeat(129) })],
+    ["an unknown outcome", outcome({ outcome: "done" })],
+    ["a details key too many", outcome({}, { ...applied.details, extra: 1 })],
+    ["a details key too few", outcome({}, { target_id: "wind-speed", requested: 10, from: 0 })],
+    ["a rejected setting_change whose to differs from from", outcome({ outcome: "rejected" })],
+    ["a failed setting_change whose to differs from from", outcome({ outcome: "failed" })],
+    ["a detail that is an object", outcome({}, { ...applied.details, requested: { v: 10 } })],
+    ["a 65-character detail string", outcome({}, { ...applied.details, to: "x".repeat(65) })],
+    ["a numeric target_id", outcome({}, { ...applied.details, target_id: 7 })],
+  ])("leaves out an outcome log with %s, taking no revision", (_label, bad) => {
+    const buffer = addLogs(newBuffer("s1"), [bad, log()]);
+    expect(buffer.entries.map(e => e.event.name)).toEqual(["ButtonClicked"]);
+    expect(buffer.nextCursor).toBe(2);
+    expect(console.warn).toHaveBeenCalledWith(`[fl] outcome log ${bad.id} left out: not the contract's setting_change`);
+  });
+
+  it("folds the oldest other log, not an outcome, when a thirteenth event arrives", () => {
+    const buffer = addLogs(newBuffer("s1"), [outcomeLog(applied), ...logs(11), log({ action: "Last" })]);
+    expect(names(buffer)[0]).toBe("setting_change");
+    expect(buffer.coalesced).toBe(1);
+  });
+
+  it("folds a run's event before an outcome", () => {
+    const buffer = addLogs(newBuffer("s1"), [outcomeLog(applied), ...logs(12, { action: "SimulationEnded" })]);
+    expect(names(buffer)[0]).toBe("setting_change");
+    expect(buffer.folded[0].run).toBe(true);
+  });
+
+  it("folds the oldest outcome only when all twelve are outcomes", () => {
+    const outcomes = Array.from({ length: 13 }, () => outcomeLog(applied));
+    const buffer = addLogs(newBuffer("s1"), outcomes);
+    expect(buffer.folded.map(f => f.logId)).toEqual([outcomes[0].id]);
+  });
+
+  it("fitToBytes folds other events before an outcome", () => {
+    const wide = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, "€".repeat(64)]));
+    const buffer = addLogs(newBuffer("s1"), [outcomeLog(applied), ...logs(11, { data: wide })]);
+    const { buffer: fitted } = fitToBytes(buffer, b => ({ ...contextFixture(), between_turn_activity: betweenTurnActivity(b) }));
+    expect(fitted.entries.length).toBeLessThan(12);
+    expect(names(fitted)[0]).toBe("setting_change");
+  });
+
+  it("eventInterval makes room for the observation by folding another event", () => {
+    const buffer = addLogs(epoch(newBuffer()), [outcomeLog(applied), ...logs(11)]);
+    const observation = (cursor: string): BufferedEvent => ({
+      event_id: "opportunity-x", observation_cursor: cursor, name: "APOpportunityObserved", actor: "system",
+      occurred_at: AT.toISOString(), run_id: null, details: {},
+    });
+    const between = eventInterval(buffer, NO_OBSERVATION, new Set(), observation);
+    expect(between.events.map(e => e.name)).toEqual(["setting_change", ...Array(10).fill("ButtonClicked"), "APOpportunityObserved"]);
+  });
+
+  it("an ordinary log keeps no outcome fields", () => {
+    const [event] = addLogs(newBuffer("s1"), [log({ data: {
+      directive_id: "d", command_id: "c", authorization_ref: "a", outcome: "applied", details: { target_id: "x", requested: 1 },
+    } })]).entries.map(e => e.event);
+    expect(event).not.toHaveProperty("initiated_by");
+    expect(event).not.toHaveProperty("directive_id");
+    expect(event).not.toHaveProperty("outcome");
+    expect(event.actor).toBe("student");
   });
 });
