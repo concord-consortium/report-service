@@ -315,12 +315,14 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
       end
     end
 
-    test "the image question text is the decoded text, put on one line" do
-      ## Catches wrapping the raw answer instead of the extracted text.
-      text = columns("image_question") |> Enum.find(&String.ends_with?(&1.name, "_text"))
+    for type <- ["clue_text_tile", "image_question"] do
+      test "the #{type} text is the decoded text, put on one line" do
+        ## Catches wrapping the raw answer, or the wrong JSON field, instead of the extracted text.
+        text = columns(unquote(type)) |> Enum.find(&String.ends_with?(&1.name, "_text"))
 
-      assert text.value ==
-               ReportUtils.single_line_sql("json_extract_scalar(learners_and_answers_1.kv1['#{@key}'], '$.text')")
+        assert text.value ==
+                 ReportUtils.single_line_sql("json_extract_scalar(learners_and_answers_1.kv1['#{@key}'], '$.text')")
+      end
     end
 
     test "JSON, answer and URL columns are left as they are" do
