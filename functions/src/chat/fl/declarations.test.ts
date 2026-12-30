@@ -112,6 +112,16 @@ describe("capabilitiesOf", () => {
     ]);
   });
 
+  it("counts a label's and a choice value's length in code points, as the schema does", () => {
+    const wide = "\u{1F525}".repeat(64);
+    const out = of([
+      setting("at", { type: "string", enum: [wide] }, { label: wide }),
+      setting("over", { type: "boolean" }, { label: wide + "\u{1F525}" }),
+    ], { at: wide, over: true });
+    expect(out.settings).toEqual([{ target_id: "at", label: wide, kind: "choice", values: [wide] }]);
+    expect(out.left).toEqual(['"over": label or description']);
+  });
+
   it("keeps the first 12 settings and 8 actions in order", () => {
     const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
     const settings = names("s", 13);

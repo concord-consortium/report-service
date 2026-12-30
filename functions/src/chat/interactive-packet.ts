@@ -3,7 +3,7 @@
 // an event turn's closing APOpportunityObserved event and the completeness flags its log carries.
 import { Page } from "./types";
 import { getVisibleEmbeddables, getVisibleSections } from "./page-walk";
-import { flattenContext, feedbackItems, parseContext, FeedbackItem } from "./interactive-context";
+import { flattenContext, feedbackItems, parseContext, textLength, FeedbackItem } from "./interactive-context";
 import { Advertised } from "./directives";
 import { Accepts, ApCatalogPage } from "./fl/catalog";
 import { capabilitiesOf } from "./fl/declarations";
@@ -58,7 +58,7 @@ function sendableTargetIds(declared: string[], left: string[]): string[] {
   const ids: string[] = [];
   for (const id of declared) {
     const shown = JSON.stringify(id.slice(0, 80));
-    if (id.length < 1 || id.length > MAX_TARGET_ID) {
+    if (id === "" || textLength(id) > MAX_TARGET_ID) {
       left.push(`guidance id ${shown}`);
     } else if (seen.has(id)) {
       left.push(`guidance id ${shown} repeated`);

@@ -425,6 +425,14 @@ describe("a tutor suggestion's outcome log", () => {
     expect(console.warn).toHaveBeenCalledWith(`[fl] outcome log ${bad.id} left out: not the contract's setting_change`);
   });
 
+  it("counts an id's and a detail string's length in code points, as the schema does", () => {
+    const keptLog = outcome({ directive_id: "\u{1F525}".repeat(128) }, { ...applied.details, to: "\u{1F525}".repeat(64) });
+    const longLog = outcome({ command_id: "\u{1F525}".repeat(129) });
+    const buffer = addLogs(newBuffer("s1"), [keptLog, longLog]);
+    expect(buffer.entries.map(e => e.event.directive_id)).toEqual(["\u{1F525}".repeat(128)]);
+    expect(buffer.entries[0].event.details.to).toBe("\u{1F525}".repeat(64));
+  });
+
   it("folds the oldest other log, not an outcome, when a thirteenth event arrives", () => {
     const buffer = addLogs(newBuffer("s1"), [outcomeLog(applied), ...logs(11), log({ action: "Last" })]);
     expect(names(buffer)[0]).toBe("setting_change");

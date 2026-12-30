@@ -1,7 +1,7 @@
 // An interactive's declared settings and actions (the interactive API's IAiActionDeclaration, which the
 // Activity Player sends as the interactive map's actionsJson) in the shapes ap.context.v1 gives them.
 import contextSchema from "./schemas/ap.context.v1.schema.json";
-import { SnapshotValue } from "../interactive-context";
+import { SnapshotValue, textLength } from "../interactive-context";
 
 const capabilityProps = (contextSchema.properties.interactive_context.anyOf[0] as any).properties.capabilities.properties;
 export const MAX_SETTINGS: number = capabilityProps.settings.maxItems;
@@ -35,7 +35,7 @@ export interface Capabilities {
   left: string[];
 }
 
-const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length >= 1 && v.length <= max;
+const text = (v: unknown, max: number): v is string => typeof v === "string" && v !== "" && textLength(v) <= max;
 const contractNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
   && Math.abs(v) <= MAX_NUMBER && (/e/i.test(String(v)) ? v === 0 : (String(v).split(".")[1] ?? "").length <= MAX_DECIMALS);
 

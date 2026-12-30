@@ -172,6 +172,15 @@ describe("interactiveParts", () => {
       expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
     });
 
+    it("counts a declared id's length in code points, as the schema does", () => {
+      const wide = "\u{1F525}".repeat(128);
+      const parts = interactiveParts(map({ targets: [{ id: wide }, { id: wide + "\u{1F525}" }] }),
+        page, catalogPage, VERSION, TARGET_IDS);
+      expect(advertisedBy(parts.interactiveContext)?.targetIds).toEqual([wide]);
+      expect(parts.left).toEqual([`guidance id ${JSON.stringify(Array.from(wide).slice(0, 40).join(""))}`]);
+      expect(validateContext(contextWith(parts))).toEqual({ ok: true, errors: [] });
+    });
+
     it("sends the catalog's operations only with a guidance id", () => {
       expect(advertisedBy(interactiveParts(map(), page, catalogPage, VERSION, TARGET_IDS).interactiveContext)?.operations)
         .toEqual(["highlight", "focus", "tour"]);

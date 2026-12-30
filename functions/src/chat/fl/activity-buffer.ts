@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { createdAtDate } from "../drain";
-import { MAX_SNAPSHOT_STRING, SnapshotValue, flattenContext } from "../interactive-context";
+import { MAX_SNAPSHOT_STRING, SnapshotValue, flattenContext, textLength } from "../interactive-context";
 import { MAX_CONTEXT_BYTES, contextBytes } from "./validate";
 
 // The logs a ForeverLearning conversation forwards between its turns, kept as events of one capture
@@ -161,8 +161,8 @@ function foldKindOf(data: Record<string, any>): FoldKind {
 }
 
 const detailValue = (v: unknown) => v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
-  || (typeof v === "string" && v.length >= 1 && v.length <= MAX_SNAPSHOT_STRING);
-const outcomeId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= MAX_OUTCOME_ID;
+  || (typeof v === "string" && v !== "" && textLength(v) <= MAX_SNAPSHOT_STRING);
+const outcomeId = (v: unknown): v is string => typeof v === "string" && v !== "" && textLength(v) <= MAX_OUTCOME_ID;
 
 // An outcome log's event fields from its data, or undefined when they do not make the contract's event.
 function outcomeFields(action: string, data: any): Partial<BufferedEvent> | undefined {
