@@ -20,11 +20,16 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
   renders here, so those tests read the `regexp_like` pattern back out of it and
   run it on the answer bytes the writers store, which is what catches an
   escaping mistake.
+
+  Text, choice and header cells are put on one line, because Excel ends a row
+  at a line break even inside a quoted cell. JSON and URL cells are left as
+  they are.
   """
   use ExUnit.Case, async: true
 
   alias ReportServer.Reports.Athena.SharedQueries
   alias ReportServer.Reports.ReportFilter
+  alias ReportServer.Reports.ReportUtils
 
   @auth_domain "https://learn.concord.org"
   @key "q39487a59642d"
@@ -79,8 +84,8 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
       test "#{type} takes both headers from the question's prompt" do
         assert [json_column, url_column] = columns(unquote(type))
 
-        assert json_column.header == "activities_1.questions['#{@key}'].prompt"
-        assert url_column.header == "activities_1.questions['#{@key}'].prompt"
+        assert json_column.header == "activities_1.prompts['#{@key}']"
+        assert url_column.header == "activities_1.prompts['#{@key}']"
       end
 
       test "#{type} emits no text sub-column" do
@@ -150,15 +155,17 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
                %{
                  name: "res_1_#{@key}_text",
                  value:
-                   "CASE WHEN regexp_like(#{answer}, '" <>
-                     ~S[^(?:"\{\\"mode\\":\\"report\\",\\"authoredState\\":|\{"mode":"report","authoredState":|"\{\\"version\\":1,\\"mode\\":\\"report\\",\\"authoredState\\":|\{"version":1,"mode":"report","authoredState":|""\z)] <>
-                     "') THEN '' ELSE (#{answer}) END",
-                 header: "activities_1.questions['#{@key}'].prompt"
+                   ReportUtils.single_line_sql(
+                     "CASE WHEN regexp_like(#{answer}, '" <>
+                       ~S[^(?:"\{\\"mode\\":\\"report\\",\\"authoredState\\":|\{"mode":"report","authoredState":|"\{\\"version\\":1,\\"mode\\":\\"report\\",\\"authoredState\\":|\{"version":1,"mode":"report","authoredState":|""\z)] <>
+                       "') THEN '' ELSE (#{answer}) END"
+                   ),
+                 header: "activities_1.prompts['#{@key}']"
                },
                %{
                  name: "res_1_#{@key}_url",
                  value: "CONCAT('https://portal-report.concord.org/branch/master/?auth-domain=https%3A%2F%2Flearn.concord.org&firebase-app=report-service-pro&sourceKey=authoring.concord.org&iframeQuestionId=#{@key}&class=https%3A%2F%2Flearn.concord.org%2Fapi%2Fv1%2Fclasses%2F', CAST(learners_and_answers_1.class_id AS VARCHAR), '&offering=https%3A%2F%2Flearn.concord.org%2Fapi%2Fv1%2Fofferings%2F', CAST(learners_and_answers_1.offering_id AS VARCHAR), '&studentId=', CAST(learners_and_answers_1.user_id AS VARCHAR), '&answersSourceKey=', COALESCE(learners_and_answers_1.source_key['#{@key}'], IF(COALESCE(url_extract_parameter(learners_and_answers_1.resource_url, 'answersSourceKey'), url_extract_host(learners_and_answers_1.resource_url)) = 'activity-player-offline.concord.org', 'activity-player.concord.org', COALESCE(url_extract_parameter(learners_and_answers_1.resource_url, 'answersSourceKey'), url_extract_host(learners_and_answers_1.resource_url)))))",
-                 header: "activities_1.questions['#{@key}'].prompt"
+                 header: "activities_1.prompts['#{@key}']"
                }
              ]
     end
@@ -203,7 +210,7 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
 
       [_, pattern] =
         Regex.run(
-          ~r/\ACASE WHEN regexp_like\(#{answer}, '((?:[^']|'')*)'\) THEN '' ELSE \(#{answer}\) END\z/,
+          ~r/CASE WHEN regexp_like\(#{answer}, '((?:[^']|'')*)'\) THEN '' ELSE \(#{answer}\) END/,
           text_column.value
         )
 
@@ -295,6 +302,90 @@ defmodule ReportServer.Reports.Athena.SharedQueriesTest do
       assert sql =~ "arbitrary(student_user_type) as student_user_type"
       assert alias_count(sql, "student_user_type") == 2
       assert sql =~ ~r/unique_user_class\.primary_user_id,\s+unique_user_class\.student_user_type,/
+    end
+  end
+
+  describe "line breaks in text cells" do
+    test "the text column of each text question type is put on one line" do
+      ## Catches a type whose text column is left out.
+      for type <- ["clue_text_tile", "image_question", "open_response"] do
+        text = columns(type) |> Enum.find(&String.ends_with?(&1.name, "_text"))
+
+        assert String.starts_with?(text.value, "regexp_replace(regexp_replace("), "#{type} text is not on one line"
+      end
+    end
+
+    for type <- ["clue_text_tile", "image_question"] do
+      test "the #{type} text is the decoded text, put on one line" do
+        ## Catches wrapping the raw answer, or the wrong JSON field, instead of the extracted text.
+        text = columns(unquote(type)) |> Enum.find(&String.ends_with?(&1.name, "_text"))
+
+        assert text.value ==
+                 ReportUtils.single_line_sql("json_extract_scalar(learners_and_answers_1.kv1['#{@key}'], '$.text')")
+      end
+    end
+
+    test "JSON, answer and URL columns are left as they are" do
+      ## Catches wrapping every column rather than the text ones.
+      for type <- ["image_question", "clue_text_tile", "open_response", "iframe_interactive", "clue_question", "clue_tile", "unknown_type"],
+          column <- columns(type),
+          not String.ends_with?(column.name, "_text") do
+        refute column.value =~ "regexp_replace(regexp_replace(", "#{type} #{column.name} was changed"
+      end
+    end
+
+    @choice_question "qchoice1"
+
+    defp choice_sql do
+      denormalized = %{
+        "choices" => %{@choice_question => %{"c1" => %{"content" => "yes", "correct" => true}}},
+        questions: %{@choice_question => %{type: "multiple_choice", prompt: "p", required: false}},
+        question_order: [@choice_question]
+      }
+
+      resource_data = [
+        %{runnable_url: "https://activity-player.concord.org/branch/master?activity=1", query_id: "q1", resource: nil, denormalized: denormalized}
+      ]
+
+      {:ok, query} = SharedQueries.generate_resource_sql(:answers, %ReportFilter{}, resource_data, @auth_domain)
+      query.raw_sql
+    end
+
+    test "the multiple choice cell is put on one line after its choices are joined" do
+      ## Catches the choice column being left out.
+      assert choice_sql() =~ ~r/regexp_replace\(regexp_replace\(array_join\(transform\(/
+    end
+
+    test "the prompt and correct answer header rows are put on one line" do
+      ## Catches either header row reading the raw authored text, and a column with no header being wrapped.
+      sql = choice_sql()
+
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.prompt")}) AS prompts"
+      assert sql =~ "transform_values(questions, (k, v) -> #{ReportUtils.single_line_sql("v.correctAnswer")}) AS correct_answers"
+      assert sql =~ "activities_1.prompts['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      assert sql =~ "activities_1.correct_answers['#{@choice_question}'] AS res_1_#{@choice_question}_choice"
+      refute sql =~ "questions['#{@choice_question}']"
+      assert sql =~ "null AS user_id"
+      refute sql =~ "regexp_replace(regexp_replace(, "
+    end
+
+    test "the header rows add no wrapper per question" do
+      ## Athena caps the query's size, so a wrapper in every header cell would shrink the largest report that runs.
+      ids = for n <- 1..20, do: "qimage#{n}"
+
+      denormalized = %{
+        questions: Map.new(ids, &{&1, %{type: "image_question", prompt: "p", required: false}}),
+        choices: %{},
+        question_order: ids
+      }
+
+      resource_data = [
+        %{runnable_url: "https://activity-player.concord.org/branch/master?activity=1", query_id: "q1", resource: nil, denormalized: denormalized}
+      ]
+
+      {:ok, query} = SharedQueries.generate_resource_sql(:answers, %ReportFilter{}, resource_data, @auth_domain)
+
+      assert length(Regex.scan(~r/regexp_replace\(regexp_replace\(/, query.raw_sql)) == 2 + length(ids)
     end
   end
 

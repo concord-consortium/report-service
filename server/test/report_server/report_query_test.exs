@@ -1,7 +1,7 @@
 defmodule ReportServer.ReportQueryTest do
   # the athena query tests set the global :athena env, so this must not overlap async cases
   use ExUnit.Case, async: false
-  alias ReportServer.Reports.{ReportFilter, ReportQuery}
+  alias ReportServer.Reports.{ReportFilter, ReportQuery, ReportUtils}
 
   def normalized_sql(query = %ReportQuery{}) do
     {:ok, sql} = ReportQuery.get_sql(query)
@@ -132,7 +132,7 @@ defmodule ReportServer.ReportQueryTest do
   end
 
   describe "get_athena_query/3" do
-    @select_and_join "SELECT \"log\".\"id\" AS id, \"log\".\"session\" AS session, \"log\".\"application\" AS application, \"log\".\"activity\" AS activity, \"log\".\"event\" AS event, \"log\".\"event_value\" AS event_value, \"log\".\"time\" AS time, \"log\".\"parameters\" AS parameters, \"log\".\"extras\" AS extras, \"log\".\"run_remote_endpoint\" AS run_remote_endpoint, \"log\".\"timestamp\" AS timestamp FROM \"log_ingester_production\".\"logs_by_app_and_secure_key\" log INNER JOIN \"report-service\".\"learners\" learner ON ( learner.query_id IN ('Q1') AND learner.run_remote_endpoint = log.run_remote_endpoint )"
+    @select_and_join "SELECT \"log\".\"id\" AS id, \"log\".\"session\" AS session, \"log\".\"application\" AS application, \"log\".\"activity\" AS activity, \"log\".\"event\" AS event, #{ReportUtils.single_line_sql(~s("log"."event_value"))} AS event_value, \"log\".\"time\" AS time, \"log\".\"parameters\" AS parameters, \"log\".\"extras\" AS extras, \"log\".\"run_remote_endpoint\" AS run_remote_endpoint, \"log\".\"timestamp\" AS timestamp FROM \"log_ingester_production\".\"logs_by_app_and_secure_key\" log INNER JOIN \"report-service\".\"learners\" learner ON ( learner.query_id IN ('Q1') AND learner.run_remote_endpoint = log.run_remote_endpoint )"
     @secure_key_clause "(log.secure_key IN ('KEY1','KEY2'))"
     @partition_clauses "((log.year < 2025 OR (log.year = 2025 AND log.month <= 7))) AND " <>
                          "((log.year > 2024 OR (log.year = 2024 AND log.month >= 8)))"
@@ -275,6 +275,18 @@ defmodule ReportServer.ReportQueryTest do
       assert {:error, message} = ReportQuery.get_athena_query(%ReportFilter{app: ["CLUE"]}, [], [])
 
       assert message =~ "No learners found"
+    end
+  end
+
+  describe "get_log_cols/1" do
+    test "puts event_value on one line and leaves every other column as it is" do
+      cols = ReportQuery.get_log_cols()
+
+      assert {ReportUtils.single_line_sql(~s("log"."event_value")), "event_value"} in cols
+
+      for {expr, name} <- cols, name != "event_value" do
+        assert expr == ~s("log"."#{name}"), "#{name} was changed"
+      end
     end
   end
 end

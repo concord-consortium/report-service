@@ -224,6 +224,8 @@ defmodule ReportServer.PostProcessing.Job do
             end
           end
         end)
+        # Excel ends a row at a line break even inside a quoted cell, and some steps join values with line breaks.
+        |> Stream.map(fn row -> Enum.map(row, &ReportUtils.single_line/1) end)
         |> CSV.encode()
         |> put_output_stream(job, query_result, overrides)
 
