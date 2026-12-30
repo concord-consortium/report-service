@@ -44,8 +44,8 @@ export const FL_SAFETY_RECEIPT_TTL_MS = 90 * 24 * 3_600_000;
 export const FL_CATALOG_TTL_MS = 30 * 24 * 3_600_000;
 // The least time before its deadline an upload is started with; with less left it waits for a later one.
 export const FL_UPLOAD_MIN_CALL_MS = 1_000;
-// The releases whose sessions take a tutor request's unsaved_answers, for a catalog answer with no accepts list
-// (every release since lists them there).
+// The releases whose sessions take a tutor request's unsaved_answers, for a catalog answer with no accepts list.
+// Every later release lists them there, so none is added; the list can go once no kept catalog answer lacks accepts.
 export const FL_ATTENTION_RELEASES: readonly string[] = [
   "ap-learn-attention-v1", "ap-learn-task-reference-v1", "ap-learn-round-two-v1", "ap-learn-setting-changes-v1",
 ];
