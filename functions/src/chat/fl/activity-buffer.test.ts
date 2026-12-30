@@ -107,6 +107,29 @@ describe("addLogs and betweenTurnActivity", () => {
     expect(foldOne([{ fold: "run" }, { fold: "run" }])).toBe(0);
   });
 
+  describe("a log the tutor's suggestion caused", () => {
+    const eventOf = (fields: Record<string, any>) => addLogs(newBuffer("s1"), [log(fields)]).entries[0].event;
+
+    it("an assisted WindUpdated is the system's", () => {
+      expect(eventOf({ action: "WindUpdated", data: { speed: 12, assisted: true } }).actor).toBe("system");
+    });
+
+    it("an unassisted WindUpdated is still the student's", () => {
+      expect(eventOf({ action: "WindUpdated", data: { speed: 12 } }).actor).toBe("student");
+      expect(eventOf({ action: "WindUpdated", data: { speed: 12, assisted: false } }).actor).toBe("student");
+    });
+
+    it("an AssistedChange from the tutor is the system's and one from a test is the student's", () => {
+      expect(eventOf({ action: "AssistedChange", data: { source: "tutor", setting: "wind-speed" } }).actor).toBe("system");
+      expect(eventOf({ action: "AssistedChange", data: { source: "test", setting: "wind-speed" } }).actor).toBe("student");
+      expect(eventOf({ action: "WindUpdated", data: { speed: 12, source: "tutor" } }).actor).toBe("student");
+    });
+
+    it("an assisted event carries no initiated_by", () => {
+      expect(eventOf({ action: "WindUpdated", data: { speed: 12, assisted: true } })).not.toHaveProperty("initiated_by");
+    });
+  });
+
   it("cuts the name, names a log with no action, marks feedback as the system's and reads its run", () => {
     const [long, none, feedback, empty, run, tooLong] = addLogs(newBuffer("s1"), [
       log({ action: "😀".repeat(90) }), log({ action: undefined }), log({ action: "HazbotTourCompleted" }),

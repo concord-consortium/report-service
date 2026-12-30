@@ -38,6 +38,11 @@ export const SETTING_ACTIONS = ["WindUpdated", "ZoneUpdated", "ZonesCountChanged
 export const RUN_ACTIONS = ["SimulationEnded"];
 export const FEEDBACK_ACTIONS = ["HazbotFeedbackShown", "HazbotTourCompleted", "HazbotTourDismissed"];
 
+// A log the interactive wrote for a change the tutor suggested: the student-control events Wildfire logs with
+// assisted: true after an applied change, and its AssistedChange summary when the tutor asked.
+export const tutorAssisted = (action: unknown, data: any): boolean =>
+  data?.assisted === true || (action === "AssistedChange" && data?.source === "tutor");
+
 export interface BufferEntry {
   event: BufferedEvent;
   fold: FoldKind;
@@ -146,7 +151,7 @@ function eventOfLog(id: string, data: Record<string, any>, cursor: number): Buff
     event_id: eventId(id),
     observation_cursor: String(cursor),
     name: nonEmpty(data.action) ? Array.from(data.action).slice(0, MAX_NAME).join("") : "InteractiveLog",
-    actor: FEEDBACK_ACTIONS.includes(data.action) ? "system" : "student",
+    actor: FEEDBACK_ACTIONS.includes(data.action) || tutorAssisted(data.action, data.data) ? "system" : "student",
     occurred_at: createdAtDate(data.createdAt).toISOString(),
     run_id: nonEmpty(data.runId) && data.runId.length <= MAX_RUN_ID ? data.runId : null,
     details: flattenContext({ value: data.value, data: data.data }).snapshot,

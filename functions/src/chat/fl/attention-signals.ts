@@ -1,6 +1,6 @@
 import { DocumentData } from "firebase-admin/firestore";
 import { createdAtDate } from "../drain";
-import { FEEDBACK_ACTIONS, RUN_ACTIONS, SETTING_ACTIONS, eventId } from "./activity-buffer";
+import { FEEDBACK_ACTIONS, RUN_ACTIONS, SETTING_ACTIONS, eventId, tutorAssisted } from "./activity-buffer";
 import { CatalogIds } from "./staging-map";
 
 // Attention signals (ForeverLearning's ap_activity.v1) built from a conversation's learner docs.
@@ -182,8 +182,9 @@ function actionSignals(doc: DocumentData, at: Date, memory: SignalMemory): Built
   const started = run && "startedAt" in run && run.visit === visit ? run : undefined;
   const occurredAt = at.toISOString();
   const interactive = id(interactiveId);
+  const actor = tutorAssisted(action, data) ? "system" : "user";
   const setting = (name: string): Built =>
-    ({ type: "setting_changed", occurredAt, actor: "user", fields: defined<SignalValue>({ interactive_id: interactive, setting: name }) });
+    ({ type: "setting_changed", occurredAt, actor, fields: defined<SignalValue>({ interactive_id: interactive, setting: name }) });
 
   if (action === "SimulationStarted") {
     // A start resumes the run only after a pause; the forwarder's coalescing can leave a run open.
@@ -223,7 +224,7 @@ function actionSignals(doc: DocumentData, at: Date, memory: SignalMemory): Built
     setRun(memory, interactiveId, { ended: true });
     const duration = started ? at.getTime() - started.startedAt : undefined;
     return [{
-      type: "sim_run", occurredAt, actor: "user", fields: defined<SignalValue>({
+      type: "sim_run", occurredAt, actor, fields: defined<SignalValue>({
         interactive_id: interactive,
         run_id: id(doc.runId),
         ended_by: own(ENDED_BY, data.reason),
