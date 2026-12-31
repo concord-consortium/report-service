@@ -53,7 +53,7 @@ export interface PendingClose {
   recordKey: string;
   // the close the session's marks called for when it was recorded, used once its record is replaced
   kind: "end" | "discard";
-  // saved before the call, and sent again unchanged unless an end is answered REQUEST_FAILED
+  // saved before the call, and sent again unchanged unless an end is answered 409 REQUEST_FAILED
   operationId: string;
   recordedAt: number;
 }
@@ -386,7 +386,7 @@ export interface CloseLimits {
 // starting none after `lastStart` or once `stop` says so. An end or discard is decided by the session's
 // marks when it is sent. A completed close, or one refused (a 4xx other than 408, 409 and 429), is
 // deleted, with its record only when the record still names that session; any other outcome keeps it for a
-// later drain, with its operation id unless ForeverLearning answers an end REQUEST_FAILED, which is final
+// later drain, with its operation id unless ForeverLearning answers an end 409 REQUEST_FAILED, which is final
 // for that id.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
                                  budget: LeaseBudget = newLeaseBudget(), limits: CloseLimits = {}): Promise<void> {
@@ -420,7 +420,8 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
             await dropClose(classRef, sessionId);
           } else {
             console.warn(`[fl] ${kind} of ${sessionId} failed: ${e?.message ?? e}`);
-            if (kind === "end" && e instanceof FlRequestError && e.flCode === "REQUEST_FAILED") {
+            if (kind === "end" && e instanceof FlRequestError && e.status === 409
+                && e.flCode === "REQUEST_FAILED") {
               await renewClose(classRef, sessionId, close.operationId);
             }
           }

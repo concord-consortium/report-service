@@ -302,14 +302,18 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
       expect(state.activities?.["201:1"]?.sessionId).toBe("a");
     });
 
-    it("gives only an end answered REQUEST_FAILED a new operation id", async () => {
+    it("gives only an end answered 409 REQUEST_FAILED a new operation id", async () => {
       const ref = await classDoc({
         activities: { "201:1": { sessionId: "a" } },
-        closes: { a: close("201:1", "discard", 1), b: close("201:2", "end", 2), c: close("201:3", "end", 3) },
+        closes: {
+          a: close("201:1", "discard", 1), b: close("201:2", "end", 2), c: close("201:3", "end", 3),
+          d: close("201:4", "end", 4),
+        },
       });
       const fake = fakeClient();
       const refuse = async (_: string, sessionId: string) => {
-        throw new FlRequestError("failed", 409, sessionId === "c" ? "DEVELOPER_REQUEST_IN_PROGRESS" : "REQUEST_FAILED");
+        throw new FlRequestError("failed", sessionId === "d" ? 503 : 409,
+          sessionId === "c" ? "DEVELOPER_REQUEST_IN_PROGRESS" : "REQUEST_FAILED");
       };
       Object.assign(fake.client, { end: refuse, discard: refuse });
 
@@ -320,6 +324,7 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
       expect(closes?.b).toEqual({ ...close("201:2", "end", 2), operationId: expect.any(String) });
       expect(closes?.b?.operationId).not.toBe("op-2");
       expect(closes?.c).toEqual(close("201:3", "end", 3));
+      expect(closes?.d).toEqual(close("201:4", "end", 4));
     });
 
     it("leaves deleted a close another drain settled while its end failed", async () => {
