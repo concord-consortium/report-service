@@ -285,6 +285,55 @@ describeEmu("moving between activities [emulator]", () => {
     expect(await closesOf(classRef)).toEqual({});
   });
 
+  it("sends an end answered as ended once, dropping its close and its record", async () => {
+    const { classRef, offering } = student();
+    const o = offering("330");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+
+    await log(o, deps, "l1", B);
+    expect(routes().filter(r => r === "end")).toHaveLength(1);
+    expect(await closesOf(classRef)).toEqual({});
+    expect(await recordOf(classRef, o, A)).toBeUndefined();
+
+    await log(o, deps, "l2", B);
+    expect(routes().filter(r => r === "end")).toHaveLength(1);
+  });
+
+  it("sends an end whose answer broke off again with its operation id, until it is answered as ended", async () => {
+    const { classRef, offering } = student();
+    const o = offering("331");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+    stub.script("end", { cutAfter: "metadata", sse: "replays/hosted-end-http-0.sse" },
+      { sse: "replays/hosted-replay-end-http-0.sse" });
+
+    await log(o, deps, "l1", B);
+    const kept = Object.values(await closesOf(classRef));
+    expect(kept).toHaveLength(1);
+
+    await log(o, deps, "l2", B);
+    const sent = stub.requests.filter(r => r.route === "end").map(r => JSON.parse(r.body).operation_id);
+    expect(sent).toEqual([kept[0].operationId, kept[0].operationId]);
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
+  it("sends an end ForeverLearning says failed again under a new operation id", async () => {
+    const { classRef, offering } = student();
+    const o = offering("332");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+    stub.script("end", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+
+    await log(o, deps, "l1", B);
+    await log(o, deps, "l2", B);
+
+    const sent = stub.requests.filter(r => r.route === "end").map(r => JSON.parse(r.body).operation_id);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).not.toBe(sent[0]);
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
   it("drops a close refused with a 400, with a warning naming the status", async () => {
     const { classRef, offering } = student();
     const o = offering("327");

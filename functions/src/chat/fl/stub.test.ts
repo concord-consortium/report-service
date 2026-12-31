@@ -50,6 +50,21 @@ describe("the stub's Attention uploads", () => {
   });
 });
 
+describe("the stub's closes", () => {
+  it("answers an end with a recorded end's stream and a discard with JSON", async () => {
+    const stub = await startFlStub();
+    try {
+      const close = (op: string) => fetch(`${stub.url}/v1/sessions/s1/${op}`, { method: "POST", body: "{}" });
+      const ended = await close("end");
+      expect(ended.headers.get("Content-Type")).toBe("text/event-stream");
+      expect(await ended.text()).toContain("\"type\":\"session_ended\"");
+      expect((await (await close("discard")).json()).status).toBe("completed");
+    } finally {
+      await stub.close();
+    }
+  });
+});
+
 describe("the stub's chats", () => {
   let stub: FlStub;
   beforeEach(async () => {

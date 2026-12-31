@@ -53,7 +53,7 @@ export interface PendingClose {
   recordKey: string;
   // the close the session's marks called for when it was recorded, used once its record is replaced
   kind: "end" | "discard";
-  // saved before the call, and sent again unchanged
+  // saved before the call, and sent again unchanged unless an end is answered 409 REQUEST_FAILED
   operationId: string;
   recordedAt: number;
 }
@@ -170,6 +170,15 @@ async function dropClose(classRef: DocumentReference, sessionId: string): Promis
       updates.push(flPath("activities", close.recordKey), FieldValue.delete());
     }
     (tx.update as any)(classRef, ...updates);
+  });
+}
+
+// Gives a close a new operation id while it still has `operationId`.
+async function renewClose(classRef: DocumentReference, sessionId: string, operationId: string): Promise<void> {
+  await classRef.firestore.runTransaction(async tx => {
+    if (classFlStateOf(await tx.get(classRef)).closes?.[sessionId]?.operationId === operationId) {
+      tx.update(classRef, flPath("closes", sessionId, "operationId"), randomUUID());
+    }
   });
 }
 
@@ -376,8 +385,9 @@ export interface CloseLimits {
 // Sends every waiting close, oldest first, under the class lease, skipping those `waits` holds back and
 // starting none after `lastStart` or once `stop` says so. An end or discard is decided by the session's
 // marks when it is sent. A completed close, or one refused (a 4xx other than 408, 409 and 429), is
-// deleted, with its record only when the record still names that session; any other outcome keeps it,
-// with its operation id, for a later drain.
+// deleted, with its record only when the record still names that session; any other outcome keeps it for a
+// later drain, with its operation id unless ForeverLearning answers an end 409 REQUEST_FAILED, which is final
+// for that id.
 export async function sendCloses(classRef: DocumentReference, client: FlClient,
                                  budget: LeaseBudget = newLeaseBudget(), limits: CloseLimits = {}): Promise<void> {
   const { waits = async () => false, lastStart = Infinity, stop = async () => false } = limits;
@@ -390,12 +400,13 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
   }
   try {
     await withClassLease(classRef, "lease", closes.length * FL_REQUEST_TIMEOUT_MS, budget, async () => {
-      for (const [sessionId, close] of closes) {
+      for (const [sessionId] of closes) {
         if (Date.now() > lastStart || await stop()) {
           return;
         }
         const now = classFlStateOf(await classRef.get());
-        if (!now.closes?.[sessionId] || await waits(sessionId)) {
+        const close = now.closes?.[sessionId];
+        if (!close || await waits(sessionId)) {
           continue;
         }
         const record = now.activities?.[close.recordKey];
@@ -409,6 +420,10 @@ export async function sendCloses(classRef: DocumentReference, client: FlClient,
             await dropClose(classRef, sessionId);
           } else {
             console.warn(`[fl] ${kind} of ${sessionId} failed: ${e?.message ?? e}`);
+            if (kind === "end" && e instanceof FlRequestError && e.status === 409
+                && e.flCode === "REQUEST_FAILED") {
+              await renewClose(classRef, sessionId, close.operationId);
+            }
           }
           continue;
         }
