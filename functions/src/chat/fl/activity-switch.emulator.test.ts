@@ -318,6 +318,22 @@ describeEmu("moving between activities [emulator]", () => {
     expect(await closesOf(classRef)).toEqual({});
   });
 
+  it("sends an end ForeverLearning says failed again under a new operation id", async () => {
+    const { classRef, offering } = student();
+    const o = offering("332");
+    const { deps } = depsFor();
+    await user(o, deps, "u1", A);
+    stub.script("end", { json: "synthetic/refusal-409-request-failed.json", status: 409 });
+
+    await log(o, deps, "l1", B);
+    await log(o, deps, "l2", B);
+
+    const sent = stub.requests.filter(r => r.route === "end").map(r => JSON.parse(r.body).operation_id);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).not.toBe(sent[0]);
+    expect(await closesOf(classRef)).toEqual({});
+  });
+
   it("drops a close refused with a 400, with a warning naming the status", async () => {
     const { classRef, offering } = student();
     const o = offering("327");

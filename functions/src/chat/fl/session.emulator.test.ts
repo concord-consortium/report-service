@@ -302,6 +302,57 @@ describeEmu("the learner's ForeverLearning sessions, one per activity [emulator]
       expect(state.activities?.["201:1"]?.sessionId).toBe("a");
     });
 
+    it("gives only an end answered REQUEST_FAILED a new operation id", async () => {
+      const ref = await classDoc({
+        activities: { "201:1": { sessionId: "a" } },
+        closes: { a: close("201:1", "discard", 1), b: close("201:2", "end", 2), c: close("201:3", "end", 3) },
+      });
+      const fake = fakeClient();
+      const refuse = async (_: string, sessionId: string) => {
+        throw new FlRequestError("failed", 409, sessionId === "c" ? "DEVELOPER_REQUEST_IN_PROGRESS" : "REQUEST_FAILED");
+      };
+      Object.assign(fake.client, { end: refuse, discard: refuse });
+
+      await sendCloses(ref, fake.client);
+
+      const closes = (await stateOf(ref)).closes;
+      expect(closes?.a).toEqual(close("201:1", "discard", 1));
+      expect(closes?.b).toEqual({ ...close("201:2", "end", 2), operationId: expect.any(String) });
+      expect(closes?.b?.operationId).not.toBe("op-2");
+      expect(closes?.c).toEqual(close("201:3", "end", 3));
+    });
+
+    it("leaves deleted a close another drain settled while its end failed", async () => {
+      const ref = await classDoc({ closes: { a: close("201:1", "end", 1) } });
+      const fake = fakeClient();
+      (fake.client as any).end = async () => {
+        await ref.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "closes", "a"),
+          admin.firestore.FieldValue.delete());
+        throw new FlRequestError("failed", 409, "REQUEST_FAILED");
+      };
+
+      await sendCloses(ref, fake.client);
+
+      expect((await stateOf(ref)).closes).toEqual({});
+    });
+
+    it("sends the operation id a close has now, not the one it had when listed", async () => {
+      const ref = await classDoc({ closes: { a: close("201:1", "end", 1), b: close("201:2", "end", 2) } });
+      const fake = fakeClient();
+      const end = (fake.client as any).end;
+      (fake.client as any).end = async (userId: string, sessionId: string, operationId: string) => {
+        if (sessionId === "a") {
+          await ref.update(new admin.firestore.FieldPath("providerState", "foreverlearning", "closes", "b", "operationId"),
+            "op-new");
+        }
+        return end(userId, sessionId, operationId);
+      };
+
+      await sendCloses(ref, fake.client);
+
+      expect(fake.closed.map(c => c.operationId)).toEqual(["op-1", "op-new"]);
+    });
+
     it("skips a close another drain settled after this one listed it", async () => {
       const ref = await classDoc({
         activities: { "201:1": { sessionId: "a" }, "201:2": { sessionId: "b" } },
