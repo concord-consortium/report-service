@@ -247,6 +247,23 @@ describe("the other requests", () => {
     expect(await client.discard("ap-learner", "s1", "op-1")).toBe(result);
   });
 
+  const endStream = (text: string) =>
+    new Response(text, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
+
+  it.each(["replays/hosted-end-http-0.sse", "replays/hosted-replay-end-http-0.sse"])(
+    "reads the recorded end %s as completed", async file => {
+      const { client } = setup(() => endStream(read(file)));
+      expect(await client.end("ap-learner", "s1", "op-1")).toBe("completed");
+    });
+
+  it.each(["session_ended", "done"])("throws for an end's stream without its %s, so it is sent again", async type => {
+    const ended = read("replays/hosted-end-http-0.sse").split("\n\n").filter(b => b.trim() !== "");
+    const cut = ended.filter(b => !isType(b, type));
+    expect(cut).toHaveLength(ended.length - 1);
+    const { client } = setup(() => endStream(cut.join("\n\n") + "\n\n"));
+    expect(await caught(client.end("ap-learner", "s1", "op-1"))).toBeInstanceOf(FlRequestError);
+  });
+
   it.each([
     ["a 5xx", () => json(read("synthetic/refusal-503-unavailable.json"), 503)],
     ["no answer", () => { throw new TypeError("fetch failed"); }],

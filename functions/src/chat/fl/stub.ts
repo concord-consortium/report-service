@@ -47,7 +47,7 @@ const DEFAULTS: Record<Route, Answer> = {
   catalog: { json: "probes/catalog.json" },
   status: { json: "probes/status-active.json" },
   delivery: { json: "probes/delivery-reserved.json" },
-  end: { json: "synthetic/close-completed.json" },
+  end: { sse: "replays/hosted-end-http-0.sse" },
   discard: { json: "synthetic/close-completed.json" },
   recover: { recover: "committed" },
   requests: { stored: true },

@@ -124,6 +124,17 @@ const readJson = async (res: Response): Promise<any> => {
   }
 };
 
+// An end's answer: the stream of the session's last turn, complete once it says the session ended and is
+// done, or a refusal's JSON.
+const readEnd = async (res: Response): Promise<any> => {
+  if (!(res.headers.get("Content-Type") ?? "").includes("text/event-stream")) {
+    return readJson(res);
+  }
+  const parser = new SseParser();
+  const types = [...parser.push(await res.text()), ...parser.end()].map(e => e.type);
+  return types.includes("session_ended") && types.includes("done") ? { status: "completed" } : undefined;
+};
+
 // A failed request other than chat. status is the HTTP status of an answer that was not ok, and
 // undefined when no usable answer came: a network error or a timeout, an answer the call cannot use
 // (no status, no may_present, an invalid receipt, a closed session prepared twice), or no Memory key
@@ -166,7 +177,8 @@ export function createFlClient(config: FlConfig): FlClient {
   // with no status. A dispatcher of its own sends it on a new connection, never a pooled one that may
   // have gone stale while idle.
   const send = async (method: string, path: string, userId: string, timeoutMs: number,
-                      opts: { body?: object; key?: string }, dispatcher?: Dispatcher) => {
+                      opts: { body?: object; key?: string; read?: (res: Response) => Promise<any> },
+                      dispatcher?: Dispatcher) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -187,7 +199,7 @@ export function createFlClient(config: FlConfig): FlClient {
           signal: controller.signal,
           ...dispatcher ? { dispatcher } : {},
         } as RequestInit);
-        json = await readJson(res);
+        json = await (opts.read ?? readJson)(res);
       } catch (e: any) {
         throw new FlRequestError(`ForeverLearning ${path} failed: ${e?.name ?? e}`);
       }
@@ -203,7 +215,8 @@ export function createFlClient(config: FlConfig): FlClient {
   // A request other than chat: any failure, a refusal included, throws an FlRequestError, which is
   // PROVIDER_ERROR.
   const request = async (method: string, path: string, userId: string,
-                         opts: { body?: object; key?: string; timeoutMs?: number } & RetryOpts = {}) => {
+                         opts: { body?: object; key?: string; timeoutMs?: number;
+                                 read?: (res: Response) => Promise<any> } & RetryOpts = {}) => {
     const timeoutMs = opts.timeoutMs ?? requestTimeoutMs;
     let answer: { res: Response; json: any };
     try {
@@ -235,7 +248,7 @@ export function createFlClient(config: FlConfig): FlClient {
     let json: any;
     try {
       json = await request("POST", `/v1/sessions/${encodeURIComponent(sessionId)}/${op}`, userId,
-        { body: { operation_id: operationId } });
+        { body: { operation_id: operationId }, read: op === "end" ? readEnd : readJson });
     } catch (e) {
       if (e instanceof FlRequestError && e.status === 403) {
         return "refused";
