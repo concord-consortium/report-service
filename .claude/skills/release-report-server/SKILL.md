@@ -337,8 +337,24 @@ where an account is left holding more than CloudFormation's own.
 ## Rollback
 
 Re-run step 7 with the previous image tag, which is the version the environment was
-running before. Nothing else is needed: the image is the only thing the release
-changed in the stack.
+running before. The image is the only thing the release changed in the stack, but
+stored report filters can still stop the older image working, so check them first.
+
+**Stored report filters come first.** An older image cannot load a run whose
+`report_filter` carries a key its `ReportFilter` does not define (`EctoReportFilter.load/1`
+uses `struct!/2`, which raises), so every run list holding such a run fails. Before
+rolling back past a release that added a filter key, remove that key from the stored
+filters. For `include_teacher_learners` (REPORT-219) the statement is in `server/README.md`
+under "Rolling back past this release". Run it while the newer image is still deployed, as a
+one-off task on the environment's current task definition: the same `aws ecs run-task` call
+that `migrate-task.sh`'s `run_eval` makes, with the container command
+`["/app/bin/report_server", "eval", <code>]` and this as `<code>`:
+
+```elixir
+Application.load(:report_server); {:ok, n, _} = Ecto.Migrator.with_repo(ReportServer.Repo, fn repo -> repo.query!("UPDATE report_runs SET report_filter = JSON_REMOVE(report_filter, '$.include_teacher_learners') WHERE JSON_CONTAINS_PATH(report_filter, 'one', '$.include_teacher_learners')").num_rows end); IO.puts("include_teacher_learners removed from #{n} report runs")
+```
+
+The task's log line gives the count of runs changed, and a second run should report 0.
 
 **Migrations are not rolled back.** An additive migration is safe to leave in place,
 since the older image ignores the new column. A destructive or non-additive migration
