@@ -351,10 +351,17 @@ that `migrate-task.sh`'s `run_eval` makes, with the container command
 `["/app/bin/report_server", "eval", <code>]` and this as `<code>`:
 
 ```elixir
-Application.load(:report_server); {:ok, n, _} = Ecto.Migrator.with_repo(ReportServer.Repo, fn repo -> repo.query!("UPDATE report_runs SET report_filter = JSON_REMOVE(report_filter, '$.include_teacher_learners') WHERE JSON_CONTAINS_PATH(report_filter, 'one', '$.include_teacher_learners')").num_rows end); IO.puts("include_teacher_learners removed from #{n} report runs")
+Application.load(:report_server); {:ok, {ids, n}, _} = Ecto.Migrator.with_repo(ReportServer.Repo, fn repo -> ids = repo.query!("SELECT id FROM report_runs WHERE JSON_EXTRACT(report_filter, '$.include_teacher_learners') = true ORDER BY id").rows |> List.flatten(); {ids, repo.query!("UPDATE report_runs SET report_filter = JSON_REMOVE(report_filter, '$.include_teacher_learners') WHERE JSON_CONTAINS_PATH(report_filter, 'one', '$.include_teacher_learners')").num_rows} end); IO.puts("include_teacher_learners removed from #{n} report runs; it was true on #{inspect(ids, charlists: :as_lists)}")
 ```
 
-The task's log line gives the count of runs changed, and a second run should report 0.
+The task's log line gives the count of runs changed and the ids of the runs that had included
+teacher learners. Keep those ids: after a later redeploy their runs read as leaving teacher
+learners out, so either set the key back on them or tell their owners to make new runs with the
+box checked.
+
+The newer image keeps writing the key on every run it creates until the swap finishes, so run the
+same task again once step 7 reports the previous image is serving. A run after that should
+report 0.
 
 **Migrations are not rolled back.** An additive migration is safe to leave in place,
 since the older image ignores the new column. A destructive or non-additive migration
