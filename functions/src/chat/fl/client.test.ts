@@ -256,6 +256,11 @@ describe("the other requests", () => {
       expect(await client.end("ap-learner", "s1", "op-1")).toBe("completed");
     });
 
+  it("reads an end's stream that closes without its last blank line as completed", async () => {
+    const { client } = setup(() => endStream(read("replays/hosted-end-http-0.sse").trimEnd()));
+    expect(await client.end("ap-learner", "s1", "op-1")).toBe("completed");
+  });
+
   it.each(["session_ended", "done"])("throws for an end's stream without its %s, so it is sent again", async type => {
     const ended = read("replays/hosted-end-http-0.sse").split("\n\n").filter(b => b.trim() !== "");
     const cut = ended.filter(b => !isType(b, type));
