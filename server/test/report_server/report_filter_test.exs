@@ -80,11 +80,22 @@ defmodule ReportServer.ReportFilterTest do
       refute from_params(%{"remove_open_response_urls" => "false"}).remove_open_response_urls
       refute from_params(%{}).remove_open_response_urls
     end
+
+    test "reads the Learner Mode checkbox" do
+      assert from_params(%{"include_teacher_learners" => "true"}).include_teacher_learners
+      refute from_params(%{"include_teacher_learners" => "false"}).include_teacher_learners
+      refute from_params(%{}).include_teacher_learners
+    end
   end
 
   describe "EctoReportFilter.load/1" do
     test "a run stored before remove_open_response_urls existed loads with it off" do
       assert {:ok, %ReportFilter{hide_names: true, remove_open_response_urls: false}} =
+               EctoReportFilter.load(%{"hide_names" => true})
+    end
+
+    test "a run stored before include_teacher_learners existed loads with teacher learners left out" do
+      assert {:ok, %ReportFilter{hide_names: true, include_teacher_learners: false}} =
                EctoReportFilter.load(%{"hide_names" => true})
     end
   end

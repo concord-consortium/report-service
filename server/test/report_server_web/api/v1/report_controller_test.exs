@@ -12,7 +12,7 @@ defmodule ReportServerWeb.Api.V1.ReportControllerTest do
   alias ReportServer.Reports.Athena.LearnerData
 
   @filter_keys ~w(filters state app start_date end_date hide_names exclude_internal
-                  remove_open_response_urls cohort school teacher assignment class student
+                  remove_open_response_urls include_teacher_learners cohort school teacher assignment class student
                   permission_form country subject_area)
 
   @run_keys ~w(id report_slug report_type execution report_filter report_filter_values

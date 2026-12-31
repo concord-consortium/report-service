@@ -10,7 +10,7 @@ defmodule ReportServer.Reports.LearnerScopingDbTest do
   alias ReportServer.Reports.Portal.StudentIdMappingReport
 
   @server PortalFixture.server()
-  @filter %ReportFilter{filters: [:class], class: [601, 602, 604]}
+  @filter %ReportFilter{filters: [:class], class: [601, 602, 604], include_teacher_learners: true}
 
   defp user(id, flags), do: struct(%User{portal_server: @server, portal_user_id: id}, flags)
   defp researcher(id), do: user(id, portal_is_project_researcher: true)

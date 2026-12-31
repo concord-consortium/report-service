@@ -167,6 +167,30 @@ defmodule ReportServerWeb.Api.V1.ReportCreateTest do
     assert Repo.get!(ReportRun, body["id"]).report_filter.remove_open_response_urls == true
   end
 
+  test "a created run keeps include_teacher_learners and its duplicate keeps it too", %{conn: conn} do
+    {_user, token} = admin_token()
+
+    created =
+      post_create(conn, token, %{
+        "report_slug" => "student-answers",
+        "report_filter" => %{"cohort" => [1], "include_teacher_learners" => true}
+      })
+      |> json_response(201)
+
+    assert created["report_filter"]["include_teacher_learners"] == true
+    assert Repo.get!(ReportRun, created["id"]).report_filter.include_teacher_learners == true
+
+    duplicate =
+      conn
+      |> authed_conn(token)
+      |> post(~p"/api/v1/reports/#{created["id"]}/duplicate", %{})
+      |> json_response(201)
+
+    assert duplicate["id"] != created["id"]
+    assert duplicate["report_filter"]["include_teacher_learners"] == true
+    assert Repo.get!(ReportRun, duplicate["id"]).report_filter.include_teacher_learners == true
+  end
+
   test "remove_open_response_urls is a bad request on a report that does not offer it", %{conn: conn} do
     {_user, token} = admin_token()
 

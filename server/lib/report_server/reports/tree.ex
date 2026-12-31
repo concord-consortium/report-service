@@ -152,20 +152,22 @@ defmodule ReportServer.Reports.Tree do
           slug: "resource-metrics-summary",
           title: "Summary Metrics by Assignment",
           subtitle: "Includes total number of schools, number of teachers, number of classes, and number of learners per resource.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
         ResourceMetricsDetailsReport.new(%Report{
           slug: "resource-metrics-details",
           title: "Detailed Metrics by Assignment",
           subtitle: "Includes teacher information, school information, number of classes, number of students, and assignment information per resource.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
         StudentAssignmentUsageReport.new(%Report{
           slug: "student-assignment-usage",
           title: "Assignment Usage by Student",
           subtitle: "Includes ids, usernames, and other information about the student, teacher, class, school, etc as well as summary information about the resource(s) in your query like total number of questions and answers.",
           include_filters: [:cohort, :school, :teacher, :assignment, :permission_form],
-          form_options: [enable_hide_names: true]
+          form_options: [enable_hide_names: true, enable_include_teacher_learners: true]
         })
       ]},
       %ReportGroup{slug: "student-reports", title: "Student Reports", subtitle: "Reports about students", children: [
@@ -174,34 +176,35 @@ defmodule ReportServer.Reports.Tree do
           title: "Student Actions",
           subtitle: "Returns the low-level log event stream for the learners, including model-level interactions.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true]
+          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true, enable_include_teacher_learners: true]
         }),
         StudentActionsWithMetadataReport.new(%Report{
           slug: "student-actions-with-metadata",
           title: "Student Actions with Metadata",
           subtitle: "Includes everything in the Student Actions report plus information provided by the Portal about the student, teacher, class, school, permission forms, portal ids, etc.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true]
+          form_options: [enable_hide_names: true, enable_app_filter: true, server_time_dates: true, run_start_learners: true, enable_include_teacher_learners: true]
         }),
         StudentAnswersReport.new(%Report{
           slug: "student-answers",
           title: "Student Answers",
           subtitle: "Includes everything from the Assignment Usage by Student report plus details about student answers to all questions in the resource(s) in your query.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true, enable_remove_open_response_urls: true]
+          form_options: [enable_hide_names: true, enable_remove_open_response_urls: true, enable_include_teacher_learners: true]
         }),
         StudentIdMappingReport.new(%Report{
           slug: "student-id-mapping",
           title: "Student ID Mapping",
           subtitle: "One row per selected learner with the portal ids and the run_remote_endpoint that joins them to the answers, history and attachments stored for those learners. No names.",
-          include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form]
+          include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
+          form_options: [enable_include_teacher_learners: true]
         }),
         StudentMetadataReport.new(%Report{
           slug: "student-metadata",
           title: "Student Metadata",
           subtitle: "One row per selected learner with the human-readable context: name, username, class, school, teachers, permission forms. Joins 1:1 to Student ID Mapping on learner_id. Names are hidden unless you are an admin and clear the hide-names option.",
           include_filters: [:cohort, :school, :teacher, :assignment, :class, :student, :permission_form],
-          form_options: [enable_hide_names: true]
+          form_options: [enable_hide_names: true, enable_include_teacher_learners: true]
         }),
       ]},
       %ReportGroup{slug: "teacher-reports", title: "Teacher Reports", subtitle: "Reports about teachers", children: [
@@ -216,7 +219,8 @@ defmodule ReportServer.Reports.Tree do
           slug: "teacher-status",
           title: "Teacher Status",
           subtitle: "Shows what activities teachers have assigned to their classes and how many students have started them.",
-          include_filters: [:cohort, :school, :teacher, :assignment]
+          include_filters: [:cohort, :school, :teacher, :assignment],
+          form_options: [enable_include_teacher_learners: true]
         }),
       ]},
       %ReportGroup{slug: "school-reports", title: "School Reports", subtitle: "Reports about schools", children: [
@@ -225,6 +229,7 @@ defmodule ReportServer.Reports.Tree do
           title: "Detailed Metrics by School",
           subtitle: "Each row of this report will display the name of a school that had active teachers and students within the specified time period. Each school’s district, city, state, country, number of teachers, number of classes (including archived classes), number of students, class grade levels, and subject areas for the assignments associated with those teachers within the specified time period will also be included.",
           include_filters: [:country, :state, :subject_area],
+          form_options: [enable_include_teacher_learners: true],
           derives_learner_data: false
         })
       ]},
@@ -234,6 +239,7 @@ defmodule ReportServer.Reports.Tree do
           title: "Summary Metrics by Subject Area",
           subtitle: "Each row of this report will include a subject area that had active assignments (assigned by teachers and/or run by students) within the specified time period. Additional columns include number of countries, number of states, number of schools, number of teachers, number of classes (including archived classes), number of students, and class grade levels.",
           include_filters: [:country, :state, :subject_area],
+          form_options: [enable_include_teacher_learners: true],
           derives_learner_data: false
         })
       ]},

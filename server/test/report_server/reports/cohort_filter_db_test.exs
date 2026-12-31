@@ -47,7 +47,7 @@ defmodule ReportServer.Reports.CohortFilterDbTest do
     defp user(id, flags), do: struct(%User{portal_server: @server, portal_user_id: id}, flags)
 
     defp learner_ids(user, cohort_ids) do
-      filter = %ReportFilter{filters: [:cohort], cohort: cohort_ids}
+      filter = %ReportFilter{filters: [:cohort], cohort: cohort_ids, include_teacher_learners: true}
       {:ok, query} = StudentIdMappingReport.get_query(filter, user)
       {:ok, sql} = ReportQuery.get_sql(query)
       {:ok, result} = PortalDbs.query(@server, sql)
@@ -55,7 +55,7 @@ defmodule ReportServer.Reports.CohortFilterDbTest do
     end
 
     defp athena_learner_ids(user, cohort_ids) do
-      filter = %ReportFilter{filters: [:cohort], cohort: cohort_ids}
+      filter = %ReportFilter{filters: [:cohort], cohort: cohort_ids, include_teacher_learners: true}
       {:ok, groups} = LearnerData.fetch(filter, user, allow_empty: true)
       groups |> Enum.flat_map(& &1.learners) |> Enum.map(& &1.learner_id) |> Enum.sort()
     end

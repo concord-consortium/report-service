@@ -42,11 +42,17 @@ defmodule ReportServer.Reports.LearnerBaseQuery do
   @doc """
   The `student_user_type` column: `teacher_learner` for the student record a teacher's learner mode
   account uses (the portal's `portal_students.is_teacher_preview_student`), and `student` for every
-  other student. A researcher filters on it to keep or drop a teacher's own trial runs.
+  other student. Teacher learners are left out unless the filter sets `include_teacher_learners`;
+  this column tells them apart when they are in.
   """
   def student_user_type_sql do
     "CASE WHEN pstu.is_teacher_preview_student = 1 THEN '#{@teacher_learner_type}' ELSE '#{@student_type}' END"
   end
+
+  # on the base query rather than through `update_query/2`, so it never counts as the filter a
+  # query must have
+  defp teacher_learner_where(%ReportFilter{include_teacher_learners: true}), do: []
+  defp teacher_learner_where(%ReportFilter{}), do: ["pstu.is_teacher_preview_student = 0"]
 
   @doc "Every value `student_user_type_sql/0` can produce."
   def student_user_types, do: [@student_type, @teacher_learner_type]
@@ -73,6 +79,7 @@ defmodule ReportServer.Reports.LearnerBaseQuery do
       cols: cols,
       from: @from,
       join: [@join ++ List.wrap(AllowedProjects.admin_class_join(allowed)) ++ List.wrap(AllowedProjects.whole_class_join(allowed))],
+      where: teacher_learner_where(report_filter),
       group_by: Keyword.get(opts, :group_by, ""),
       order_by: Keyword.get(opts, :order_by, [])
     }

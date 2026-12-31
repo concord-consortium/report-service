@@ -10,7 +10,7 @@ defmodule ReportServer.Reports.Portal.TeacherStatusReport do
        from portal_student_clazzes psc2
        join portal_students pst2 on (psc2.student_id = pst2.id)
        join users stu2 on (stu2.id = pst2.user_id)
-       where psc2.clazz_id = pc.id)
+       where psc2.clazz_id = pc.id#{teacher_learner_student_condition(report_filter.include_teacher_learners, "pst2")})
       """
     %ReportQuery{
       cols: [
@@ -32,7 +32,7 @@ defmodule ReportServer.Reports.Portal.TeacherStatusReport do
         "join portal_clazzes pc on (pc.id = ptc.clazz_id)",
         "join portal_offerings po on (po.clazz_id = pc.id)",
         "join external_activities ea on (po.runnable_id = ea.id)",
-        "left join portal_student_clazzes psc on (psc.clazz_id = pc.id)",
+        "left join portal_student_clazzes psc on (psc.clazz_id = pc.id#{teacher_learner_clazz_condition(report_filter.include_teacher_learners)})",
         # The "exists" clause is so that portal_learners without runs don't count towards "# students started"
         "left join portal_learners pl on (pl.offering_id = po.id and pl.student_id = psc.student_id
           and exists (select 1 from portal_runs r2 where r2.learner_id = pl.id))",

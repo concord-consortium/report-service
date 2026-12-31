@@ -9,6 +9,8 @@ defmodule ReportServer.RecentLogs.AccessTest do
   alias ReportServer.{PortalFixture, RecentLogs}
   alias ReportServer.RecentLogs.Access
   alias ReportServer.Repo
+  alias ReportServer.Reports.ReportFilter
+  alias ReportServer.Reports.Athena.LearnerData
 
   @server PortalFixture.server()
   @iss ReportServerWeb.PortalTokenFixture.iss(:portal_fixture)
@@ -58,8 +60,17 @@ defmodule ReportServer.RecentLogs.AccessTest do
       assert Access.learners(user, 603) == {:ok, []}
     end
 
-    test "a class with a teacher's learner mode account reads it as teacher_learner, which the SQL accepts" do
+    test "a class's recent-logs learners leave teacher learners out" do
       assert {:ok, learners} = Access.learners(admin(), 602)
+      assert Enum.map(learners, & &1.learner_id) == [904]
+    end
+  end
+
+  describe "RecentLogs.sql/2" do
+    test "accepts a teacher_learner student_user_type" do
+      filter = %ReportFilter{class: [602], include_teacher_learners: true}
+      assert {:ok, groups} = LearnerData.fetch(filter, admin(), allow_empty: true)
+      learners = Enum.flat_map(groups, & &1.learners)
       assert learners |> Enum.map(& &1.student_user_type) |> Enum.sort() == ["student", "teacher_learner"]
 
       previous = Application.get_env(:report_server, :athena)

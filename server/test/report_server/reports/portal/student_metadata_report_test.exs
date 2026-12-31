@@ -124,8 +124,9 @@ defmodule ReportServer.Reports.Portal.StudentMetadataReportTest do
              StudentMetadataReport.get_query(%ReportFilter{}, admin())
   end
 
-  test "offers the hide-names option and nothing else" do
-    assert Tree.find_report("student-metadata").form_options == [enable_hide_names: true]
+  test "offers the hide-names option and the Learner Mode choice and nothing else" do
+    assert Tree.find_report("student-metadata").form_options ==
+             [enable_hide_names: true, enable_include_teacher_learners: true]
   end
 
   test "both reports are exposed through the v1 API by the type-based mechanism" do

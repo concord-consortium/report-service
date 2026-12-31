@@ -101,6 +101,13 @@ defmodule ReportServerWeb.Api.V1.FilterParamsTest do
       assert {:ok, %ReportFilter{remove_open_response_urls: false}} = FilterParams.parse(%{})
     end
 
+    test "include_teacher_learners is carried and defaults to false" do
+      assert {:ok, %ReportFilter{include_teacher_learners: true}} =
+               FilterParams.parse(%{"include_teacher_learners" => true})
+
+      assert {:ok, %ReportFilter{include_teacher_learners: false}} = FilterParams.parse(%{})
+    end
+
     test "anything but a boolean is a client error" do
       assert {:error, message} = FilterParams.parse(%{"hide_names" => "true"})
       assert message =~ "hide_names must be true or false"
@@ -110,6 +117,9 @@ defmodule ReportServerWeb.Api.V1.FilterParamsTest do
 
       assert {:error, message} = FilterParams.parse(%{"remove_open_response_urls" => 1})
       assert message =~ "remove_open_response_urls must be true or false"
+
+      assert {:error, message} = FilterParams.parse(%{"include_teacher_learners" => "true"})
+      assert message =~ "include_teacher_learners must be true or false"
     end
   end
 end

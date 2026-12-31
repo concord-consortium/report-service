@@ -69,9 +69,31 @@ work is a teacher trying out an assignment, not a student's, so every report and
 per student or learner carries a `student_user_type` column: `teacher_learner` for that account and
 `student` for everyone else. That is Student ID Mapping, Student Metadata, Student Actions, Student
 Actions with Metadata, Student Answers, Assignment Usage by Student and a class's recent logs.
-Nothing is filtered out: a consumer keeps or drops those rows on this column. The log events
-themselves are unchanged; the column comes from the portal, joined on as the other learner columns
-are.
+Every report and export leaves those rows out unless its run includes them (CLUE's shared
+documents aside, below): the report form's Learner Mode checkbox, or `include_teacher_learners:
+true` in an API run's `report_filter`. `student_user_type` stays in the columns either way. The
+reports that count students (Teacher Status and the Metrics reports) leave them out of every
+count, run total and run date the same way. The log events themselves are unchanged; the column
+comes from the portal, joined on as the other learner columns are.
+
+How the choice applies:
+
+- A run that does not set `include_teacher_learners` leaves them out, and that includes every run
+  made before the choice existed: its portal downloads and run-keyed exports leave them out, while
+  an Athena CSV already computed keeps whatever it had. To get them back, create a new run with the
+  same filters and the box checked: duplicating a run copies its stored filter, so a duplicate of
+  an older run leaves them out too.
+- A teacher learner picked by name in the Student filter is still left out unless the run includes
+  teacher learners.
+- The form offers the checkbox only on reports whose CSV it changes, so not on Teacher Actions. The
+  API accepts the key on every report, because a Teacher Actions run's run-keyed exports derive
+  learners too.
+- The Researcher Dashboard's packages create their runs without the key, so they get the default,
+  but a package that adopts a researcher's run with the same class filter takes that run's choice
+  as it is: the match compares the class and dates, not this key.
+- The CLUE document export leaves a teacher learner's own documents out, but it exports a class's
+  group and class documents whole, so those can still hold work a teacher learner did in them.
+  Leaving that out would need CLUE to filter shared documents by member.
 
 Two things must be in place before a release with this column serves traffic, because every
 learner query reads it and fails without it:
@@ -87,6 +109,22 @@ learner query reads it and fails without it:
 
     Learner files uploaded before the release have no such field and read it as NULL, which is
     harmless: each run reads only the files it uploaded itself.
+
+**Rolling back past this release.** A run created from this release on stores
+`include_teacher_learners` in its `report_filter`, and an earlier release cannot load a filter with
+a key it does not know (`EctoReportFilter.load/1` builds the struct with `struct!/2`, which raises).
+Before rolling back, note the runs that include teacher learners, since their choice is lost, and
+remove the key:
+
+```
+SELECT id FROM report_runs WHERE JSON_EXTRACT(report_filter, '$.include_teacher_learners') = true;
+UPDATE report_runs SET report_filter = JSON_REMOVE(report_filter, '$.include_teacher_learners')
+WHERE JSON_CONTAINS_PATH(report_filter, 'one', '$.include_teacher_learners');
+```
+
+Run the UPDATE again once the earlier release is serving, since this release writes the key on
+every run it creates until the swap finishes. The release skill's Rollback section has the
+one-off task that does both.
 
 ### Who sees which students
 
@@ -195,9 +233,9 @@ bin/report_server eval 'ReportServer.Release.revoke_package_publisher("learn.con
 
 ### Recent logs for a class
 
-`GET /api/v1/classes/<class_id>/recent-logs` answers a class's log events from `logs_by_hour` (see "Querying recent logs"), about two minutes behind live, so a package and the Researcher Dashboard page see what students did today rather than the nightly copy's yesterday. It takes either a report-server API token (cc-data, a dashboard VM), checked as every other API route checks it, or a researcher's access token carrying `class:researcher-read` whose `context` names this class (the dashboard page, from an origin in `PACKAGES_CORS_ORIGINS`). On every call the class must be one the caller's project grants reach, with the caller's role flags read fresh from the portal for an access token; otherwise the answer is 403, the same whether or not the class exists. The class's learners are the ones a Student Actions run filtered to that class alone selects for the caller.
+`GET /api/v1/classes/<class_id>/recent-logs` answers a class's log events from `logs_by_hour` (see "Querying recent logs"), about two minutes behind live, so a package and the Researcher Dashboard page see what students did today rather than the nightly copy's yesterday. It takes either a report-server API token (cc-data, a dashboard VM), checked as every other API route checks it, or a researcher's access token carrying `class:researcher-read` whose `context` names this class (the dashboard page, from an origin in `PACKAGES_CORS_ORIGINS`). On every call the class must be one the caller's project grants reach, with the caller's role flags read fresh from the portal for an access token; otherwise the answer is 403, the same whether or not the class exists. The class's learners are the ones a Student Actions run filtered to that class alone selects for the caller, so teacher learners are left out; the route has no parameter to include them.
 
-**The window.** The route reads from 00:00 UTC of the day before the query's date (`window_start`) to now, 24 to 48 hours, and never earlier. The day before that, `nightly_through`, is the last one it leaves to the nightly copy, so a caller that wants a class's whole history takes a Student Actions run ending on `nightly_through` and this route's rows from `window_start`, which meet with no gap; or a whole-history run whose query ran after the partitioner's 02:00 UTC run on `window_start`'s date finished, removing the overlap with this route's rows by `id`. The route returns every application's rows, so a caller whose run named applications filters these rows by `application`, the raw client value (`Activity Player`, not `Activity_Player`). This rests on the partitioner's run for `nightly_through` having succeeded; a failed run leaves that day out of every log report until the partitioner is rerun for it.
+**The window.** The route reads from 00:00 UTC of the day before the query's date (`window_start`) to now, 24 to 48 hours, and never earlier. The day before that, `nightly_through`, is the last one it leaves to the nightly copy, so a caller that wants a class's whole history takes a Student Actions run ending on `nightly_through` and this route's rows from `window_start`, which meet with no gap; or a whole-history run whose query ran after the partitioner's 02:00 UTC run on `window_start`'s date finished, removing the overlap with this route's rows by `id`. The route returns every application's rows, so a caller whose run named applications filters these rows by `application`, the raw client value (`Activity Player`, not `Activity_Player`). This route always leaves teacher learners out, so a whole history built this way for a run that includes them has their events only up to `nightly_through`. This rests on the partitioner's run for `nightly_through` having succeeded; a failed run leaves that day out of every log report until the partitioner is rerun for it.
 
 **Narrowing it.** Optional `start` and `end`, epoch milliseconds of at most 13 digits, read `start <= timestamp < end`; both must be at or after `window_start` and `end` after `start`, or the answer is 400 naming `window_start` (earlier days come from a Student Actions run). Without them the read runs from `window_start` to now.
 

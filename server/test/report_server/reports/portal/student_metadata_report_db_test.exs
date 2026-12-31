@@ -19,6 +19,7 @@ defmodule ReportServer.Reports.Portal.StudentMetadataReportDbTest do
   end
 
   defp filter(class \\ [601, 602]), do: %ReportFilter{filters: [:class], class: class}
+  defp including_teacher_learners, do: %{filter() | include_teacher_learners: true}
   defp admin, do: %User{portal_server: @server, portal_is_admin: true}
 
   defp run(filter \\ filter(), user \\ admin()) do
@@ -70,7 +71,7 @@ defmodule ReportServer.Reports.Portal.StudentMetadataReportDbTest do
   end
 
   test "a teacher with no school and an id with no teacher row keep their positions" do
-    {_result, rows} = run()
+    {_result, rows} = run(including_teacher_learners())
     row = by_learner(rows)[903]
 
     assert split(row.teacher_names) == ["Ann Teach", "Cid Teach", "Gone Teach"]
@@ -214,9 +215,9 @@ defmodule ReportServer.Reports.Portal.StudentMetadataReportDbTest do
   end
 
   test "the two reports emit the same learners and join 1:1 on learner_id" do
-    {_result, metadata_rows} = run()
+    {_result, metadata_rows} = run(including_teacher_learners())
 
-    {:ok, mapping_query} = StudentIdMappingReport.get_query(filter(), admin())
+    {:ok, mapping_query} = StudentIdMappingReport.get_query(including_teacher_learners(), admin())
     {:ok, mapping_sql} = ReportQuery.get_sql(mapping_query)
     {:ok, mapping_result} = PortalDbs.query(@server, mapping_sql)
     mapping_rows = PortalDbs.map_columns_on_rows(mapping_result)
@@ -230,14 +231,26 @@ defmodule ReportServer.Reports.Portal.StudentMetadataReportDbTest do
   end
 
   test "the row count the web UI computes matches the rows the report emits" do
-    {:ok, query} = StudentMetadataReport.get_query(filter(), admin())
-    {:ok, count_sql} = ReportQuery.get_count_sql(query)
-    {:ok, count_result} = PortalDbs.query(@server, count_sql)
-    {_result, rows} = run()
+    for {report_filter, expected} <- [{filter(), 3}, {including_teacher_learners(), 4}] do
+      {:ok, query} = StudentMetadataReport.get_query(report_filter, admin())
+      {:ok, count_sql} = ReportQuery.get_count_sql(query)
+      {:ok, count_result} = PortalDbs.query(@server, count_sql)
+      {_result, rows} = run(report_filter)
 
-    assert [[4]] = count_result.rows
-    assert length(rows) == 4
-    refute count_sql =~ "GROUP_CONCAT", "the count discards the select list, hint and all"
+      assert [[^expected]] = count_result.rows
+      assert length(rows) == expected
+      refute count_sql =~ "GROUP_CONCAT", "the count discards the select list, hint and all"
+    end
+  end
+
+  test "teacher learners are left out by default and present when included" do
+    learner_ids = fn report_filter ->
+      {_result, rows} = run(report_filter)
+      rows |> Enum.map(& &1.learner_id) |> Enum.sort()
+    end
+
+    assert learner_ids.(filter()) == [901, 902, 904]
+    assert learner_ids.(including_teacher_learners()) == [901, 902, 903, 904]
   end
 
   test "one row per learner for a single-learner filter" do
