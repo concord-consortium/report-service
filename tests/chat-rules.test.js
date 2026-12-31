@@ -578,6 +578,7 @@ describe("chat rules: interactive turns, event observations and answer docs", ()
     })],
     ["a map without contextJson", interactiveDoc({ interactive: without(interactiveMap(), "contextJson") })],
     ["a 16,384-character contextJson", interactiveDoc({ interactive: interactiveMap({ contextJson: "x".repeat(16384) }) })],
+    ["a 16,384-character actionsJson", interactiveDoc({ interactive: interactiveMap({ actionsJson: "x".repeat(16384) }) })],
     ["64 targets", interactiveDoc({ interactive: interactiveMap({ targets: Array(64).fill(target) }) })],
     ["a user doc with an interactive map", learnerDoc("user", { interactive: interactiveMap() })],
     ["a log doc with an observation, runId and completeness", learnerDoc("log", {
@@ -630,6 +631,8 @@ describe("chat rules: interactive turns, event observations and answer docs", ()
     ["an empty stateCursor", interactiveDoc({ interactive: interactiveMap({ basis: { stateEpoch: "e", stateCursor: "" } }) })],
     ["a map contextJson", interactiveDoc({ interactive: interactiveMap({ contextJson: { a: 1 } }) })],
     ["a 16,385-character contextJson", interactiveDoc({ interactive: interactiveMap({ contextJson: "x".repeat(16385) }) })],
+    ["a map actionsJson", interactiveDoc({ interactive: interactiveMap({ actionsJson: { a: 1 } }) })],
+    ["a 16,385-character actionsJson", interactiveDoc({ interactive: interactiveMap({ actionsJson: "x".repeat(16385) }) })],
     ["a user doc with a malformed interactive map", learnerDoc("user", { interactive: interactiveMap({ interactiveUrl: "https://x" }) })],
     ["a log doc with a malformed interactive map", learnerDoc("log", { interactive: interactiveMap({ interactiveUrl: "https://x" }) })],
     ["a targetId on a user doc", learnerDoc("user", { targetId: "help-button" })],

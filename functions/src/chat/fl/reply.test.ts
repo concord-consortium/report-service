@@ -67,6 +67,19 @@ describe("toReply", () => {
     });
   });
 
+  it.each<[string, string, string]>([
+    ["set", "synthetic/set-reply.sse", "set-wind-speed-1"],
+    ["do", "synthetic/do-reply.sse", "do-place-spark-1"],
+  ])("a reply with a %s directive is not RESPONSE_INVALID, and records its binding", (op, rel, directiveId) => {
+    const parts = replyOf(rel);
+    expect(parts.record.directives).toEqual({
+      [directiveId]: {
+        op, interactive_id: "reference-interactive",
+        basis: { state_epoch: "state-epoch-synthetic-1", state_cursor: "4" },
+      },
+    });
+  });
+
   it("records the packet's delivery interactive, null when the packet names none", () => {
     const packet = packetOf("replays/hosted-new-http-1.sse");
     packet.delivery.interactive_id = "106719-MwInteractive";

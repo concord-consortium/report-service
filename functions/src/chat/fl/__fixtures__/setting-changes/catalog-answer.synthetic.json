@@ -1,0 +1,61 @@
+{
+  "schema": "ap.catalog.v1",
+  "contract": "ap.native.v1",
+  "content_release": "ap-learn-setting-changes-v1",
+  "composition_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "release_id": "REPLACE_WITH_THE_SESSIONS_RELEASE_ID",
+  "rate_id": "REPLACE_WITH_THE_SESSIONS_RATE_ID",
+  "session_id": "REPLACE_WITH_YOUR_SESSION_ID",
+  "accepts": [
+    "unsaved_answers",
+    "settings",
+    "actions",
+    "target_ids"
+  ],
+  "registry": {
+    "schema_version": 1,
+    "registry_version": "wildfire-20261201-v2",
+    "policy_ref": "wildfire-protection-v2",
+    "activities": [
+      {
+        "activity_id": "14389",
+        "sequence_ids": [
+          "856"
+        ],
+        "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+        "pages": [
+          {
+            "page_id": "164363",
+            "task_ids": [
+              "page:164363",
+              "375087-ManagedInteractive",
+              "375088-ManagedInteractive",
+              "375089-ManagedInteractive",
+              "375090-ManagedInteractive",
+              "375091-ManagedInteractive",
+              "375092-ManagedInteractive"
+            ],
+            "model_urls": [
+              "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false"
+            ],
+            "target_ids": [
+              "restart-button",
+              "clear-all-button",
+              "terrain-button",
+              "spark-button",
+              "start-button",
+              "terrain-panel-container",
+              "terrain-next",
+              "terrain-wind"
+            ],
+            "operations": [
+              "highlight",
+              "focus",
+              "tour"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

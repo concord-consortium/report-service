@@ -324,12 +324,13 @@ service cloud.firestore {
     // free-form and serialized, which the backend parses and flattens.
     function chatInteractiveMapOk(m) {
       return m is map
-        && m.keys().hasOnly(['interactiveId', 'targets', 'basis', 'contextJson'])
+        && m.keys().hasOnly(['interactiveId', 'targets', 'basis', 'contextJson', 'actionsJson'])
         && m.keys().hasAll(['interactiveId', 'targets', 'basis'])
         && chatIdOk(m.interactiveId)
         && m.targets is list && m.targets.size() <= 64
         && chatBasisOk(m.basis)
-        && (!('contextJson' in m) || (m.contextJson is string && m.contextJson.size() <= 16384));
+        && (!('contextJson' in m) || (m.contextJson is string && m.contextJson.size() <= 16384))
+        && (!('actionsJson' in m) || (m.actionsJson is string && m.actionsJson.size() <= 16384));
     }
 
     // The host state reported on each log of an interactive that has reported a run.

@@ -124,6 +124,25 @@ describe("signalsForDoc", () => {
     }]);
   });
 
+  describe("a log the tutor's suggestion caused", () => {
+    it("an assisted ZoneUpdated's setting_changed signals are the system's", () => {
+      const { signals } = run([log("ZoneUpdated", { zone: 1, terrain: "Mountains", vegetation: "Shrub", assisted: true })]);
+      expect(signals.map(s => [s.type, s.actor])).toEqual([["setting_changed", "system"], ["setting_changed", "system"]]);
+    });
+
+    it("an assisted SimulationEnded's sim_run is the system's", () => {
+      const { signals } = run([log("SimulationStarted", START),
+        log("SimulationEnded", { reason: "ByItself", outcome: OUTCOME, assisted: true })]);
+      expect(signals.map(s => [s.type, s.actor])).toEqual([["sim_run", "system"]]);
+    });
+
+    it("the student's own stay user", () => {
+      const { signals } = run([log("WindUpdated", { speed: 12, assisted: false }), log("SimulationStarted", START),
+        log("SimulationEnded", { reason: "ByItself", outcome: OUTCOME })]);
+      expect(signals.map(s => [s.type, s.actor])).toEqual([["setting_changed", "user"], ["sim_run", "user"]]);
+    });
+  });
+
   it("gives a ZoneUpdated with terrain and vegetation two signals with distinct event ids", () => {
     const { signals } = run([log("ZoneUpdated", { zone: 1, terrain: "Mountains", vegetation: "Shrub" })]);
     expect(signals.map(s => [s.eventId, s.fields.setting])).toEqual([

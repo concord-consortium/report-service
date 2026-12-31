@@ -9,7 +9,7 @@ import { WAKE_COLLECTION, createdAtDate, extractUnit, processAndDrain, acquireLo
 import { AssistantConfigDoc, indexAssistants } from "./assistants";
 import { ChatTurnError, errorCodeOf } from "./codes";
 import { Conversation, learnerConversation, legacyConversation, placeOf } from "./conversation";
-import { Tour } from "./directives";
+import { ChangeRequest, Tour } from "./directives";
 import { clearActivityCache } from "./fetch-activity";
 import { DeliveryFailure } from "./fl/errors";
 import { handleMessageCreate, handleWake } from "./handle-create";
@@ -1542,6 +1542,27 @@ describeEmu("processAndDrain + acquireLock [emulator, fake OpenAI]", () => {
 
       const [reply] = await assistantDocs(setup.messagesCol);
       expect(reply).toMatchObject({ userText: null, errorCode: "TEXT_REQUIRED", tours: [tour], sourceMessageId: "i1" });
+    });
+
+    it("writes a reply's change requests on its assistant doc, and no key when there are none", async () => {
+      const setup = await learnerSetup("78");
+      await setup.messagesCol.doc("i1").set(interactive(setup.owner, BASE + 1));
+      await setup.messagesCol.doc("i2").set(interactive(setup.owner, BASE + 2));
+      const change: ChangeRequest = {
+        directiveId: "d1", op: "set", interactiveId: "sim", targetId: "wind-speed", value: 10, label: "Set it?",
+        basis: { stateEpoch: "e", stateCursor: "1" }, order: 0,
+      };
+      const fake = fakeProvider(turn => ({
+        reply: { userText: "ok", changeRequests: turn.unit.docs[0].id === "i1" ? [change] : [] }, state: {},
+      }));
+
+      await processAndDrain(learnerCtx(setup, createProviderRegistry({ fake: () => fake.provider }), entryDoc("fake", 5)));
+
+      const replies = await assistantDocs(setup.messagesCol);
+      const replyTo = (id: string) => replies.find((r: any) => r.sourceMessageId === id);
+      expect(replies).toHaveLength(2);
+      expect(replyTo("i1").changeRequests).toEqual([change]);
+      expect("changeRequests" in replyTo("i2")).toBe(false);
     });
 
     it("answers a textless interactive doc TEXT_REQUIRED on OpenAI with no call, and a padded one with a reply", async () => {

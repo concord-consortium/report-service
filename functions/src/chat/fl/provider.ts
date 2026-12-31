@@ -8,7 +8,7 @@ import { getActivityResource, resolveActivityUrl } from "../fetch-activity";
 import { findPage } from "../find-page";
 import { createdAtDate } from "../drain";
 import {
-  advertisedBy, completenessFlags, eventTrigger, interactiveParts, opportunityObservedEvent, turnTrigger,
+  advertisedBy, completenessFlags, eventTrigger, interactiveParts, opportunityObservedEvent, turnTrigger, withoutLastDeclaration,
 } from "../interactive-packet";
 import { learnerRef } from "../learner";
 import { PermanentUnitError } from "../permanent-error";
@@ -22,7 +22,7 @@ import { sessionRef } from "../session";
 import { activitySwitch, rereadAnswers } from "./activity-switch";
 import { AssistantEntry, AssistantIndex } from "../assistants";
 import { ATTENTION_BATCHES, SignalAllowed, signalsWaiting, unsavedAnswers, uploadOnce } from "./attention-upload";
-import { ApCatalog, catalogPlace, keptCatalog } from "./catalog";
+import { Accepts, ApCatalog, acceptsOf, catalogPlace, keptCatalog } from "./catalog";
 import { ChatAnswer, FlClient, Recovery, SessionStatus, isOpportunity, isRefusal } from "./client";
 import {
   FL_ATTENTION_RELEASES, FL_ATTENTION_RETENTION_DAYS_DEFAULT, FL_ATTENTION_WAIT_MS, FL_CHAT_TIMEOUT_MS, FL_EVENT_TURN_DEADLINE_MS,
@@ -54,7 +54,7 @@ import {
   unmarkTutorRequest,
 } from "./session";
 import { StagingIdMap, catalogTaskId } from "./staging-map";
-import { validateContext } from "./validate";
+import { MAX_CONTEXT_BYTES, contextBytes, validateContext } from "./validate";
 
 type DocumentReference = admin.firestore.DocumentReference;
 
@@ -411,12 +411,17 @@ export function createForeverLearningProvider({
     docs: turn.unit.docs,
   });
 
-  // unsaved_answers for a request on a session whose release takes them, after the drain's one upload.
-  const unsavedFor = async (turn: ChatTurn, classRef: DocumentReference, sessionId: string, userId: string) => {
+  const takesUnsaved = (accepts: Accepts, contentRelease: string | undefined) =>
+    accepts.listed ? accepts.unsavedAnswers : FL_ATTENTION_RELEASES.includes(contentRelease ?? "");
+
+  // unsaved_answers for a request on a session that takes them (its catalog answer's accepts, else its release),
+  // after the drain's one upload.
+  const unsavedFor = async (turn: ChatTurn, classRef: DocumentReference, sessionId: string, userId: string,
+                            accepts: Accepts) => {
     const recordKey = recordKeyOf(turn.owner, turn.activityId);
     const record = classFlStateOf(await classRef.get()).activities?.[recordKey];
     const on = attentionOn(attentionSwitches(turn.assistant, memoryKeySet));
-    if (record?.sessionId !== sessionId || !FL_ATTENTION_RELEASES.includes(record.contentRelease ?? "") || !on) {
+    if (record?.sessionId !== sessionId || !takesUnsaved(accepts, record.contentRelease) || !on) {
       return undefined;
     }
     const reread = isStale(record, Date.now(), retentionDays)
@@ -516,10 +521,14 @@ export function createForeverLearningProvider({
     const catalog = await catalogFor(classRef, userId, sessionId, budget, retryUntil);
     const stagingMap = await loadStagingMap();
     const place = turnPlace({ catalog, doc, lessonId, stagingMap });
-    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version);
+    const accepts = acceptsOf(catalog);
+    const parts = interactiveParts(doc.interactive, page, place.place.page, catalog.registry.registry_version, accepts);
     const interactiveId = doc.interactive?.interactiveId;
     if (parts.dropped > 0) {
       console.warn(`[chat] snapshot dropped ${parts.dropped} values for ${interactiveId} in ${turn.conversation.parentPath}`);
+    }
+    if (parts.left.length > 0) {
+      console.warn(`[chat] left out of ${interactiveId}'s context in ${turn.conversation.parentPath}: ${parts.left.join("; ")}`);
     }
     if (parts.contextUnreadable) {
       console.warn(`[chat] unreadable contextJson for ${interactiveId} in ${turn.conversation.parentPath}`);
@@ -528,7 +537,7 @@ export function createForeverLearningProvider({
       ? { prompt: "", trigger: eventTrigger(event) }
       : turnTrigger(turn.unit.kind === "interactive" ? "interactive" : "user", doc);
     const trace = { clientRequestId: randomUUID(), investigationId: state.investigationId, turn: state.turn + 1 };
-    const unsaved = await unsavedFor(turn, classRef, sessionId, userId);
+    const unsaved = await unsavedFor(turn, classRef, sessionId, userId, accepts);
     // Read after unsavedFor's upload, so a receipt it brought counts.
     const acceptedLogs = new Set(event
       ? classFlStateOf(await classRef.get()).activities?.[recordKeyOf(turn.owner, turn.activityId)]?.acceptedLogs ?? []
@@ -538,11 +547,25 @@ export function createForeverLearningProvider({
       : betweenTurnActivity(buffer);
     const session = forSession(state.buffer, sessionId, recordKeyOf(turn.owner, turn.activityId));
     const start = event ? addLogs(session, logDocsOf(turn)) : session;
-    const { context } = fitToBytes(start, buffer => buildContext({
+    const fitted = (withDeclarations: Record<string, unknown> | null) => fitToBytes(start, buffer => buildContext({
       catalog, activity, page, doc, lessonId, stagingMap, place, trigger, trace,
-      interactiveContext: parts.interactiveContext, feedbackContext: parts.feedbackContext,
+      interactiveContext: withDeclarations, feedbackContext: parts.feedbackContext,
       between: between(buffer), unsavedAnswers: unsaved,
-    }));
+    })).context;
+    // With every event folded and still too large, the interactive's last declarations go, one at a time.
+    let interactiveContext = parts.interactiveContext;
+    let context = fitted(interactiveContext);
+    const trimmed: string[] = [];
+    for (let less = withoutLastDeclaration(interactiveContext); less && contextBytes(context) > MAX_CONTEXT_BYTES;
+         less = withoutLastDeclaration(interactiveContext)) {
+      interactiveContext = less.interactiveContext;
+      trimmed.push(less.targetId);
+      context = fitted(interactiveContext);
+    }
+    if (trimmed.length > 0) {
+      console.warn(`[chat] left out of ${interactiveId}'s context in ${turn.conversation.parentPath} to fit its size: `
+        + trimmed.map(id => JSON.stringify(id.slice(0, 80))).join(", "));
+    }
     const validation = validateContext(context);
     if (!validation.ok) {
       console.error(`[fl] context for ${turn.unit.docs[0].id} is invalid: ${validation.errors.join("; ")}`);
@@ -945,6 +968,9 @@ export function createForeverLearningProvider({
       }
       if (mapped.tours.length > 0) {
         reply.tours = mapped.tours;
+      }
+      if (mapped.changeRequests.length > 0) {
+        reply.changeRequests = mapped.changeRequests;
       }
       for (const { directiveId, reason } of mapped.dropped) {
         console.warn(`[chat] dropped directive ${directiveId} (${reason}) in ${turn.conversation.parentPath}`);

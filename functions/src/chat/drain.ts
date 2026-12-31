@@ -845,6 +845,9 @@ export async function processAndDrain(ctx: DrainContext): Promise<void> {
         if (turnResult.reply.tours && turnResult.reply.tours.length > 0) {
           reply.tours = turnResult.reply.tours;
         }
+        if (turnResult.reply.changeRequests && turnResult.reply.changeRequests.length > 0) {
+          reply.changeRequests = turnResult.reply.changeRequests;
+        }
         if (turnResult.reply.errorCode) {
           reply.errorCode = turnResult.reply.errorCode;
         }

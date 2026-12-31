@@ -122,6 +122,19 @@ describe("validateContext", () => {
     expect(MAX_SAVED_BEFORE_MS).toBe(86_400_000);
   });
 
+  it.each(["place-spark", "set-wind-speed"])("accepts the %s example's context and its next context", name => {
+    const example = readJson(`setting-changes/${name}.synthetic.json`);
+    expect(validateContext(example.context)).toEqual({ ok: true, errors: [] });
+    expect(validateContext(example.result_in_next_context)).toEqual({ ok: true, errors: [] });
+  });
+
+  it("refuses a setting whose kind is not number, choice or toggle", () => {
+    const c = readJson("setting-changes/set-wind-speed.synthetic.json").context;
+    expect(validateContext(c).ok).toBe(true);
+    c.interactive_context.capabilities.settings[0].kind = "slider";
+    expect(validateContext(c).ok).toBe(false);
+  });
+
   it("refuses a packet over the byte limit before validating it", () => {
     const c = context();
     c.padding = "x".repeat(MAX_CONTEXT_BYTES);
@@ -144,6 +157,10 @@ describe("validateResponse", () => {
     expect(displays).toHaveLength(1);
     const v = validateResponse(JSON.parse(displays[0].text as string));
     expect(v).toEqual({ ok: true, errors: [] });
+  });
+
+  it.each(["place-spark", "set-wind-speed"])("accepts the %s example's reply", name => {
+    expect(validateResponse(readJson(`setting-changes/${name}.synthetic.json`).packet)).toEqual({ ok: true, errors: [] });
   });
 
   it("refuses a packet missing delivery", () => {

@@ -35,6 +35,9 @@ export interface Flattened {
   dropped: number;
 }
 
+// A string's length in code points, as ForeverLearning's schema counts it.
+export const textLength = (text: string): number => Array.from(text).length;
+
 // Cuts by code point, as ForeverLearning's schema counts length, so a surrogate pair is never split.
 export function cutText(text: string, max: number): string {
   const chars = Array.from(text);

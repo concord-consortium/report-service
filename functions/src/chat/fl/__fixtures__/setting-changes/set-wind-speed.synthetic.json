@@ -1,0 +1,427 @@
+{
+  "provenance": "Synthetic contract fixture for tutor-proposed setting changes (release ap-learn-setting-changes-v1), not a hosted model capture. Guidance ids and settings are illustrative: send the ones your page declares. A setting's current value is in snapshot under its target_id.",
+  "catalog": {
+    "schema": "ap.catalog.v1",
+    "content_release": "ap-learn-setting-changes-v1",
+    "accepts": [
+      "unsaved_answers",
+      "settings",
+      "actions",
+      "target_ids"
+    ]
+  },
+  "context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "client-request-synthetic-1",
+        "investigation_id": "investigation-synthetic-1",
+        "turn": 1
+      }
+    },
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "375089-ManagedInteractive",
+      "task_prompt": "Experiment with different wind directions. Watch how the wildfires spread. How does wind direction affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "state-epoch-synthetic-1",
+        "state_cursor": "4"
+      },
+      "snapshot": {
+        "wind-speed": 0,
+        "wind-direction": 270,
+        "zone1-vegetation": "Shrub",
+        "simulation.state": "Run: idle. Setup panel closed. Sparks: 1, 0"
+      },
+      "capabilities": {
+        "target_ids": [
+          "start-button",
+          "terrain-button",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour",
+          "set"
+        ],
+        "settings": [
+          {
+            "target_id": "wind-speed",
+            "label": "Wind speed",
+            "description": "Sets the wind speed in MPH, 0 to 30, as the wind control shows it. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 30,
+            "step": 1,
+            "unit": "mph"
+          },
+          {
+            "target_id": "wind-direction",
+            "label": "Wind direction",
+            "description": "Sets the direction the wind blows from, in degrees: 0 from the north, 90 from the east. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 359,
+            "step": 1,
+            "unit": "degrees"
+          },
+          {
+            "target_id": "zone1-vegetation",
+            "label": "Zone 1 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          }
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "capture-epoch-synthetic-1",
+      "from_revision": "0",
+      "to_revision": "12",
+      "events": [],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "example-1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  },
+  "learner_text": "can you turn the wind up to 10 for me",
+  "packet": {
+    "schema_version": "ap.response_packet.v1",
+    "disposition": "reply",
+    "reason": "learner_question",
+    "learner_message": {
+      "text": "Sure. Confirm the change below, then run it and compare how far the fire spreads with what you saw at no wind.",
+      "format": "text_bold"
+    },
+    "directives": [
+      {
+        "directive_id": "set-wind-speed-1",
+        "tier": "act",
+        "op": "set",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        },
+        "evidence_refs": [
+          "learner asked for wind 10"
+        ],
+        "target": {
+          "interactive_id": "reference-interactive",
+          "target_id": "wind-speed"
+        },
+        "value": 10,
+        "label": "Set the **wind speed** to 10 mph?"
+      }
+    ],
+    "in_reply_to": {
+      "client_request_id": "client-request-synthetic-1",
+      "investigation_id": "investigation-synthetic-1",
+      "page_id": "164363",
+      "trigger_kind": "learner_text",
+      "trigger": {
+        "kind": "learner_text",
+        "origin": "chat"
+      },
+      "accepted_activity": {
+        "capture_epoch": "capture-epoch-synthetic-1",
+        "to_revision": "12"
+      }
+    },
+    "delivery": {
+      "surface": "chat",
+      "page_id": "164363",
+      "interactive_id": null,
+      "fallback": "history_only"
+    }
+  },
+  "method": "POST",
+  "path": "/v1/activity-player/sessions/REPLACE_WITH_YOUR_SESSION_ID/delivery",
+  "success_sequence": [
+    {
+      "request_id": "req_synthetic_set_1",
+      "component": "message",
+      "step_id": "",
+      "status": "reserved",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": null,
+        "basis": null
+      }
+    },
+    {
+      "request_id": "req_synthetic_set_1",
+      "component": "message",
+      "step_id": "",
+      "status": "rendered",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": null,
+        "basis": null
+      }
+    },
+    {
+      "request_id": "req_synthetic_set_1",
+      "component": "set-wind-speed-1",
+      "step_id": "",
+      "status": "reserved",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    },
+    {
+      "request_id": "req_synthetic_set_1",
+      "component": "set-wind-speed-1",
+      "step_id": "",
+      "status": "rendered",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    }
+  ],
+  "result_in_next_context": {
+    "schema_version": "ap.context_packet.v1",
+    "envelope": {
+      "catalog_version": "wildfire-20261201-v2",
+      "policy_ref": "wildfire-protection-v2",
+      "trace": {
+        "client_request_id": "client-request-synthetic-2",
+        "investigation_id": "investigation-synthetic-1",
+        "turn": 2
+      }
+    },
+    "trigger": {
+      "kind": "learner_text",
+      "origin": "chat"
+    },
+    "activity_context": {
+      "source": {
+        "system": "concord.activity-player",
+        "lesson_id": "https://authoring.concord.org/api/v1/activities/14389.json"
+      },
+      "sequence_id": "856",
+      "activity_id": "14389",
+      "page_id": "164363",
+      "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+      "content_sha256": "fb000d0fedf2c9675fe448ec1eb2b7e8e271acf2b67c9a86b0445c0305a51258",
+      "task_id": "375089-ManagedInteractive",
+      "task_prompt": "Experiment with different wind directions. Watch how the wildfires spread. How does wind direction affect the spread of wildfires?"
+    },
+    "interactive_context": {
+      "interactive_id": "reference-interactive",
+      "model_url": "https://wildfire.concord.org/index.html?preset=plainsTwoZone&helitackAvailable=false&fireLineAvailable=false&showBurnIndex=false&severeDroughtAvailable=false&forestWithSuppressionAvailable=false",
+      "basis": {
+        "state_epoch": "state-epoch-synthetic-1",
+        "state_cursor": "5"
+      },
+      "snapshot": {
+        "wind-speed": 10,
+        "wind-direction": 270,
+        "zone1-vegetation": "Shrub",
+        "simulation.state": "Run: idle. Setup panel closed. Sparks: 1, 0"
+      },
+      "capabilities": {
+        "target_ids": [
+          "start-button",
+          "terrain-button",
+          "terrain-wind"
+        ],
+        "operations": [
+          "highlight",
+          "focus",
+          "tour",
+          "set"
+        ],
+        "settings": [
+          {
+            "target_id": "wind-speed",
+            "label": "Wind speed",
+            "description": "Sets the wind speed in MPH, 0 to 30, as the wind control shows it. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 30,
+            "step": 1,
+            "unit": "mph"
+          },
+          {
+            "target_id": "wind-direction",
+            "label": "Wind direction",
+            "description": "Sets the direction the wind blows from, in degrees: 0 from the north, 90 from the east. Only before a run, or after Restart.",
+            "kind": "number",
+            "min": 0,
+            "max": 359,
+            "step": 1,
+            "unit": "degrees"
+          },
+          {
+            "target_id": "zone1-vegetation",
+            "label": "Zone 1 vegetation",
+            "description": "Sets the zone's vegetation. No grass on Mountains; forest with suppression only on Mountains. Only before a run, or after Restart.",
+            "kind": "choice",
+            "values": [
+              "Grass",
+              "Shrub",
+              "Forest"
+            ]
+          }
+        ]
+      }
+    },
+    "between_turn_activity": {
+      "capture_epoch": "capture-epoch-synthetic-1",
+      "from_revision": "12",
+      "to_revision": "13",
+      "events": [
+        {
+          "event_id": "setting-change-synthetic-1",
+          "observation_cursor": "13",
+          "name": "setting_change",
+          "actor": "system",
+          "initiated_by": "tutor",
+          "occurred_at": "2026-12-22T15:00:05.000Z",
+          "run_id": null,
+          "details": {
+            "target_id": "wind-speed",
+            "requested": 10,
+            "from": 0,
+            "to": 10
+          },
+          "directive_id": "set-wind-speed-1",
+          "command_id": "host-command-synthetic-1",
+          "authorization_ref": "confirmation-synthetic-1",
+          "outcome": "applied"
+        }
+      ],
+      "provenance": {
+        "producer": "concord.activity-player",
+        "capture": "synthetic",
+        "adapter_version": "example-1"
+      },
+      "completeness": {
+        "collection_active": true,
+        "coalesced": 0,
+        "dropped": 0,
+        "unknown_periods": false
+      }
+    },
+    "feedback_context": []
+  },
+  "alternatives": {
+    "student_declines": {
+      "name": "setting_change",
+      "actor": "system",
+      "initiated_by": "tutor",
+      "details": {
+        "target_id": "wind-speed",
+        "requested": 10,
+        "from": 0,
+        "to": 0
+      },
+      "directive_id": "set-wind-speed-1",
+      "command_id": "host-command-synthetic-1",
+      "authorization_ref": "confirmation-synthetic-1",
+      "outcome": "rejected"
+    },
+    "change_fails": {
+      "name": "setting_change",
+      "actor": "system",
+      "initiated_by": "tutor",
+      "details": {
+        "target_id": "wind-speed",
+        "requested": 10,
+        "from": 0,
+        "to": 0
+      },
+      "directive_id": "set-wind-speed-1",
+      "command_id": "host-command-synthetic-1",
+      "authorization_ref": "confirmation-synthetic-1",
+      "outcome": "failed"
+    },
+    "closed_without_an_answer": {
+      "name": "setting_change",
+      "actor": "system",
+      "initiated_by": "tutor",
+      "details": {
+        "target_id": "wind-speed",
+        "requested": 10,
+        "from": 0,
+        "to": 0
+      },
+      "directive_id": "set-wind-speed-1",
+      "command_id": "made-up-command-synthetic-1",
+      "authorization_ref": "confirmation-synthetic-1",
+      "outcome": "failed"
+    },
+    "dialog_never_opened_no_event": {
+      "request_id": "req_synthetic_set_1",
+      "component": "set-wind-speed-1",
+      "step_id": "",
+      "status": "unavailable",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    },
+    "stale_before_confirmation_no_event": {
+      "request_id": "req_synthetic_set_1",
+      "component": "set-wind-speed-1",
+      "step_id": "",
+      "status": "stale",
+      "binding": {
+        "page_visit_id": "12be2fc0-af85-481b-945e-b72ceb287426",
+        "interactive_id": "reference-interactive",
+        "basis": {
+          "state_epoch": "state-epoch-synthetic-1",
+          "state_cursor": "4"
+        }
+      }
+    }
+  },
+  "instructions": "Show the message, then reserve the directive as for a highlight. Its one display is your confirmation dialog, with the label as its question. Change the setting only on the student's yes, checking the target and basis again first. Send one setting_change event in the next context, and only when the dialog was shown: applied; rejected for Not now, Close, Escape or a click outside; failed when the change failed or the dialog closed without an answer; or unknown. In details, \"to\" is the value after the attempt: unchanged when rejected or failed. An unavailable or stale receipt means the dialog was never shown: nothing changes and no event is sent. Never post these made-up ids to a real session."
+}

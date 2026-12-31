@@ -57,3 +57,24 @@ export const codeOf = (fn: () => unknown) => {
   }
   return "no error";
 };
+
+// A setting-changes contract example (`place-spark` or `set-wind-speed`), as ForeverLearning publishes it.
+export const settingChangesExample = (name: string): any => JSON.parse(
+  fs.readFileSync(path.join(__dirname, "__fixtures__", "setting-changes", `${name}.synthetic.json`), "utf8"));
+
+// A contract capabilities entry written back as the interactive API declaration it came from.
+export const declarationOf = (e: any, kind: "setting" | "command") => {
+  const value = e.kind === "number" ? { type: "integer", minimum: e.min, maximum: e.max }
+    : e.kind === "choice" ? { type: "string", enum: e.values }
+    : e.kind === "toggle" ? { type: "boolean" } : undefined;
+  return {
+    name: e.target_id, label: e.label, description: e.description, kind,
+    parameters: { type: "object", properties: value ? { value } : {} },
+  };
+};
+
+// An example context's settings and actions written back as the declarations they came from, in order.
+export const exampleDeclarations = (interactiveContext: any) => [
+  ...interactiveContext.capabilities.settings.map((e: any) => declarationOf(e, "setting")),
+  ...interactiveContext.capabilities.actions.map((e: any) => declarationOf(e, "command")),
+];

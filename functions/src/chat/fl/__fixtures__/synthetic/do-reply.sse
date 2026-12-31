@@ -1,0 +1,12 @@
+data: {"type":"metadata","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","request_id":"req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95"}
+
+data: {"type":"content","part":"display","text":"{\"schema_version\":\"ap.response_packet.v1\",\"disposition\":\"reply\",\"reason\":\"learner_question\",\"learner_message\":{\"text\":\"Confirm the spark below, then you can start the model.\",\"format\":\"text_bold\"},\"directives\":[{\"directive_id\":\"do-place-spark-1\",\"tier\":\"act\",\"op\":\"do\",\"basis\":{\"state_epoch\":\"state-epoch-synthetic-1\",\"state_cursor\":\"4\"},\"evidence_refs\":[\"learner asked for a spark in zone 2\"],\"target\":{\"interactive_id\":\"reference-interactive\",\"target_id\":\"placeSpark\"},\"value\":2,\"label\":\"Place a spark in **zone 2**?\"}],\"in_reply_to\":{\"client_request_id\":\"client-request-synthetic-1\",\"investigation_id\":\"investigation-synthetic-1\",\"page_id\":\"164363\",\"trigger_kind\":\"learner_text\",\"trigger\":{\"kind\":\"learner_text\",\"origin\":\"chat\"},\"accepted_activity\":{\"capture_epoch\":\"capture-epoch-synthetic-1\",\"to_revision\":\"12\"}},\"delivery\":{\"surface\":\"chat\",\"page_id\":\"164363\",\"interactive_id\":null,\"fallback\":\"history_only\"}}"}
+
+data: {"type":"display_complete"}
+
+data: {"type":"safety_status","schema_version":1,"evaluated":true,"level":"clear","response_action":"none","source":"governed_turn"}
+
+data: {"type":"quest_receipt","receipt":{"mode":"ap-learn-contract-sanity-20261203","posture":"guided","composition_hash":"4b3958857fe48fcb8341310c06c84b26228722438471c3f644201d5f434bd3bb","turn_index":0,"team_dialog":false,"repairs":[],"validation_failures":[]}}
+
+data: {"type":"done","sessionId":"fdb6bc14-0af3-4659-acfd-f3ee5530e3a3","stopReason":"end_turn","commercial":{"request_id":"req_2f4e1da230e24d094954d54637442d6a4d24104376fa58d242006df6ff2b9e95","listing":"concord-activity-player-learn-staging-v3","band":"quest-developer","rate_version":"concord-ap-staging-proposed-one-cent-v1","billable_units":1,"charge":{"amount_micro_usd":10000,"currency":"USD"},"settlement":"settled"}}
+

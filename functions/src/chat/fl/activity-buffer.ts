@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { createdAtDate } from "../drain";
-import { SnapshotValue, flattenContext } from "../interactive-context";
+import { MAX_SNAPSHOT_STRING, SnapshotValue, flattenContext, textLength } from "../interactive-context";
 import { MAX_CONTEXT_BYTES, contextBytes } from "./validate";
 
 // The logs a ForeverLearning conversation forwards between its turns, kept as events of one capture
@@ -30,13 +30,29 @@ export interface BufferedEvent {
   occurred_at: string;
   run_id: string | null;
   details: Record<string, SnapshotValue>;
+  // a tutor suggestion's outcome record only
+  initiated_by?: "tutor";
+  directive_id?: string;
+  command_id?: string;
+  authorization_ref?: string;
+  outcome?: "applied" | "rejected" | "failed" | "unknown";
 }
 
-// Which events fold first when the buffer is full: setting changes, then other logs, a run's own event last.
-export type FoldKind = "setting" | "other" | "run";
+// Which events fold first when the buffer is full: setting changes, then other logs, then a run's own event,
+// and a tutor suggestion's outcome only when nothing else is left.
+export type FoldKind = "setting" | "other" | "run" | "outcome";
 export const SETTING_ACTIONS = ["WindUpdated", "ZoneUpdated", "ZonesCountChanged"];
 export const RUN_ACTIONS = ["SimulationEnded"];
 export const FEEDBACK_ACTIONS = ["HazbotFeedbackShown", "HazbotTourCompleted", "HazbotTourDismissed"];
+// The Activity Player's record of how a tutor suggestion ended, for a setting and for an action.
+export const OUTCOME_EVENTS = ["setting_change", "action_result"];
+const OUTCOMES = ["applied", "rejected", "failed", "unknown"];
+const MAX_OUTCOME_ID = 128;
+
+// A log the interactive wrote for a change the tutor suggested: the student-control events Wildfire logs with
+// assisted: true after an applied change, and its AssistedChange summary when the tutor asked.
+export const tutorAssisted = (action: unknown, data: any): boolean =>
+  data?.assisted === true || (action === "AssistedChange" && data?.source === "tutor");
 
 export interface BufferEntry {
   event: BufferedEvent;
@@ -135,27 +151,61 @@ export const eventId = (docId: string) => docId.length <= MAX_EVENT_ID
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function foldKindOf(data: Record<string, any>): FoldKind {
+  if (OUTCOME_EVENTS.includes(data.action)) {
+    return "outcome";
+  }
   if (data.observation?.completedRun === true || RUN_ACTIONS.includes(data.action)) {
     return "run";
   }
   return SETTING_ACTIONS.includes(data.action) ? "setting" : "other";
 }
 
-function eventOfLog(id: string, data: Record<string, any>, cursor: number): BufferedEvent {
+const detailValue = (v: unknown) => v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
+  || (typeof v === "string" && v !== "" && textLength(v) <= MAX_SNAPSHOT_STRING);
+const outcomeId = (v: unknown): v is string => typeof v === "string" && v !== "" && textLength(v) <= MAX_OUTCOME_ID;
+
+// An outcome log's event fields from its data, or undefined when they do not make the contract's event.
+function outcomeFields(action: string, data: any): Partial<BufferedEvent> | undefined {
+  const keys = action === "setting_change" ? ["target_id", "requested", "from", "to"] : ["target_id", "requested"];
+  const d = data?.details;
+  if (!outcomeId(data?.directive_id) || !outcomeId(data?.command_id) || !outcomeId(data?.authorization_ref)
+      || !OUTCOMES.includes(data?.outcome) || !d || typeof d !== "object" || Array.isArray(d)
+      || Object.keys(d).length !== keys.length || !keys.every(k => k in d)
+      || typeof d.target_id !== "string" || !keys.every(k => detailValue(d[k]))) {
+    return undefined;
+  }
+  if (action === "setting_change" && (data.outcome === "rejected" || data.outcome === "failed") && d.to !== d.from) {
+    return undefined;
+  }
   return {
+    initiated_by: "tutor", directive_id: data.directive_id, command_id: data.command_id,
+    authorization_ref: data.authorization_ref, outcome: data.outcome,
+    details: Object.fromEntries(keys.map(k => [k, d[k]])),
+  };
+}
+
+function eventOfLog(id: string, data: Record<string, any>, cursor: number): BufferedEvent | undefined {
+  const outcome = OUTCOME_EVENTS.includes(data.action) ? outcomeFields(data.action, data.data) : undefined;
+  if (OUTCOME_EVENTS.includes(data.action) && !outcome) {
+    console.warn(`[fl] outcome log ${id} left out: not the contract's ${data.action}`);
+    return undefined;
+  }
+  const event: BufferedEvent = {
     event_id: eventId(id),
     observation_cursor: String(cursor),
     name: nonEmpty(data.action) ? Array.from(data.action).slice(0, MAX_NAME).join("") : "InteractiveLog",
-    actor: FEEDBACK_ACTIONS.includes(data.action) ? "system" : "student",
+    actor: FEEDBACK_ACTIONS.includes(data.action) || tutorAssisted(data.action, data.data) ? "system" : "student",
     occurred_at: createdAtDate(data.createdAt).toISOString(),
     run_id: nonEmpty(data.runId) && data.runId.length <= MAX_RUN_ID ? data.runId : null,
     details: flattenContext({ value: data.value, data: data.data }).snapshot,
   };
+  return outcome ? { ...event, actor: "system", ...outcome } : event;
 }
 
-// The entry to fold next: the oldest setting change, else the oldest other log, else the oldest.
+// The entry to fold next: the oldest setting change, else the oldest other log, else the oldest run's event,
+// else the oldest.
 export function foldOne(entries: { fold: FoldKind }[]): number {
-  for (const kind of ["setting", "other"] as FoldKind[]) {
+  for (const kind of ["setting", "other", "run"] as FoldKind[]) {
     const i = entries.findIndex(e => e.fold === kind);
     if (i >= 0) {
       return i;
@@ -190,10 +240,14 @@ function foldEntry(buffer: ActivityBuffer): ActivityBuffer {
 export function addLogs(buffer: ActivityBuffer, docs: { id: string; data: Record<string, any> }[]): ActivityBuffer {
   let next = buffer;
   for (const doc of docs) {
+    const event = eventOfLog(doc.id, doc.data, next.nextCursor);
+    if (!event) {
+      continue;
+    }
     next = {
       ...next,
       nextCursor: next.nextCursor + 1,
-      entries: [...next.entries, { event: eventOfLog(doc.id, doc.data, next.nextCursor), fold: foldKindOf(doc.data) }],
+      entries: [...next.entries, { event, fold: foldKindOf(doc.data) }],
     };
     while (next.entries.length > MAX_EVENTS) {
       next = foldEntry(next);

@@ -10,15 +10,16 @@ import { clearActivityCache } from "../fetch-activity";
 import { handleMessageCreate, handleWake } from "../handle-create";
 import { SESSION_CATALOGS, clearCatalogCache } from "./catalog";
 import { FL_CATALOG_TTL_MS, FL_REQUEST_TIMEOUT_MS } from "./constants";
+import { MAX_ACTIONS_JSON } from "./declarations";
 import {
-  BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts,
+  BASE, FIXTURES, WILDFIRE_INTERACTIVE, assistants, editedSse, entry, fakeOpenAI, flHarness, serveActivities, ts, wildfireMap,
 } from "./emulator-harness";
 import { bodyHash } from "./reservation";
 import { markActivitySessionClosed, recordKeyOf } from "./session";
 import { buildStagingMapDoc } from "./seed-staging-map";
 import { STAGING_MAP_PATH } from "./staging-map";
 import { FlStub, startFlStub } from "./stub";
-import { stagingActivityJson, stagingMapFixture } from "./test-activity";
+import { settingChangesExample, stagingActivityJson, stagingMapFixture } from "./test-activity";
 import { validateContext } from "./validate";
 
 const HAS_EMULATOR = !!process.env.FIRESTORE_EMULATOR_HOST;
@@ -248,6 +249,32 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
     expect(between.events.length).toBeLessThan(12);
     expect(between).toMatchObject({ to_revision: "12", completeness: { coalesced: 12 - between.events.length } });
     expect(await replies(o.messagesCol)).toHaveLength(1);
+  });
+
+  it("sends a setting_change log on the next turn as the contract's event, after eleven other logs and one more", async () => {
+    const o = student().offering("108o");
+    const { deps } = depsFor();
+    const example = settingChangesExample("set-wind-speed");
+    const { name, details, directive_id, command_id, authorization_ref, outcome } =
+      example.result_in_next_context.between_turn_activity.events[0];
+    await handleMessageCreate(await o.sendLog("sc1", {
+      action: name, data: { directive_id, command_id, authorization_ref, outcome, details },
+    }), o.conversation, deps);
+    for (let i = 1; i <= 12; i++) {
+      await handleMessageCreate(await o.sendLog(`l${i}`, { action: "ButtonClicked" }), o.conversation, deps);
+    }
+
+    await handleMessageCreate(await o.send("u1"), o.conversation, deps);
+
+    const context = bodyOf(chats()[0]).context;
+    const between = context.between_turn_activity;
+    expect(between).toMatchObject({ to_revision: "13", completeness: { coalesced: 1 } });
+    expect(between.events).toHaveLength(12);
+    expect(between.events[0]).toMatchObject({
+      event_id: "sc1", name: "setting_change", actor: "system", initiated_by: "tutor", details,
+      directive_id, command_id, authorization_ref, outcome,
+    });
+    expect(validateContext(context)).toEqual({ ok: true, errors: [] });
   });
 
   it("starts a new capture epoch for a log in another activity", async () => {
@@ -698,6 +725,113 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       });
     });
 
+    it("sends every declared guidance id, and warns of one left out, on a session whose catalog accepts target_ids", async () => {
+      const catalog = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+      stub.script("catalog", { body: { ...catalog, accepts: ["target_ids"] } });
+      const o = student().offering("205");
+      const { deps } = depsFor();
+      const warn = jest.spyOn(console, "warn");
+
+      await handleMessageCreate(await o.sendInteractive("i1", {
+        interactive: {
+          interactiveId: WILDFIRE_INTERACTIVE, basis: { stateEpoch: "epoch-1", stateCursor: "4" },
+          targets: [{ id: "terrain-wind" }, { id: "not-in-catalog" }, { id: "" }],
+          contextJson: JSON.stringify({ windSpeed: 12 }),
+        },
+      }), o.conversation, deps);
+
+      const body = bodyOf(chats()[0]);
+      expect(validateContext(body.context)).toEqual({ ok: true, errors: [] });
+      expect(body.context.interactive_context.capabilities.target_ids).toEqual(["terrain-wind", "not-in-catalog"]);
+      expect(warn.mock.calls.some(c => String(c[0]).includes(`left out of ${WILDFIRE_INTERACTIVE}'s context`))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it("leaves out the last declarations, with a warning, when the context would be over its size with every event folded", async () => {
+      const catalog = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+      stub.script("catalog", { body: { ...catalog, accepts: ["settings", "actions", "target_ids"] } });
+      const o = student().offering("208");
+      const { deps } = depsFor();
+      const warn = jest.spyOn(console, "warn");
+      const names = Array.from({ length: 8 }, (_, i) => `pick-${i}`);
+      const actionsJson = JSON.stringify(names.map(name => ({
+        name, label: name, kind: "command", parameters: { type: "object", properties: { value: {
+          type: "string", enum: Array.from({ length: 16 }, (_, v) => `${v}`.padEnd(64, "\u20AC")),
+        } } },
+      })));
+      expect(actionsJson.length).toBeLessThanOrEqual(MAX_ACTIONS_JSON);
+
+      await handleMessageCreate(await o.sendInteractive("i1", { interactive: { ...wildfireMap(), actionsJson } }),
+        o.conversation, deps);
+
+      const capabilities = bodyOf(chats()[0]).context.interactive_context.capabilities;
+      expect(validateContext(bodyOf(chats()[0]).context)).toEqual({ ok: true, errors: [] });
+      const kept = capabilities.actions.map((a: any) => a.target_id);
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(names.length);
+      expect(kept).toEqual(names.slice(0, kept.length));
+      expect(capabilities.operations).toContain("do");
+      const dropped = names.slice(kept.length).reverse().map(n => JSON.stringify(n)).join(", ");
+      expect(warn.mock.calls.some(c => String(c[0]).endsWith(`to fit its size: ${dropped}`))).toBe(true);
+      warn.mockRestore();
+    });
+
+    describe("a set reply", () => {
+      const CATALOG = JSON.parse(fs.readFileSync(path.join(FIXTURES, "probes/catalog.json"), "utf8"));
+      const declaringMap = () => ({
+        ...wildfireMap(),
+        contextJson: JSON.stringify({ "wind-speed": 0 }),
+        actionsJson: JSON.stringify([{
+          name: "wind-speed", label: "Wind speed", kind: "setting",
+          parameters: { type: "object", properties: { value: { type: "integer", minimum: 0, maximum: 30 } } },
+        }]),
+      });
+      const setReply = () => ({
+        sseText: editedSse("synthetic/set-reply.sse", p => {
+          p.directives[0].target.interactive_id = WILDFIRE_INTERACTIVE;
+          p.directives[0].basis = BASIS;
+        }),
+      });
+
+      it("to a turn that declared the setting writes one change request", async () => {
+        stub.script("catalog", { body: { ...CATALOG, accepts: ["settings", "actions", "target_ids"] } });
+        stub.script("chat", setReply());
+        const o = student().offering("206");
+        const { deps } = depsFor();
+
+        await handleMessageCreate(await o.sendInteractive("i1", { interactive: declaringMap() }), o.conversation, deps);
+
+        const capabilities = bodyOf(chats()[0]).context.interactive_context.capabilities;
+        expect(capabilities.operations).toContain("set");
+        expect(capabilities.settings).toEqual([
+          { target_id: "wind-speed", label: "Wind speed", kind: "number", min: 0, max: 30, step: 1 },
+        ]);
+        const [reply] = await replies(o.messagesCol);
+        expect(reply.get("changeRequests")).toEqual([{
+          directiveId: "set-wind-speed-1", op: "set", interactiveId: WILDFIRE_INTERACTIVE, targetId: "wind-speed", value: 10,
+          label: expect.stringMatching(/^Set the \*\*wind speed\*\* to 10/), basis: { stateEpoch: "epoch-1", stateCursor: "4" },
+          order: 0,
+        }]);
+        expect(reply.get("highlights")).toBeUndefined();
+      });
+
+      it("on a session whose catalog has no accepts writes no change request and logs op_not_advertised", async () => {
+        stub.script("chat", setReply());
+        const o = student().offering("207");
+        const { deps } = depsFor();
+        const warn = jest.spyOn(console, "warn");
+
+        await handleMessageCreate(await o.sendInteractive("i1", { interactive: declaringMap() }), o.conversation, deps);
+
+        expect(bodyOf(chats()[0]).context.interactive_context.capabilities.settings).toBeUndefined();
+        const [reply] = await replies(o.messagesCol);
+        expect(reply.get("changeRequests")).toBeUndefined();
+        expect(warn.mock.calls.some(c => String(c[0]).includes("dropped directive set-wind-speed-1 (op_not_advertised)")))
+          .toBe(true);
+        warn.mockRestore();
+      });
+    });
+
     it("drops every directive on a typed turn with no interactive context", async () => {
       const o = student().offering("202");
       const { deps } = depsFor();
@@ -725,7 +859,7 @@ describeEmu("the ForeverLearning provider [emulator]", () => {
       const [reply] = await replies(o.messagesCol);
       const data = reply.data();
       expect(data.userText).toBeNull();
-      for (const key of ["needsReservation", "highlights", "tours", "errorCode"]) {
+      for (const key of ["needsReservation", "highlights", "tours", "changeRequests", "errorCode"]) {
         expect(Object.keys(data)).not.toContain(key);
       }
     });

@@ -2,6 +2,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 
 import { ANSWER_TEXT_MAX } from "./fl/attention-answers";
+import { MAX_ACTIONS_JSON } from "./fl/declarations";
 import contextSchema from "./fl/schemas/ap.context.v1.schema.json";
 
 const rules = readFileSync(join(__dirname, "../../../firestore.rules"), "utf8");
@@ -39,6 +40,12 @@ describe("firestore.rules caps on an interactive doc", () => {
     const basis = props(props(interactiveContext).basis);
     expect(cap(/b\.stateEpoch\.size\(\) <= (\d+)/)).toBe(basis.state_epoch.maxLength);
     expect(cap(/b\.stateCursor\.size\(\) <= (\d+)/)).toBe(basis.state_cursor.maxLength);
+  });
+});
+
+describe("firestore.rules caps on an interactive map's actionsJson", () => {
+  it("caps actionsJson at MAX_ACTIONS_JSON", () => {
+    expect(cap(/m\.actionsJson\.size\(\) <= (\d+)/)).toBe(MAX_ACTIONS_JSON);
   });
 });
 
