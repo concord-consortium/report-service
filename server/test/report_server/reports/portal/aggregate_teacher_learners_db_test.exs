@@ -1,3 +1,7 @@
+# Teacher Status and Summary Metrics by Assignment run here against the fixture. Detailed Metrics by
+# School, Summary Metrics by Subject Area and Detailed Metrics by Assignment have SQL tests only: the
+# first two need grade, city and country-code tables and columns the fixture lacks, and the fixture
+# MySQL's ONLY_FULL_GROUP_BY mode refuses the third.
 defmodule ReportServer.Reports.Portal.AggregateTeacherLearnersDbTest do
   use ExUnit.Case, async: false
 

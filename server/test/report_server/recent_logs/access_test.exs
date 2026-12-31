@@ -64,8 +64,10 @@ defmodule ReportServer.RecentLogs.AccessTest do
       assert {:ok, learners} = Access.learners(admin(), 602)
       assert Enum.map(learners, & &1.learner_id) == [904]
     end
+  end
 
-    test "a teacher's learner mode account reads as teacher_learner, which the SQL accepts" do
+  describe "RecentLogs.sql/2" do
+    test "accepts a teacher_learner student_user_type" do
       filter = %ReportFilter{class: [602], include_teacher_learners: true}
       assert {:ok, groups} = LearnerData.fetch(filter, admin(), allow_empty: true)
       learners = Enum.flat_map(groups, & &1.learners)
